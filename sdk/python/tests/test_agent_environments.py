@@ -31,12 +31,14 @@ class DiscoveryTests(unittest.TestCase):
         box = dict(id=sid, profile="kubernetes-gvisor", image="example@sha256:"+"a"*64, state="running", cleanup="pending")
         operation = dict(id=op, resource_id=sid, state="succeeded")
         deletes = []
+        admissions = iter(["new", "replay", "replay"])
         def dispatch(request):
             self.assertTrue(str(request.url).startswith(ROOT))
             if request.url.path.endswith("/environments/python/sandboxes"):
                 self.assertEqual(request.headers["idempotency-key"], "one")
                 self.assertEqual(json.loads(request.content), {"ttl_seconds": 300})
-                return httpx.Response(202, json={"sandbox":box,"operation":operation})
+                return httpx.Response(202, headers={"x-goldenhoop-admission":next(admissions)},
+                                      json={"sandbox":box,"operation":operation})
             if request.method=="DELETE":
                 deletes.append(str(request.url))
                 box.update(state="terminated",cleanup="complete")
@@ -50,6 +52,17 @@ class DiscoveryTests(unittest.TestCase):
             self.assertEqual(deletes,[])
             with c.sandboxes.create("python",key="one",ttl_seconds=300) as owned:
                 self.assertEqual(owned.id,sid)
+                self.assertTrue(owned.owned)
+                with c.sandboxes.create("python",key="one",ttl_seconds=300) as replay:
+                    self.assertFalse(replay.owned)
+                from unittest.mock import patch
+                from goldenhoop import WaitTimeout
+                with patch.object(c,"wait_operation",side_effect=WaitTimeout(op)):
+                    with self.assertRaises(WaitTimeout) as timeout:
+                        c.sandboxes.create("python",key="one",ttl_seconds=300)
+                    self.assertEqual(timeout.exception.sandbox_id,sid)
+                    self.assertEqual(timeout.exception.operation_id,op)
+                self.assertEqual(deletes,[])
             owned.close()
         self.assertEqual(deletes,[ROOT+"v1/sandboxes/"+sid])
 

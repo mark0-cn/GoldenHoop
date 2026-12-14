@@ -18,6 +18,7 @@ mod isolated;
 pub use image_jobs::ImageJob;
 mod lifecycle;
 mod operational_metrics;
+mod overview;
 pub use lifecycle::{PendingLifecycleOperations, WorkClass};
 pub use operational_metrics::{LATENCY_MILLIS, LifecycleBucket, OperationalMetrics};
 mod network_dispatch;

@@ -100,8 +100,42 @@ def browser_diagnostic(stats):
     return result
 
 
+def transition_diagnostic(value):
+    """Keep phase and ledger categories without command text or raw service errors."""
+    if not isinstance(value, dict):
+        return {}
+    out = {}
+    for k, allowed in (("target", ("active","hibernated")),
+                       ("reason", ("failed","unavailable","deadline")),
+                       ("observed", ("active","hibernating","hibernated","resuming","failed","unavailable"))):
+        if value.get(k) in allowed:
+            out[k] = value[k]
+    for k in ("generation","elapsed_ms"):
+        if type(value.get(k)) is int and 0 <= value[k] <= 10_000_000:
+            out[k] = value[k]
+    ledger = value.get("ledger")
+    if isinstance(ledger,dict):
+        fields = {}
+        for k in ("source_state","source_cleanup","capture_state","capture_operation_state","restore_operation_state"):
+            if isinstance(ledger.get(k),str) and ledger[k] in STATES | {"ready","creating","restoring"}:
+                fields[k] = ledger[k]
+        for k in ("capture_error_code","capture_operation_error_code","restore_operation_error_code"):
+            if isinstance(ledger.get(k),str) and ledger[k] in CODES:
+                fields[k] = ledger[k]
+        for k in ("source_collected","source_fenced","dispatched","has_reference","metadata_busy"):
+            if type(ledger.get(k)) is bool:
+                fields[k] = ledger[k]
+        for k in ("capture_operation","restore_operation"):
+            if uuid(ledger.get(k)):
+                fields[k] = ledger[k]
+        out["ledger"] = fields
+    return out
+
+
 def clients_receipt(data):
     proof = compact(data)
+    if transition := transition_diagnostic(data.get("transition")):
+        proof["transition"] = transition
     if observed := browser_diagnostic(data.get("browser_failure")):
         proof["browser_failure"] = observed
     resident = data.get("resident")

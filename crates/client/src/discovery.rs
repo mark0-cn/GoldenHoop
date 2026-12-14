@@ -118,6 +118,16 @@ impl Client {
         options: EnvironmentOptions,
         key: &str,
     ) -> Result<SandboxCreated> {
+        self.environment_receipt(name, options, key)
+            .await
+            .map(|(created, _)| created)
+    }
+    async fn environment_receipt(
+        &self,
+        name: &str,
+        options: EnvironmentOptions,
+        key: &str,
+    ) -> Result<(SandboxCreated, bool)> {
         let path = environment_path(name, "sandboxes")?;
         let payload =
             serde_json::to_value(options).map_err(|_| Error::Protocol("environment options"))?;
@@ -128,6 +138,7 @@ impl Client {
                 Error::Transport => Error::UncertainRequest(key.into()),
                 other => other,
             })?;
+        let fresh = fresh_admission(&response)?;
         let created: SandboxCreated = Self::json(response).await?;
         let sandbox = &created.sandbox;
         if sandbox.id.is_nil()
@@ -146,13 +157,15 @@ impl Client {
         {
             return Err(Error::Protocol("environment receipt mismatch"));
         }
-        Ok(created)
+        Ok((created, fresh))
     }
 
-    /// Wait for a new named sandbox. Close the returned lease to confirm collection.
+    /// Only a fresh admission owns cleanup. Replayed receipts borrow the sandbox.
     pub async fn lease_environment(&self, name: &str, key: &str) -> Result<SandboxLease> {
-        self.lease_created(self.create_environment(name, key).await?)
-            .await
+        let (created, fresh) = self
+            .environment_receipt(name, EnvironmentOptions::default(), key)
+            .await?;
+        self.lease_created(created, fresh, key).await
     }
 
     /// Read a managed volume without accepting a mismatched identity.

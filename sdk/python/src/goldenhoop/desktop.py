@@ -86,15 +86,15 @@ class Desktop:
         self._state = state
         return state.copy()
 
-    def hibernate(self, *, timeout: float = 180):
+    def hibernate(self, *, timeout: float = 420):
         """Wait for checkpoint completion. A timeout leaves the operation in progress."""
         return self._transition("hibernate", "hibernating", "hibernated", timeout)
 
-    def resume(self, *, timeout: float = 180):
+    def resume(self, *, timeout: float = 420):
         """Wait for the replacement to become active before allowing input."""
         return self._transition("resume", "resuming", "active", timeout)
 
-    def discard(self, *, timeout: float = 180):
+    def discard(self, *, timeout: float = 420):
         """Permanently collect the retained checkpoint of a hibernated workspace."""
         return self._transition("discard", "discarding", "discarded", timeout)
 

@@ -175,32 +175,88 @@ impl Unified {
         }
     }
 
-    async fn revoke_member(&self, installation: Uuid, id: Uuid) -> Result<(), StatusCode> {
+    async fn revoke_member(
+        &self,
+        group: Uuid,
+        installation: Uuid,
+        id: Uuid,
+    ) -> Result<(), StatusCode> {
         let member = self
             .members
             .iter()
             .find(|m| m.installation == installation)
             .ok_or(UNAVAILABLE)?;
-        let res: ApiKey = member
-            .exchange(Method::DELETE, &format!("/v1/api-keys/{id}"), None)
+        let res: Option<ApiKey> = member
+            .member_request(
+                Method::DELETE,
+                &format!("/v1/api-keys/{id}"),
+                None,
+                Some(id),
+            )
             .await?;
-        if res.id != id || res.revoked_at.is_none() {
+        if res.is_some_and(|key| key.id != id || key.revoked_at.is_none()) {
             return Err(OFFLINE);
         }
-        Ok(())
+        self.registry()?
+            .finish_grant(group, installation, id)
+            .await
+            .map_err(|_| UNAVAILABLE)
+    }
+
+    async fn drain_grants(&self, only: Option<Uuid>) -> Result<(), StatusCode> {
+        use futures_util::StreamExt;
+        let db = self.registry()?;
+        let pending = if only.is_some() {
+            db.grant_queue().await
+        } else {
+            db.pending_grants(180).await
+        }
+        .map_err(|_| UNAVAILABLE)?;
+        let failed = futures_util::stream::iter(
+            pending
+                .into_iter()
+                .filter(|(group, _, _)| only.is_none_or(|v| *group == v)),
+        )
+        .map(|(group, member, id)| self.revoke_member(group, member, id))
+        .buffer_unordered(4)
+        .fold(
+            false,
+            |failed, result| async move { failed || result.is_err() },
+        )
+        .await;
+        if failed { Err(UNAVAILABLE) } else { Ok(()) }
+    }
+
+    pub(in crate::gateway) async fn reconcile_grants(self) {
+        loop {
+            if self.drain_grants(None).await.is_err() {
+                eprintln!("member revocations pending, will retry");
+            }
+            tokio::time::sleep(Duration::from_secs(15)).await;
+        }
     }
 
     async fn issue(&self, spec: CreateApiKey) -> Result<ApiKeyIssued, StatusCode> {
         let store = self.registry()?;
         let targets = self.grants(&spec).await?;
+        let stage = Uuid::new_v4();
+        let plan: Vec<_> = targets
+            .iter()
+            .map(|(m, _)| (m.installation, Uuid::new_v4()))
+            .collect();
+        store
+            .stage_grants(stage, &plan)
+            .await
+            .map_err(|_| UNAVAILABLE)?;
         let mut grants = Vec::new();
         let outcome = async {
-            for (member, part) in targets {
+            for ((member, part), (_, id)) in targets.into_iter().zip(plan) {
                 let made: ApiKeyIssued = member
-                    .exchange(
+                    .member_request(
                         Method::POST,
                         "/v1/api-keys",
                         Some(serde_json::to_vec(&part).map_err(|_| OFFLINE)?),
+                        Some(id),
                     )
                     .await?;
                 grants.push(Grant {
@@ -208,7 +264,8 @@ impl Unified {
                     id: made.key.id,
                     token: Zeroizing::new(made.token),
                 });
-                if made.key.permissions != part.permissions
+                if made.key.id != id
+                    || made.key.permissions != part.permissions
                     || made.key.resources != part.resources
                     || made.key.expires_at != part.expires_at
                     || made.key.revoked_at.is_some()
@@ -217,23 +274,14 @@ impl Unified {
                 }
             }
             store
-                .issue_console_key(&spec, Uuid::new_v4(), &|issued| {
-                    bind(self.id, issued, &grants)
-                })
+                .commit_console_key(&spec, stage, &|issued| bind(self.id, issued, &grants))
                 .await
                 .map_err(|_| UNAVAILABLE)
         }
         .await;
         if outcome.is_err() {
-            // No partial token is ever returned. Attempt every compensating
-            // revocation, even if a peer has become unavailable.
-            let mut incomplete = false;
-            for g in grants {
-                incomplete |= self.revoke_member(g.installation, g.id).await.is_err();
-            }
-            if incomplete {
-                return Err(UNAVAILABLE);
-            }
+            store.abandon_grants(stage).await.map_err(|_| UNAVAILABLE)?;
+            self.drain_grants(Some(stage)).await?;
         }
         outcome
     }
@@ -246,19 +294,13 @@ impl Unified {
             }
             // Fail closed locally even if a member is unreachable. Repeating
             // a DELETE also retries downstream revocation for open sessions.
+            let children: Vec<_> = bindings.iter().map(|b| (b.installation, b.id)).collect();
             let key = store
-                .revoke_api_key(id, Uuid::new_v4())
+                .revoke_console_key(id, Uuid::new_v4(), &children)
                 .await
                 .map_err(|_| UNAVAILABLE)?;
-            let mut incomplete = false;
-            for b in bindings {
-                incomplete |= self.revoke_member(b.installation, b.id).await.is_err();
-            }
-            return if incomplete {
-                Err(UNAVAILABLE)
-            } else {
-                Ok(key)
-            };
+            self.drain_grants(Some(id)).await?;
+            return Ok(key);
         }
         // Preserve legacy single-installation grants without broadening them.
         let path = format!("/v1/api-keys/{id}");
@@ -294,6 +336,28 @@ impl Unified {
         Ok(map)
     }
 
+    async fn key_status(&self, keys: Vec<ApiKey>) -> Result<Vec<Value>, StatusCode> {
+        let mut pending = BTreeMap::<Uuid, usize>::new();
+        for (group, _, _) in self
+            .registry()?
+            .grant_queue()
+            .await
+            .map_err(|_| UNAVAILABLE)?
+        {
+            *pending.entry(group).or_default() += 1;
+        }
+        Ok(keys
+            .into_iter()
+            .map(|k| {
+                let mut data = json!(k);
+                if let Some(n) = pending.get(&k.id) {
+                    data["pending_revocations"] = json!(n);
+                }
+                data
+            })
+            .collect())
+    }
+
     pub(super) async fn manage_keys(&self, req: Request<Body>) -> Result<Response, StatusCode> {
         let path = req.uri().path();
         if path == "/v1/api-keys" {
@@ -305,7 +369,7 @@ impl Unified {
                         .await
                         .map_err(|_| UNAVAILABLE)?;
                     keys.sort_by_key(|k| std::cmp::Reverse(k.created_at));
-                    Ok(result(json!({"items":keys})))
+                    Ok(result(json!({"items":self.key_status(keys).await?})))
                 }
                 Method::POST => {
                     let raw = axum::body::to_bytes(req.into_body(), 16384)
@@ -326,9 +390,11 @@ impl Unified {
             if !matches!(*req.method(), Method::GET | Method::DELETE) {
                 return Err(StatusCode::METHOD_NOT_ALLOWED);
             }
+            let key = self
+                .inspect_or_revoke(id, *req.method() == Method::DELETE)
+                .await?;
             Ok(result(
-                self.inspect_or_revoke(id, *req.method() == Method::DELETE)
-                    .await?,
+                self.key_status(vec![key]).await?.pop().ok_or(OFFLINE)?,
             ))
         }
     }

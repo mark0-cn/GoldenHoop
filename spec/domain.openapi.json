@@ -1455,6 +1455,37 @@
         }
       }
     },
+    "/v1/sandbox-overview": {
+      "get": {
+        "tags": [
+          "optional"
+        ],
+        "summary": "List recent visible active sandboxes and counts for the dashboard",
+        "operationId": "sandboxOverview",
+        "responses": {
+          "200": {
+            "description": "Bounded rows and totals across the active set",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SandboxOverview"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Read unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/sandbox-pools": {
       "get": {
         "tags": [
@@ -7350,6 +7381,13 @@
               "null"
             ]
           },
+          "command_route": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "True only when the installed command route matches the observed node identity."
+          },
           "container_runtime": {
             "type": [
               "string",
@@ -7896,6 +7934,28 @@
           }
         }
       },
+      "RecentSandbox": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Sandbox"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "desktop": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/DesktopLifecycleState"
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
       "ResourceLimits": {
         "type": "object",
         "description": "Limits apply to the workload itself. For a root sandbox, [`CreateSandbox::child_budget`]\nreserves additional capacity for descendants.",
@@ -8352,6 +8412,44 @@
           },
           "sandbox": {
             "$ref": "#/components/schemas/Sandbox"
+          }
+        }
+      },
+      "SandboxOverview": {
+        "type": "object",
+        "required": [
+          "active",
+          "running",
+          "attention",
+          "pending",
+          "items"
+        ],
+        "properties": {
+          "active": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "attention": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RecentSandbox"
+            }
+          },
+          "pending": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "running": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
           }
         }
       },

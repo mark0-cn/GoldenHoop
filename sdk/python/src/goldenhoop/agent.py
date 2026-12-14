@@ -62,8 +62,12 @@ class Sandboxes:
         self.client = client
 
     def create(self, environment: str, *, key: str | None = None, timeout: float = 180, **options: int) -> Sandbox:
-        result = self.client.create_environment(environment, str(uuid4()) if key is None else key, **options)
-        sandbox = Sandbox(self.client, result["sandbox"]["id"], owned=True)
+        """Only a fresh receipt owns cleanup. Replays detach on close."""
+        request_key = str(uuid4()) if key is None else key
+        result = self.client.create_environment(environment, request_key, **options)
+        # An internally generated key is unique even across transparent transport retries.
+        owned = key is None or result.get("admission") == "new"
+        sandbox = Sandbox(self.client, result["sandbox"]["id"], owned=owned)
         try:
             op = self.client.wait_operation(result["operation"]["id"], timeout=timeout)
             state = self.client.sandbox(sandbox.id)
@@ -72,6 +76,11 @@ class Sandboxes:
                 raise ProtocolError("unexpected environment identity or state")
             return sandbox
         except BaseException as error:
+            error.sandbox_id = sandbox.id
+            error.operation_id = result["operation"]["id"]
+            error.idempotency_key = request_key
+            if hasattr(error, "add_note"):
+                error.add_note(f"Sandbox {sandbox.id}, operation {error.operation_id}")
             sandbox.__exit__(type(error), error, error.__traceback__)
             raise
 

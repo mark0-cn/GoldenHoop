@@ -28,6 +28,26 @@ fn key_event(id: Uuid, request: Uuid, phase: AuditPhase) -> AuditEvent {
     }
 }
 
+fn queue_key(group: Uuid, member: Uuid, id: Uuid) -> String {
+    format!("grant-revoke-v1.{group}.{member}.{id}")
+}
+
+async fn enqueue(
+    tx: &mut crate::MetadataTx<'_>,
+    group: Uuid,
+    children: &[(Uuid, Uuid)],
+) -> Result<(), ApiError> {
+    for &(member, id) in children {
+        sqlx::query("INSERT INTO meta(key,value) VALUES($1,$2) ON CONFLICT(key) DO NOTHING")
+            .bind(queue_key(group, member, id))
+            .bind(encode(&(group, member, id))?)
+            .execute(&mut **tx)
+            .await
+            .map_err(db)?;
+    }
+    Ok(())
+}
+
 impl Store {
     /// Only the bootstrap administrator's route calls this method. Scoped keys
     /// cannot delegate or acquire key-management authority.
@@ -36,7 +56,17 @@ impl Store {
         spec: &CreateApiKey,
         request_id: Uuid,
     ) -> Result<ApiKeyIssued, ApiError> {
-        self.issue_key(spec, request_id, None).await
+        self.issue_key(spec, request_id, None, None, None).await
+    }
+
+    /// Use a gateway-reserved identifier. No caller-provided secret is accepted.
+    pub async fn issue_member_key(
+        &self,
+        spec: &CreateApiKey,
+        request: Uuid,
+        id: Uuid,
+    ) -> Result<ApiKeyIssued, ApiError> {
+        self.issue_key(spec, request, None, Some(id), None).await
     }
 
     /// Commit one gateway key and the encrypted member credentials in the
@@ -48,7 +78,19 @@ impl Store {
         request_id: Uuid,
         sealed: &ConsoleSeal<'_>,
     ) -> Result<ApiKeyIssued, ApiError> {
-        self.issue_key(spec, request_id, Some(sealed)).await
+        self.issue_key(spec, request_id, Some(sealed), None, None)
+            .await
+    }
+
+    /// Publish the encrypted binding and remove the compensation intent atomically.
+    pub async fn commit_console_key(
+        &self,
+        spec: &CreateApiKey,
+        stage: Uuid,
+        sealed: &ConsoleSeal<'_>,
+    ) -> Result<ApiKeyIssued, ApiError> {
+        self.issue_key(spec, stage, Some(sealed), None, Some(stage))
+            .await
     }
 
     async fn issue_key(
@@ -56,6 +98,8 @@ impl Store {
         spec: &CreateApiKey,
         request_id: Uuid,
         sealed: Option<&ConsoleSeal<'_>>,
+        reserved: Option<Uuid>,
+        stage: Option<Uuid>,
     ) -> Result<ApiKeyIssued, ApiError> {
         let now = Utc::now();
         if spec.permissions.is_empty()
@@ -69,7 +113,7 @@ impl Store {
             ));
         }
         let key = ApiKey {
-            id: Uuid::new_v4(),
+            id: reserved.unwrap_or_else(Uuid::new_v4),
             permissions: spec.permissions.clone(),
             resources: spec.resources.clone(),
             created_at: now,
@@ -86,6 +130,31 @@ impl Store {
         );
         let verifier = Sha256::digest(token.as_bytes());
         let mut tx = self.begin_write().await?;
+        if let Some(stage) = stage {
+            let deleted = sqlx::query("DELETE FROM meta WHERE key=$1")
+                .bind(format!("grant-stage-v1.{stage}"))
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?;
+            if deleted.rows_affected() != 1 {
+                return Err(internal());
+            }
+        }
+        if let Some(id) = reserved {
+            // A late POST must not resurrect an issuance already compensated after a timeout.
+            let crate::DbFlag(cancelled) =
+                sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM meta WHERE key=$1)")
+                    .bind(format!("grant-cancelled-v1.{id}"))
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_err(db)?;
+            if cancelled || id.is_nil() {
+                return Err(ApiError::new(
+                    ErrorCode::Conflict,
+                    "member key was cancelled",
+                ));
+            }
+        }
         if sealed.is_none()
             && let KeyResources::Sandboxes(ids) = &key.resources
         {
@@ -203,6 +272,16 @@ impl Store {
     }
 
     pub async fn revoke_api_key(&self, id: Uuid, request_id: Uuid) -> Result<ApiKey, ApiError> {
+        self.revoke_console_key(id, request_id, &[]).await
+    }
+
+    /// Queue child revocations in the same transaction as disabling the external key.
+    pub async fn revoke_console_key(
+        &self,
+        id: Uuid,
+        request_id: Uuid,
+        children: &[(Uuid, Uuid)],
+    ) -> Result<ApiKey, ApiError> {
         let mut tx = self.begin_write().await?;
         let payload: String = sqlx::query_scalar("SELECT payload FROM api_keys WHERE id=$1")
             .bind(id.to_string())
@@ -211,6 +290,9 @@ impl Store {
             .map_err(db)?
             .ok_or_else(|| not_found("API key"))?;
         let mut key: ApiKey = decode(&payload)?;
+        if !children.is_empty() {
+            enqueue(&mut tx, id, children).await?;
+        }
         if key.revoked_at.is_none() {
             key.revoked_at = Some(Utc::now());
             sqlx::query("UPDATE api_keys SET payload=$1 WHERE id=$2")
@@ -223,6 +305,112 @@ impl Store {
         }
         tx.commit().await.map_err(db)?;
         Ok(key)
+    }
+
+    /// Persist only public identifiers before issuing any member credential.
+    pub async fn stage_grants(
+        &self,
+        stage: Uuid,
+        children: &[(Uuid, Uuid)],
+    ) -> Result<(), ApiError> {
+        let mut tx = self.begin_write().await?;
+        sqlx::query("INSERT INTO meta(key,value) VALUES($1,$2)")
+            .bind(format!("grant-stage-v1.{stage}"))
+            .bind(encode(&(Utc::now().timestamp(), children))?)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        tx.commit().await.map_err(db)
+    }
+
+    /// Transfer an abandoned issuance to the retry queue unless publication won the race.
+    pub async fn abandon_grants(&self, stage: Uuid) -> Result<(), ApiError> {
+        let mut tx = self.begin_write().await?;
+        let raw: Option<String> =
+            sqlx::query_scalar("DELETE FROM meta WHERE key=$1 RETURNING value")
+                .bind(format!("grant-stage-v1.{stage}"))
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db)?;
+        if let Some(raw) = raw {
+            let (_, targets): (i64, Vec<(Uuid, Uuid)>) = decode(&raw)?;
+            enqueue(&mut tx, stage, &targets).await?;
+        }
+        tx.commit().await.map_err(db)
+    }
+
+    /// Atomically fence a child issuance that may still be in flight.
+    pub async fn cancel_member_key(
+        &self,
+        id: Uuid,
+        request: Uuid,
+    ) -> Result<Option<ApiKey>, ApiError> {
+        let mut tx = self.begin_write().await?;
+        let crate::DbFlag(issued) =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM api_keys WHERE id=$1)")
+                .bind(id.to_string())
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(db)?;
+        if !issued {
+            sqlx::query(
+                "INSERT INTO meta(key,value) VALUES($1,'cancelled') ON CONFLICT(key) DO NOTHING",
+            )
+            .bind(format!("grant-cancelled-v1.{id}"))
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        }
+        tx.commit().await.map_err(db)?;
+        if issued {
+            self.revoke_api_key(id, request).await.map(Some)
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Expired staging records cannot be committed after this transaction succeeds.
+    pub async fn pending_grants(
+        &self,
+        age_seconds: i64,
+    ) -> Result<Vec<(Uuid, Uuid, Uuid)>, ApiError> {
+        let stages: Vec<(String, String)> =
+            sqlx::query_as("SELECT key,value FROM meta WHERE key LIKE 'grant-stage-v1.%'")
+                .fetch_all(&self.pool)
+                .await
+                .map_err(db)?;
+        for (key, raw) in stages {
+            let (started, _): (i64, Vec<(Uuid, Uuid)>) = decode(&raw)?;
+            if started <= Utc::now().timestamp().saturating_sub(age_seconds) {
+                self.abandon_grants(
+                    Uuid::parse_str(key.trim_start_matches("grant-stage-v1."))
+                        .map_err(|_| internal())?,
+                )
+                .await?;
+            }
+        }
+        self.grant_queue().await
+    }
+
+    /// Each tuple holds the operation, installation and child key IDs. No tokens are stored.
+    pub async fn grant_queue(&self) -> Result<Vec<(Uuid, Uuid, Uuid)>, ApiError> {
+        let rows: Vec<String> =
+            sqlx::query_scalar("SELECT value FROM meta WHERE key LIKE 'grant-revoke-v1.%'")
+                .fetch_all(&self.pool)
+                .await
+                .map_err(db)?;
+        rows.iter().map(|s| decode(s)).collect()
+    }
+
+    /// Acknowledge only the child whose revocation was observed.
+    pub async fn finish_grant(&self, group: Uuid, member: Uuid, id: Uuid) -> Result<(), ApiError> {
+        let mut tx = self.begin_write().await?;
+        sqlx::query("DELETE FROM meta WHERE key=$1")
+            .bind(queue_key(group, member, id))
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        tx.commit().await.map_err(db)
     }
 
     pub async fn append_audit(&self, event: &AuditEvent) -> Result<(), ApiError> {
@@ -292,5 +480,57 @@ impl Store {
             next_after,
             through_sequence,
         })
+    }
+}
+
+#[cfg(test)]
+mod grant_tests {
+    use super::*;
+    #[tokio::test]
+    async fn unfinished_grants_survive_restart_and_cancel_late_issue() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("grants.db");
+        let (stage, m, a, b) = (
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+        );
+        let spec = CreateApiKey {
+            permissions: std::collections::BTreeSet::from([KeyPermission::Read]),
+            resources: KeyResources::All,
+            expires_at: Utc::now() + chrono::Duration::hours(1),
+        };
+        let token = {
+            let store = Store::open(&path).await.unwrap();
+            store.stage_grants(stage, &[(m, a), (m, b)]).await.unwrap();
+            store.issue_member_key(&spec, stage, a).await.unwrap().token
+        };
+        let db = Store::open(&path).await.unwrap();
+        assert_eq!(db.pending_grants(0).await.unwrap().len(), 2);
+        assert!(
+            db.commit_console_key(&spec, stage, &|_| Ok("[]".into()))
+                .await
+                .is_err()
+        );
+        db.cancel_member_key(a, stage).await.unwrap();
+        db.finish_grant(stage, m, a).await.unwrap();
+        assert!(db.authenticate_api_key(&token).await.is_err());
+        assert_eq!(db.grant_queue().await.unwrap(), vec![(stage, m, b)]);
+        assert!(db.cancel_member_key(b, stage).await.unwrap().is_none());
+        assert!(db.issue_member_key(&spec, stage, b).await.is_err());
+        db.finish_grant(stage, m, b).await.unwrap();
+        let stage = Uuid::new_v4();
+        db.stage_grants(stage, &[(m, a)]).await.unwrap();
+        let key = db
+            .commit_console_key(&spec, stage, &|_| Ok("[]".into()))
+            .await
+            .unwrap();
+        assert!(db.pending_grants(0).await.unwrap().is_empty());
+        db.revoke_console_key(key.key.id, stage, &[(m, a)])
+            .await
+            .unwrap();
+        assert!(db.authenticate_api_key(&key.token).await.is_err());
+        assert_eq!(db.grant_queue().await.unwrap(), vec![(key.key.id, m, a)]);
     }
 }

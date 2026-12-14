@@ -74,6 +74,11 @@ export class UncertainRequest extends Error {
     super("Request acceptance is unknown. Retry with the original idempotency key.");
   }
 }
+export class SandboxObservationError extends Error {
+  constructor(readonly sandboxId:Id, readonly operationId:Id, readonly idempotencyKey:string, cause:unknown) {
+    super("Sandbox " + sandboxId + " operation " + operationId + " observation failed", {cause});
+  }
+}
 export class ObservationError extends Error {
   constructor(readonly executionId: Id, cause: unknown) {
     super("Execution " + executionId + " observation failed", {cause});
@@ -189,6 +194,11 @@ export class Client {
 
   /** Wait for an environment chosen by the server. A retry must reuse name, options and key. */
   async createEnvironment(name:string, key:string, options:EnvironmentOptions={}) {
+    const receipt=await this.#admitEnvironment(name,key,options);
+    return this.#observeEnvironment(receipt,key);
+  }
+
+  async #admitEnvironment(name:string,key:string,options:EnvironmentOptions) {
     check(/^[a-z0-9-]{1,64}$/.test(name), "Invalid environment name");
     for (const [field,n] of Object.entries(options)) {
       check(["cpu_millis","memory_bytes","ttl_seconds"].includes(field) && Number.isSafeInteger(n) && n>0,
@@ -199,13 +209,32 @@ export class Client {
     check(["local-gvisor","kubernetes-gvisor"].includes(box.profile) && !!box.image &&
       (options.cpu_millis===undefined || options.cpu_millis===box.resources.cpu_millis) &&
       (options.memory_bytes===undefined || options.memory_bytes===box.resources.memory_bytes),"Environment receipt mismatch");
-    return this.#running(result,{profile:box.profile,image:box.image});
+    check(id(box.id)===result.operation.resource_id, "Creation target mismatch");
+    id(result.operation.id);
+    return result;
   }
 
+  async #observeEnvironment(receipt:Created,key:string) {
+    const box=receipt.sandbox;
+    try { return await this.#running(receipt,{profile:box.profile,image:box.image}); }
+    catch (cause) { throw new SandboxObservationError(box.id,receipt.operation.id,key,cause); }
+  }
+
+  /** A private request key owns this temporary instance even if observation fails. */
   async withEnvironment<T>(name:string, run:(sandbox:Sandbox)=>Promise<T>, options:EnvironmentOptions={}) {
-    const sandbox=await this.createEnvironment(name,randomUUID(),options);
-    try { return await run(sandbox); }
-    finally { await this.terminate(sandbox.id,randomUUID()); }
+    const key=randomUUID();
+    const receipt=await this.#admitEnvironment(name,key,options);
+    let original:unknown;
+    let failed=false;
+    try { return await run(await this.#observeEnvironment(receipt,key)); }
+    catch (error) { failed=true; original=error; throw error; }
+    finally {
+      try { await this.terminate(receipt.sandbox.id,randomUUID()); }
+      catch (cleanup) {
+        throw new AggregateError(failed?[original,cleanup]:[cleanup],
+          "Cleanup unconfirmed for sandbox "+receipt.sandbox.id+" (operation "+receipt.operation.id+")");
+      }
+    }
   }
 
   list(after?:Id) {return this.request<Wire.SandboxPage>(page("sandboxes",after));}
@@ -714,7 +743,7 @@ export class Desktop {
       check(s.phase === goal && s.generation === expected && (action === "resume") === (s.sandbox_id !== sid),
         "Unexpected desktop transition");
       return s;
-    },180000,wid);
+    },420000,wid);
     return this.state;
   }
   hibernate() { return this.#transition("hibernate","active","hibernating","hibernated"); }

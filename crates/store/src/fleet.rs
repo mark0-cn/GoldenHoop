@@ -23,6 +23,41 @@ impl FleetResource {
 }
 
 impl Store {
+    /// Recover the exact resolved request. A competing writer must use the first commit.
+    /// Caller scope and the external idempotency key are hashed by the gateway.
+    pub async fn environment_plan(
+        &self,
+        scope: &str,
+        digest: &str,
+        proposal: Option<(Uuid, CreateSandbox)>,
+    ) -> Result<Option<(Uuid, CreateSandbox)>, ApiError> {
+        let key = format!("fleet-environment-v1.{scope}");
+        if let Some((owner, spec)) = proposal {
+            let mut tx = self.begin_write().await?;
+            sqlx::query("INSERT INTO meta(key,value) VALUES($1,$2) ON CONFLICT(key) DO NOTHING")
+                .bind(&key)
+                .bind(encode(&(digest, owner, spec))?)
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?;
+            tx.commit().await.map_err(db)?;
+        }
+        let row: Option<String> = sqlx::query_scalar("SELECT value FROM meta WHERE key=$1")
+            .bind(key)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(db)?;
+        let Some(raw) = row else { return Ok(None) };
+        let (saved, owner, spec): (String, Uuid, CreateSandbox) = decode(&raw)?;
+        if saved != digest {
+            return Err(ApiError::new(
+                ErrorCode::Conflict,
+                "environment request content changed",
+            ));
+        }
+        Ok(Some((owner, spec)))
+    }
+
     /// Look up an existing assignment, even if its worker is currently down.
     pub async fn fleet_assignment(
         &self,

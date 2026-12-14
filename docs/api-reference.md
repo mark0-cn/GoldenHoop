@@ -53,6 +53,7 @@ Optional routes depend on installation settings and runtime capabilities. See [O
 | POST | /v1/sandbox-batches | batchesCreate | CreateSandboxBatch | Required | 202 SandboxBatch |
 | GET | /v1/sandbox-batches/{id} | batchesInspect | — | — | 200 SandboxBatch |
 | DELETE | /v1/sandbox-batches/{id} | batchesTerminate | — | Required | 202 SandboxBatch |
+| GET | /v1/sandbox-overview | sandboxOverview | — | — | 200 SandboxOverview |
 | GET | /v1/sandbox-pools | poolsList | — | — | 200 SandboxPoolPage |
 | POST | /v1/sandbox-pools | poolsCreate | CreateSandboxPool | Required | 202 SandboxPool |
 | GET | /v1/sandbox-pools/{id} | poolsInspect | — | — | 200 SandboxPool |

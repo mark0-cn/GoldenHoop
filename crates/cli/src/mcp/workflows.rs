@@ -364,7 +364,7 @@ pub(super) async fn call(
         "context_close" => json!(client.close_code_context(id("context_id")?, key()?).await?),
         "code_status" => json!(client.code_run(id("run_id")?).await?),
         "nodes" => json!(client.nodes().await?),
-        "quota" => json!(client.quota_summary().await?),
+        "quota" => json!(client.quota_report().await?),
         _ => return Ok(None),
     };
     Ok(Some(v))

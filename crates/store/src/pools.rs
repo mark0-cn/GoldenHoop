@@ -84,19 +84,17 @@ impl Store {
             ));
         }
         let mut tx = self.pool.begin().await.map_err(db)?;
-        let ids: Vec<String> =
-            sqlx::query_scalar("SELECT id FROM sandbox_pools WHERE id>$1 ORDER BY id LIMIT $2")
-                .bind(after.map(|id| id.to_string()).unwrap_or_default())
-                .bind(i64::from(limit) + 1)
-                .fetch_all(&mut *tx)
-                .await
-                .map_err(db)?;
-        let now = Utc::now();
-        let mut items = Vec::with_capacity(ids.len().min(limit as usize));
-        for id in ids.iter().take(limit as usize) {
-            items.push(pool_status(&mut tx, uuid(id)?, now).await?);
-        }
-        let next_cursor = if ids.len() > limit as usize {
+        let rows=sqlx::query("SELECT id,spec,created_at,retired_at,next_refill_ms,refill_error FROM sandbox_pools WHERE id>$1 ORDER BY id LIMIT $2")
+            .bind(after.map(|id| id.to_string()).unwrap_or_default())
+            .bind(i64::from(limit) + 1)
+            .fetch_all(&mut *tx).await.map_err(db)?;
+        let records = rows
+            .iter()
+            .take(limit as usize)
+            .map(|row| Ok((uuid(row.try_get("id").map_err(db)?)?, pool_record(row)?)))
+            .collect::<Result<Vec<_>, ApiError>>()?;
+        let items = pool_statuses(&mut tx, records, Utc::now()).await?;
+        let next_cursor = if rows.len() > limit as usize {
             items.last().map(|pool| pool.id)
         } else {
             None
@@ -566,6 +564,10 @@ async fn read(tx: &mut Tx<'_>, id: Uuid) -> Result<PoolRecord, ApiError> {
     .await
     .map_err(db)?
     .ok_or_else(|| not_found("sandbox pool"))?;
+    pool_record(&row)
+}
+
+fn pool_record(row: &crate::MetadataRow) -> Result<PoolRecord, ApiError> {
     Ok(PoolRecord {
         spec: decode(row.try_get("spec").map_err(db)?)?,
         created_at: decode(row.try_get("created_at").map_err(db)?)?,
@@ -614,66 +616,107 @@ async fn pool_status(
     now: DateTime<Utc>,
 ) -> Result<SandboxPool, ApiError> {
     let record = read(tx, id).await?;
-    let owner = match worker(tx, now).await {
-        Ok(worker)
-            if record.retired_at.is_none()
-                && worker.profiles.iter().any(|profile| {
-                    profile.id == record.spec.template.profile
-                        && profile.availability == Availability::Available
-                        && require_capability(profile, Capability::WarmPool).is_ok()
-                }) =>
-        {
-            Some(worker.id.to_string())
-        }
-        Ok(_) => None,
+    pool_statuses(tx, vec![(id, record)], now)
+        .await?
+        .pop()
+        .ok_or_else(internal)
+}
+
+// Fetch the worker registration once, then aggregate every pool in the page together.
+// All SQL placeholders are generated locally. Each pool retains its own expiry threshold.
+async fn pool_statuses(
+    tx: &mut Tx<'_>,
+    records: Vec<(Uuid, PoolRecord)>,
+    now: DateTime<Utc>,
+) -> Result<Vec<SandboxPool>, ApiError> {
+    if records.is_empty() {
+        return Ok(Vec::new());
+    }
+    let registration = match worker(tx, now).await {
+        Ok(value) => Some(value),
         Err(error) if error.code == ErrorCode::BackendUnavailable => None,
         Err(error) => return Err(error),
     };
-    let row = sqlx::query(
-        "SELECT COUNT(*) FILTER (WHERE p.claimed_at IS NOT NULL) AS claimed,
-                COUNT(*) FILTER (WHERE p.claimed_at IS NULL AND s.cleanup!='complete') AS idle,
-                COUNT(*) FILTER (WHERE p.claimed_at IS NULL AND s.cleanup!='complete'
-                   AND (s.desired='terminated' OR s.state IN ('failed','stopping','terminated')
-                        OR p.expires_at_ms<$1)) AS collecting,
-                COUNT(*) FILTER (WHERE p.claimed_at IS NULL AND p.worker_id=$2 AND p.ready_at_ms BETWEEN $3 AND $6
-                   AND p.expires_at_ms>=$4 AND s.state='running' AND s.desired='running'
-                   AND s.handle IS NOT NULL AND s.cleanup='pending' AND o.state='succeeded') AS ready
-         FROM sandbox_pool_slots p JOIN sandboxes s ON s.id=p.sandbox_id
-         JOIN operations o ON o.id=s.create_operation WHERE p.pool_id=$5",
-    )
-    .bind(claim_deadline(now, &record.spec))
-    .bind(owner)
-    .bind(now.timestamp_millis() - READY_WINDOW_MS)
-    .bind(claim_deadline(now, &record.spec))
-    .bind(id.to_string())
-    .bind(now.timestamp_millis())
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(db)?;
-    let count = |name| -> Result<u32, ApiError> {
-        row.try_get::<i64, _>(name)
-            .map_err(db)?
-            .try_into()
-            .map_err(|_| internal())
-    };
-    let idle = count("idle")?;
-    let ready = count("ready")?;
-    let collecting = count("collecting")?;
-    Ok(SandboxPool {
-        id,
-        spec: record.spec,
-        created_at: record.created_at,
-        retired_at: record.retired_at,
-        ready,
-        starting: idle.checked_sub(collecting + ready).ok_or_else(internal)?,
-        collecting,
-        claimed: row
-            .try_get::<i64, _>("claimed")
-            .map_err(db)?
-            .try_into()
-            .map_err(|_| internal())?,
-        refill_error: record.refill_error,
-    })
+    let tuples = (0..records.len())
+        .map(|i| {
+            let k = 3 + i * 3;
+            format!(
+                "(CAST(${k} AS TEXT),CAST(${} AS BIGINT),CAST(${} AS TEXT))",
+                k + 1,
+                k + 2
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let statement=format!("WITH batch(id,deadline,owner) AS (VALUES {tuples})
+        SELECT b.id,
+          COUNT(*) FILTER (WHERE p.claimed_at IS NOT NULL) AS claimed,
+          COUNT(*) FILTER (WHERE p.claimed_at IS NULL AND s.cleanup!='complete') AS idle,
+          COUNT(*) FILTER (WHERE p.claimed_at IS NULL AND s.cleanup!='complete'
+             AND (s.desired='terminated' OR s.state IN ('failed','stopping','terminated')
+                  OR p.expires_at_ms<b.deadline)) AS collecting,
+          COUNT(*) FILTER (WHERE p.claimed_at IS NULL AND p.worker_id=b.owner AND p.ready_at_ms BETWEEN $1 AND $2
+             AND p.expires_at_ms>=b.deadline AND s.state='running' AND s.desired='running'
+             AND s.handle IS NOT NULL AND s.cleanup='pending' AND o.state='succeeded') AS ready
+        FROM batch b LEFT JOIN sandbox_pool_slots p ON p.pool_id=b.id
+          LEFT JOIN sandboxes s ON s.id=p.sandbox_id LEFT JOIN operations o ON o.id=s.create_operation
+        GROUP BY b.id ORDER BY b.id");
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(statement))
+        .bind(now.timestamp_millis() - READY_WINDOW_MS)
+        .bind(now.timestamp_millis());
+    for (id, record) in &records {
+        let owner = registration
+            .as_ref()
+            .filter(|w| {
+                record.retired_at.is_none()
+                    && w.profiles.iter().any(|profile| {
+                        profile.id == record.spec.template.profile
+                            && profile.availability == Availability::Available
+                            && require_capability(profile, Capability::WarmPool).is_ok()
+                    })
+            })
+            .map(|w| w.id.to_string());
+        query = query
+            .bind(id.to_string())
+            .bind(claim_deadline(now, &record.spec))
+            .bind(owner);
+    }
+    let rows = query.fetch_all(&mut **tx).await.map_err(db)?;
+    if rows.len() != records.len() {
+        return Err(internal());
+    }
+    rows.into_iter()
+        .zip(records)
+        .map(|(row, (id, record))| {
+            if uuid(row.try_get("id").map_err(db)?)? != id {
+                return Err(internal());
+            }
+            let count = |name| -> Result<u32, ApiError> {
+                row.try_get::<i64, _>(name)
+                    .map_err(db)?
+                    .try_into()
+                    .map_err(|_| internal())
+            };
+            let idle = count("idle")?;
+            let ready = count("ready")?;
+            let collecting = count("collecting")?;
+            Ok(SandboxPool {
+                id,
+                spec: record.spec,
+                created_at: record.created_at,
+                retired_at: record.retired_at,
+                ready,
+                starting: idle.checked_sub(collecting + ready).ok_or_else(internal)?,
+                collecting,
+                claimed: row
+                    .try_get::<i64, _>("claimed")
+                    .map_err(db)?
+                    .try_into()
+                    .map_err(|_| internal())?,
+                refill_error: record.refill_error,
+            })
+        })
+        .collect()
 }
 
 async fn claim_record(

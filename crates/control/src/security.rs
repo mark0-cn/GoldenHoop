@@ -262,7 +262,8 @@ async fn authorize(
     {
         return Err(denied());
     }
-    if pattern == "/v1/sandbox-batches"
+    if pattern == "/v1/sandbox-overview"
+        || pattern == "/v1/sandbox-batches"
         || pattern == "/v1/sandbox-batches/{id}"
         || pattern == "/v1/sandbox-pools"
         || pattern.starts_with("/v1/sandbox-pools/{id}")

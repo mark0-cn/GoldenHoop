@@ -669,7 +669,7 @@ async function visibleSandboxes() {
 
 let overviewFilter = "active";
 
-function recentSandboxes(boxes) {
+function recentSandboxes(boxes, counts={}) {
   const live = boxes.filter(box => box.cleanup !== "complete");
   const choices = [
     ["active", "当前沙箱", live, "暂无活动沙箱。选择「创建沙箱」开始运行任务。"],
@@ -700,7 +700,7 @@ function recentSandboxes(boxes) {
     const control = button(title, () => show(key));
     control.dataset.filter = key;
     if (key === "attention" && matches.length) control.classList.add("needs-attention");
-    control.append(element("span", matches.length));
+    control.append(element("span", counts[key] ?? matches.length));
     filters.append(control);
   }
   show(overviewFilter);
@@ -709,7 +709,9 @@ function recentSandboxes(boxes) {
 
 let overviewPort="";
 async function scheduledOverview() {
-  const [boxes,summary,nodes]=await Promise.all([visibleSandboxes(),request("v1/overview"),nodeStatus()]);
+  const [summary,nodes]=await Promise.all([request("v1/overview"),nodeStatus()]);
+  const recent=summary.recent;
+  const missing=(summary.unavailable||[]).map(id=>health.instances.find(i=>i.installation_id===id)).map(i=>i?memberLabel(i):"未知服务");
   const settings={button,form,openPanel,request,complete};
   function allocations() {
     const cards=summary.pools.map((status,index)=>{
@@ -731,7 +733,9 @@ async function scheduledOverview() {
     });
     openPanel("管理配额",element("small","分别调整各类任务的资源上限。"),...cards);
   }
-  const capacity=quotaPanel(summary.quota,{...settings,title:"已分配 / 总配额",manage:allocations});
+  const capacity=summary.complete===false ?
+    group("box capacity",element("h2","总配额暂不可用"),element("p","仅显示已连接服务的任务。"),button("查看可用服务配额",allocations)):
+    quotaPanel(summary.quota,{...settings,title:"已分配 / 总配额",manage:allocations});
   const observed=summary.observations[0];
   const host=overviewMonitor(nodes) || group("box host-resources",element("h2","控制节点可用资源"),
     ...[["逻辑 CPU",String(observed.logical_cpus??"—")],["可用内存",bytes(observed.available_memory_bytes)],
@@ -739,8 +743,9 @@ async function scheduledOverview() {
   const timings=summary.observations.flatMap(r=>r.startup_samples||[]);
   const details=element("details","","workspace-history");
   details.append(element("summary","调度与运行环境详情"),runtimeTable());
-  return [recentSandboxes(boxes),group("resources",capacity,host),
-    ...(nodes.enabled?[launchRoom(nodes,summary.pools)]:[]),
+  return [...(missing.length?[group("box in-progress",element("strong",missing.join("、")+" 暂时无法连接，列表和计数仅包含在线服务。"),button("重试",()=>refresh()))]:[]),
+    recentSandboxes(recent.items,recent),group("resources",capacity,host),
+    ...(nodes.enabled && summary.complete!==false?[launchRoom(nodes,summary.pools)]:[]),
     group("report-section",element("h2","启动与恢复耗时"),table(["类型","操作","样本","P50","P95"],timings.map(s=>[
       environmentLabel(s.profile),s.operation==="create"?"创建":"快照恢复",String(s.count),s.p50_ms+" ms",s.p95_ms+" ms"
     ]),"尚无已完成的启动样本。")),details];
@@ -751,12 +756,12 @@ async function overview() {
   const targets = health.instances || [];
   const selected = targets.find(i => String(i.port) === overviewPort);
   const sources = selected ? [selected] : targets.length ? targets : [null];
-  const [boxes, hosts, quota] = await Promise.all([
-    visibleSandboxes(),
+  const [recent, hosts, quota] = await Promise.all([
+    request(selected?scoped("v1/sandbox-overview",selected):"v1/sandbox-overview"),
     Promise.all(sources.map(i => request(i ? scoped("v1/host-resources",i) : "v1/host-resources"))),
     request(selected ? scoped("v1/quota",selected) : "v1/quota")
   ]);
-  const active = boxes.filter(b => !selected || selected.profiles.includes(b.profile));
+  const active = recent.items;
   const capacity = quotaPanel(quota, {button, form, openPanel,
     request:(path,opts) => request(selected ? scoped(path,selected) : path,opts), complete});
   const host = group("box host-resources",element("h2","主机可用资源"),
@@ -773,7 +778,7 @@ async function overview() {
     filter.input.onchange=()=>{overviewPort=filter.input.value;refresh();};
     result.push(group("scope-bar",filter.label,element("small","列表与配额按同一范围统计。配额显示申请量，实际可启动数量还受运行环境容量限制。")));
   }
-  result.push(recentSandboxes(active),group("resources", capacity, host),
+  result.push(recentSandboxes(active,recent),group("resources", capacity, host),
     group("report-section", element("h2", "运行环境"), runtimeTable()),
     group("report-section", element("h2", "启动与恢复耗时"), timings));
   return result;
@@ -1504,23 +1509,23 @@ function launchRoom(nodes,quotas) {
 async function cluster() {
   const clusterScope=health?.instances?.find(i=>i.kind==="cluster") || accountScope();
   const isCluster=profiles.some(p=>p.placement==="kubernetes") || health.kubernetes_only || clusterScope?.kind==="cluster";
-  const [nodes,boxes,quotas]=await Promise.all([
-    isCluster?nodeStatus():{items:[]},collection("v1/sandboxes"),
-    health.kubernetes_only?request("v1/overview").then(r=>r.pools):request(scoped("v1/quota",clusterScope)).then(q=>[q])
+  const [nodes,summary]=await Promise.all([
+    isCluster?nodeStatus():{items:[]},
+    health.kubernetes_only?request("v1/overview"):Promise.all([request(scoped("v1/quota",clusterScope)),
+      request(scoped("v1/sandbox-overview",clusterScope))]).then(([q,recent])=>({pools:[q],recent}))
   ]);
-  const active=boxes.filter(b=>b.cleanup!=="complete" && (!isCluster || b.profile.startsWith("kubernetes-") ||
-    (health.kubernetes_only && b.profile==="local-firecracker")));
-  const pending=active.filter(b=>["pending","starting","resuming"].includes(b.state)).length;
+  const {pools:quotas,recent}=summary;
+  const pending=recent.pending;
   const pools=element("a","管理预热池 →","skill-link");
   pools.href="#pools";
   const workload=group("box cluster-work",group("section-title",element("h2","工作负载"),pools),
-    element("p","运行中 "+active.filter(b=>b.state==="running").length+" · 等待或启动中 "+pending),
+    element("p",(summary.complete===false?"部分服务离线，仅统计在线任务。":"")+"运行中 "+recent.running+" · 等待或启动中 "+pending),
     element("small","沙箱和云电脑共享节点。两项估算不能相加，实际创建还需通过调度和资源检查。"));
   if (pending) workload.dataset.pending="true";
   const details=element("details","","workspace-history");
   details.append(element("summary","运行环境与调度详情"),runtimeTable());
   return [...(isCluster?[clusterInventory(nodes,{button,openPanel,copyButton,refresh,quotas})]:[]),
-    ...(isCluster && nodes.enabled?[launchRoom(nodes,quotas)]:[]),workload,details];
+    ...(isCluster && nodes.enabled && summary.complete!==false?[launchRoom(nodes,quotas)]:[]),workload,details];
 }
 
 async function warmPools() {
@@ -1654,7 +1659,7 @@ async function keys() {
     await refresh();
   });
   const perms=k=>k.permissions.map(p=>({read:"读取",write:"写入",execute:"执行",network:"网络",templates:"模板管理",template_use:"使用模板"})[p]||p).join("、");
-  const status=k=>k.revoked_at?"已撤销":Date.parse(k.expires_at)<=Date.now()?"已过期":"有效";
+  const status=k=>k.pending_revocations?"入口已禁用，等待 "+k.pending_revocations+" 个服务确认":k.revoked_at?"已撤销":Date.parse(k.expires_at)<=Date.now()?"已过期":"有效";
   const scope=k=>k.resources==="all"?"全部资源":k.resources.sandboxes.map(short).join("、");
   async function inspectKey(keyId) {
     const stillHere=panels.guard();
@@ -1664,7 +1669,7 @@ async function keys() {
     if (!stillHere()) return;
     check(data.id === keyId,"密钥记录与所选 ID 不一致。");
     const actions = group("actions",copyButton("复制 ID",keyId));
-    if (!data.revoked_at) actions.append(button("撤销密钥",async () => {
+    if (!data.revoked_at || data.pending_revocations) actions.append(button(data.pending_revocations?"重试撤销":"撤销密钥",async () => {
       if (await confirmAction("使用密钥 "+short(data.id)+" 的连接将失去访问权限。","撤销密钥")) {
         const origin=panels.current();
         const record = await remove(path);

@@ -1212,6 +1212,16 @@ def install_node_observer(kube, state, owner, namespace, installation, node):
             here["status"]["nodeInfo"]["bootID"] == Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
             "Cannot verify local K3s node for monitoring")
     keep(folder/"local-node-uid", (str(UUID(node["uid"]))+"\n").encode())
+    # Only count routes actually installed for this RuntimeClass and this Node UID.
+    scope = read(state/"scope.json")
+    runtime = scope["gvisorLoopback"]["runtimeClass"]
+    runtime_class = kube.get("runtimeclass", runtime)
+    require(runtime_class["metadata"]["uid"] == scope["runtimeClasses"][runtime],
+            "RuntimeClass identity changed before publishing node routes")
+    selector = runtime_class["scheduling"]["nodeSelector"]
+    require(selector.get("kubernetes.io/hostname") == here["metadata"]["labels"]["kubernetes.io/hostname"],
+            "Command route does not match RuntimeClass scheduling")
+    keep(folder/"command-routes.json", serial({node["name"]: {"uid": node["uid"], "selector": selector}}) + b"\n")
     cluster = identity["clusters"][0]["cluster"]
     keep(folder/"ca.crt", base64.b64decode(cluster["certificate-authority-data"], validate=True))
     keep(folder/"token", (identity["users"][0]["user"]["token"]+"\n").encode())

@@ -378,7 +378,11 @@ pub(super) async fn call(client: &Client, name: &str, args: &Value) -> CliResult
     let coordinate = |k: &str| -> CliResult<u16> {
         Ok(args[k].as_u64().ok_or("missing coordinate")?.try_into()?)
     };
-    let wait = Duration::from_secs(180);
+    let wait = Duration::from_secs(if matches!(name, "desktop_hibernate" | "desktop_resume") {
+        420
+    } else {
+        180
+    });
     if let Some(value) = Box::pin(workflows::call(client, name, args, wait)).await? {
         return Ok(content(value));
     }

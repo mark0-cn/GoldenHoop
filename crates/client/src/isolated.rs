@@ -123,10 +123,14 @@ impl Client {
             }
             Err(error) => return Err(error),
         };
-        self.lease_created(SandboxCreated {
-            sandbox: created.sandbox,
-            operation: created.operation,
-        })
+        self.lease_created(
+            SandboxCreated {
+                sandbox: created.sandbox,
+                operation: created.operation,
+            },
+            true,
+            &key,
+        )
         .await
     }
 }

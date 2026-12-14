@@ -29,3 +29,22 @@ test("named environment uses the configured prefix and only server placement", a
   await assert.rejects(client.capabilities(),err=>err instanceof ApiError && err.code==="forbidden");
   assert.equal(seen.length,4);
 });
+
+test("withEnvironment cleans up its own accepted receipt even when polling fails",async t=>{
+  const sid=randomUUID(), op=randomUUID(), stop=randomUUID();
+  const calls=[];
+  const server=createServer((req,res)=>{
+    calls.push(req.method);
+    if(req.method==="POST") return res.end(JSON.stringify({sandbox:{id:sid,image:"pinned",profile:"local-gvisor"},
+      operation:{id:op,resource_id:sid}}));
+    if(req.url==="/v1/operations/"+op){res.writeHead(503);return res.end();}
+    if(req.method==="DELETE"||req.url==="/v1/operations/"+stop)
+      return res.end(JSON.stringify({id:stop,resource_id:sid,state:"succeeded"}));
+    res.end(JSON.stringify({id:sid,state:"terminated",cleanup:"complete"}));
+  });
+  await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
+  t.after(()=>server.close());
+  const client=new Client("http://127.0.0.1:"+server.address().port,"test");
+  await assert.rejects(client.withEnvironment("python",()=>assert.fail()),err=>err.sandboxId===sid&&err.operationId===op);
+  assert.deepEqual(calls,["POST","GET","DELETE","GET","GET"]);
+});

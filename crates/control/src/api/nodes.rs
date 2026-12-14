@@ -35,7 +35,8 @@ impl NodeList {
             let Some(sample) = &node.estimate else {
                 continue;
             };
-            if !node.ready
+            if node.command_route == Some(false)
+                || !node.ready
                 || node.cordoned
                 || !node.accepts_standby
                 || !sample_is_fresh(sample.timestamp)
@@ -74,6 +75,9 @@ struct Node {
     usage: Option<Usage>,
     #[serde(skip)]
     accepts_standby: bool,
+    /// True only when the installed command route matches the observed node identity.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    command_route: Option<bool>,
     name: String,
     capacity_tier: Option<String>,
     estimate: Option<CapacityEstimate>,
@@ -232,6 +236,7 @@ fn observation(entry: &Value) -> Result<Node, ApiError> {
         metrics,
         usage: usage.map(|(_, usage)| usage),
         accepts_standby,
+        command_route: None,
         capacity_tier: estimate.as_ref().and_then(|_| {
             entry["metadata"]["labels"]["goldenhoop.dev.node-restriction.kubernetes.io/capacity"]
                 .as_str()
@@ -340,6 +345,52 @@ async fn version(client: &reqwest::Client, base: &reqwest::Url, token: &str) -> 
         .map(str::to_owned)
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CommandRoute {
+    uid: Uuid,
+    selector: std::collections::BTreeMap<String, String>,
+}
+type CommandRoutes = std::collections::BTreeMap<String, CommandRoute>;
+
+async fn command_routes(dir: &std::path::Path) -> Result<Option<CommandRoutes>, ApiError> {
+    match tokio::fs::read(dir.join("command-routes.json")).await {
+        Ok(bytes) => serde_json::from_slice::<CommandRoutes>(&bytes)
+            .ok()
+            .filter(|routes| !routes.is_empty() && routes.len() <= 128)
+            .map(Some)
+            .ok_or_else(unavailable),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(unavailable()),
+    }
+}
+
+fn route_matches(
+    node: &Value,
+    routes: Option<&CommandRoutes>,
+    local: Option<Uuid>,
+) -> Option<bool> {
+    let meta = &node["metadata"];
+    let uid = meta["uid"]
+        .as_str()
+        .and_then(|v| v.parse::<Uuid>().ok())
+        .filter(|id| !id.is_nil());
+    match routes {
+        Some(set) => Some(
+            meta["name"]
+                .as_str()
+                .and_then(|n| set.get(n))
+                .is_some_and(|r| {
+                    Some(r.uid) == uid
+                        && r.selector.iter().all(|(label, value)| {
+                            meta["labels"][label.as_str()].as_str() == Some(value.as_str())
+                        })
+                }),
+        ),
+        None => local.map(|id| Some(id) == uid),
+    }
+}
+
 async fn inventory(details: bool) -> Result<Json<NodeList>, HttpError> {
     let Some(dir) = std::env::var_os("GOLDENHOOP_NODE_OBSERVER_DIR") else {
         return Ok(Json(NodeList::default()));
@@ -378,6 +429,7 @@ async fn inventory(details: bool) -> Result<Json<NodeList>, HttpError> {
         .await
         .ok()
         .and_then(|s| s.trim().parse::<Uuid>().ok());
+    let placement = command_routes(&dir).await?;
     let mut cursor = String::new();
     let mut items = Vec::new();
     for _ in 0..40 {
@@ -404,6 +456,7 @@ async fn inventory(details: bool) -> Result<Json<NodeList>, HttpError> {
         }
         for item in page["items"].as_array().ok_or_else(unavailable)? {
             let mut node = observation(item)?;
+            node.command_route = route_matches(item, placement.as_ref(), local);
             if let Some(uid) = local {
                 monitor::attach(&mut node, item, uid, details).await;
             }

@@ -60,7 +60,7 @@ def panel_navigation(page, server_url, token):
         if path=="/v1/nodes":
             return route.fulfill(json={"enabled":False,"items":[]})
         if path=="/v1/overview":
-            return route.fulfill(json={"quota":dict(status,aggregate=True),"pools":[status],"observations":[{}]})
+            return route.fulfill(json={"quota":dict(status,aggregate=True),"pools":[status],"observations":[{}],"recent":{"items":[],"active":0,"running":0,"pending":0,"attention":0}})
         if path in ("/v1/sandboxes","/v1/templates","/desktop/defaults.json"):
             return route.fulfill(json={"items":[]})
         raise AssertionError(path)
@@ -167,6 +167,8 @@ def inventory_flows(page, server_url, token):
             return route.fulfill(json=observed)
         if path=="/v1/sandbox-pools":
             return route.fulfill(json={"items":[retired]})
+        if path.endswith("/v1/sandbox-overview"):
+            return route.fulfill(json=dict(items=[],active=0,running=0,pending=0,attention=0))
         if path=="/i/17893/v1/quota":
             return route.fulfill(json={"available":dict(cpu_millis=2000,memory_bytes=2**31,pids=512,sandboxes=2)})
         return route.fallback()
@@ -316,10 +318,10 @@ def console_states(browser, assets, server_url, token):
                 return route.fulfill(json={"id":op,"resource_id":box_id,"state":"failed"})
             if url.path == "/i/17891/v1/sandboxes/"+box_id:
                 return route.fulfill(json={"id":box_id,"state":"failed","cleanup":"complete"})
-            if url.path == "/v1/sandboxes":
+            if url.path in ("/v1/sandboxes","/v1/sandbox-overview"):
                 return route.fulfill(json={"items":[dict(id=box_id, image="sha256:"+"c"*64,
                     profile="local-gvisor",state="running",cleanup="pending")]})
-        if url.path in ("/v1/workspaces", "/v1/sandboxes"):
+        if url.path in ("/v1/workspaces", "/v1/sandboxes","/v1/sandbox-overview"):
             return route.fulfill(json={"items":[]})
         if url.path == "/desktop/defaults.json":
             return route.fulfill(json={"image":"sha256:" + "a" * 64})

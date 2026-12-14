@@ -85,8 +85,8 @@ impl Worker {
         .await
         .map_err(|_| {
             ApiError::new(
-                ErrorCode::QuotaExceeded,
-                "Kubernetes did not schedule the desktop within 45 seconds",
+                ErrorCode::BackendUnavailable,
+                "desktop reservation was not confirmed in 45 seconds, check Pod scheduling events and node readiness",
             )
         })?
     }

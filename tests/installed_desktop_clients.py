@@ -12,7 +12,7 @@ import uuid
 from goldenhoop import Client
 from firecracker_desktop_contract import exercise, failure_cleanup
 from firecracker_manager_fixture import Manager
-from installer_desktop_evidence import browser_diagnostic
+from installer_desktop_evidence import browser_diagnostic, transition_diagnostic
 
 
 ETC = Path('/etc/goldenhoop-desktop')
@@ -123,6 +123,8 @@ def run(out):
         # Exception repr and test trace locals may contain a ticket or private token.
         proof['error_type'] = type(err).__name__
         if isinstance(err, AssertionError) and err.args and isinstance(err.args[0], dict):
+            if transition := transition_diagnostic(err.args[0].get("transition")):
+                proof["transition"] = transition
             diagnostic = browser_diagnostic(err.args[0].get("diagnostic"))
             if diagnostic:
                 proof["browser_failure"] = diagnostic
@@ -131,6 +133,8 @@ def run(out):
         json.dump(proof, f, indent=2)
         f.write('\n')
     if proof['result'] != 'passed':
+        if proof.get("transition"):
+            print("Desktop transition",json.dumps(proof["transition"],sort_keys=True))
         raise SystemExit(f"installed desktop contract failed: {proof['error_type']} at {proof['error_location']}")
 
 

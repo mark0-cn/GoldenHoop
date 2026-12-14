@@ -372,6 +372,15 @@ impl Store {
         tx.commit().await.map_err(db)?;
         Ok(value)
     }
+    /// Select candidates before spending a permit on loading an entire template version.
+    pub async fn pending_template_ids(&self) -> Result<Vec<Uuid>, ApiError> {
+        let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM template_versions WHERE phase IN('pending','verifying','unknown','retiring') ORDER BY id LIMIT 256")
+          .fetch_all(&self.pool).await.map_err(db)?;
+        ids.iter()
+            .map(|id| Uuid::parse_str(id).map_err(|_| internal()))
+            .collect()
+    }
+
     pub async fn template_version_work(&self) -> Result<Vec<StoredTemplateVersion>, ApiError> {
         let mut tx = self.pool.begin().await.map_err(db)?;
         let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM template_versions WHERE phase IN('pending','verifying','unknown','retiring') ORDER BY id LIMIT 256")

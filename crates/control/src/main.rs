@@ -9,7 +9,8 @@ use goldenhoop_control::{
 };
 use std::io::Read;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod gateway;
 mod metadata;
 mod service;

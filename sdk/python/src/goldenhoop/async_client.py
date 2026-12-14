@@ -66,7 +66,10 @@ class AsyncClient(AsyncCodeClientMixin, AsyncTemplateClientMixin):
                 async def send_once():
                     request = self._http.build_request(method, path, json=value, params=params, headers=headers)
                     async with aclosing(await self._http.send(request, stream=True)) as response:
-                        return decode_json(response.status_code, await self._read(response))
+                        result = decode_json(response.status_code, await self._read(response))
+                        if method == "POST" and path.startswith("v1/environments/") and path.endswith("/sandboxes") and isinstance(result, dict):
+                            result["admission"] = response.headers.get("x-goldenhoop-admission")
+                        return result
                 return await asyncio.wait_for(send_once(), 30)
             except (httpx.RequestError, TimeoutError):
                 if key and attempt < 2:

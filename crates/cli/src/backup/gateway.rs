@@ -1,0 +1,130 @@
+//! Offline gateway state accompanies each member backup. Only identities and
+//! content digests enter the manifest. Credentials stay in the private payload.
+use super::*;
+use std::collections::BTreeSet;
+
+#[derive(Deserialize)]
+struct Owner {
+    product: String,
+    active: String,
+    files: BTreeMap<String, String>,
+    recovery: Plan,
+}
+#[derive(Deserialize)]
+struct Plan {
+    gateway: Uuid,
+    members: BTreeSet<Uuid>,
+    sqlite: PathBuf,
+}
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
+pub(super) struct Receipt {
+    pub(super) gateway: Uuid,
+    pub(super) members: BTreeSet<Uuid>,
+    routing_id: Uuid,
+    database_sha256: String,
+    owner_sha256: String,
+}
+
+const FILES: [&str; 3] = ["access.json", "cert.pem", "key.pem"];
+
+fn owner(path: &Path) -> CliResult<Owner> {
+    let plan: Owner = serde_json::from_slice(&files::bounded(path, 1024 * 1024)?)?;
+    if plan.product != "goldenhoop-console-gateway-v1"
+        || !plan.active.strip_prefix("version-").is_some_and(|name| {
+            name.len() == 8
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        })
+        || plan.recovery.gateway.is_nil()
+        || plan.recovery.members.is_empty()
+        || plan.recovery.members.contains(&Uuid::nil())
+    {
+        return Err("invalid gateway recovery plan".into());
+    }
+    Ok(plan)
+}
+
+pub(super) async fn capture(source: &Path, root: &Path, member: Uuid) -> CliResult<Receipt> {
+    let plan = owner(source)?;
+    let active = source
+        .parent()
+        .ok_or("missing owner folder")?
+        .join(&plan.active);
+    files::private_root(&active)?;
+    let dest = root.join("gateway");
+    fs::create_dir(&dest)?;
+    files::copy_file(source, &dest.join("owner.json"))?;
+    for file in FILES {
+        files::copy_file(&active.join(file), &dest.join(file))?;
+    }
+    let database = database::sqlite(&plan.recovery.sqlite).await?;
+    files::copy_file(&plan.recovery.sqlite, &dest.join("routing.db"))?;
+    let receipt = Receipt {
+        gateway: plan.recovery.gateway,
+        members: plan.recovery.members,
+        routing_id: database.installation_id,
+        database_sha256: files::digest(&dest.join("routing.db"))?,
+        owner_sha256: files::digest(source)?,
+    };
+    validate(root, member, &receipt).await?;
+    Ok(receipt)
+}
+
+pub(super) async fn check_source(path: &Path, expected: &Receipt) -> CliResult<()> {
+    let plan = owner(path)?;
+    if files::digest(path)? != expected.owner_sha256
+        || database::sqlite(&plan.recovery.sqlite)
+            .await?
+            .installation_id
+            != expected.routing_id
+        || files::digest(&plan.recovery.sqlite)? != expected.database_sha256
+    {
+        return Err("gateway changed during backup".into());
+    }
+    Ok(())
+}
+
+pub(super) async fn validate(root: &Path, member: Uuid, expected: &Receipt) -> CliResult<()> {
+    let base = root.join("gateway");
+    let path = base.join("owner.json");
+    let plan = owner(&path)?;
+    if files::digest(&path)? != expected.owner_sha256
+        || plan.recovery.gateway != expected.gateway
+        || plan.recovery.members != expected.members
+        || !expected.members.contains(&member)
+    {
+        return Err("gateway membership mismatch".into());
+    }
+    for file in FILES {
+        if plan.files.get(file) != Some(&files::digest(&base.join(file))?) {
+            return Err("gateway file changed".into());
+        }
+    }
+    let config: serde_json::Value =
+        serde_json::from_slice(&files::bounded(&base.join("access.json"), 1024 * 1024)?)?;
+    let group = &config["unified"];
+    let rows = group["members"]
+        .as_array()
+        .ok_or("missing gateway members")?;
+    let ids = rows
+        .iter()
+        .map(|row| {
+            row["installation"]
+                .as_str()
+                .ok_or("missing member installation")?
+                .parse::<Uuid>()
+                .map_err(|_| "invalid member ID")
+        })
+        .collect::<Result<BTreeSet<_>, _>>()?;
+    let db = base.join("routing.db");
+    if group["id"] != serde_json::json!(expected.gateway)
+        || ids != expected.members
+        || ids.len() != rows.len()
+        || files::digest(&db)? != expected.database_sha256
+        || database::sqlite(&db).await?.installation_id != expected.routing_id
+    {
+        return Err("gateway identity or database mismatch".into());
+    }
+    Ok(())
+}

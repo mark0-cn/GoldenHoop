@@ -338,3 +338,39 @@ async fn fixed_target_does_not_depend_on_node_samples() {
     assert_eq!(store.sandbox_pool(pool).await.unwrap().starting, 3);
     store.close().await;
 }
+
+#[tokio::test]
+async fn dashboard_hides_standby_and_pool_page_matches_individual_statistics() {
+    let store = Store::memory().await.unwrap();
+    let profile = runtime(Placement::Local);
+    let mut spec = template(&profile);
+    let worker = worker_for_pool(&store, &profile).await;
+    let first = store
+        .create_sandbox_pool(&profile, &spec, "first")
+        .await
+        .unwrap();
+    spec.min_remaining_seconds = 180;
+    let second = store
+        .create_sandbox_pool(&profile, &spec, "second")
+        .await
+        .unwrap();
+    let idle = ready_standby(&store, first.id, worker).await;
+    store.retire_sandbox_pool(second.id).await.unwrap();
+    let page = store.sandbox_pools(None, 50).await.unwrap();
+    assert_eq!(page.items.len(), 2);
+    for value in page.items {
+        let expected = store.sandbox_pool(value.id).await.unwrap();
+        assert_eq!(value.ready, expected.ready);
+        assert_eq!(value.collecting, expected.collecting);
+        assert_eq!(value.claimed, expected.claimed);
+    }
+    let dashboard = serde_json::to_value(store.sandbox_overview().await.unwrap()).unwrap();
+    assert_eq!(dashboard["active"], 0);
+    store
+        .claim_sandbox_pool(first.id, "claim-one")
+        .await
+        .unwrap();
+    let dashboard = serde_json::to_value(store.sandbox_overview().await.unwrap()).unwrap();
+    assert_eq!(dashboard["active"], 1);
+    assert_eq!(dashboard["items"][0]["id"], idle.to_string());
+}

@@ -78,6 +78,7 @@ mod files;
 mod isolated;
 mod pools;
 mod quota;
+pub use quota::{AggregateLimits, QuotaReport};
 mod security;
 pub use credentials::CredentialCa;
 pub use desktop::{Browser, Desktop, DesktopOptions, DesktopSize, DesktopViewerLink};
@@ -154,6 +155,13 @@ pub enum Error {
     /// An accepted artifact request could not be confirmed. Inspect this ID with
     /// [`Client::artifact`].
     Artifact(Uuid, Box<Error>),
+    /// A borrowed sandbox could not be observed. Continue polling by operation ID.
+    SandboxObservation {
+        sandbox: Uuid,
+        operation: Uuid,
+        key: String,
+        cause: Box<Error>,
+    },
     /// A session control could not be confirmed. Use the session ID and sequence to [check the
     /// receipt](Client::session_control_status) before replaying identical content.
     SessionControl(Uuid, u64, Box<Error>),
@@ -180,6 +188,15 @@ impl std::fmt::Display for Error {
                 write!(f, "code run {id} observation failed: {error}")
             }
             Self::Artifact(id, error) => write!(f, "artifact {id} operation failed: {error}"),
+            Self::SandboxObservation {
+                sandbox,
+                operation,
+                cause,
+                ..
+            } => write!(
+                f,
+                "sandbox {sandbox} operation {operation} observation failed: {cause}"
+            ),
             Self::SessionControl(id, sequence, error) => write!(
                 f,
                 "session {id} control {sequence} could not be confirmed: {error}; replay only the same sequence and content"
@@ -192,6 +209,18 @@ impl std::fmt::Display for Error {
     }
 }
 impl std::error::Error for Error {}
+
+fn fresh_admission(response: &reqwest::Response) -> Result<bool> {
+    match response
+        .headers()
+        .get("x-goldenhoop-admission")
+        .map(|v| v.as_bytes())
+    {
+        Some(b"new") => Ok(true),
+        Some(b"replay") | None => Ok(false),
+        _ => Err(Error::Protocol("invalid sandbox admission header")),
+    }
+}
 
 struct Inner {
     http: reqwest::Client,
@@ -417,8 +446,18 @@ impl Client {
     /// Keep `key` for retries. Wait for [`Client::wait_operation`] and check [`Client::sandbox`]
     /// before use, or use [`Client::lease`] to perform both checks.
     pub async fn create(&self, request: &CreateSandbox, key: &str) -> Result<SandboxCreated> {
-        let value: SandboxCreated = Self::json(
-            self.send(
+        self.create_receipt(request, key)
+            .await
+            .map(|(created, _)| created)
+    }
+
+    async fn create_receipt(
+        &self,
+        request: &CreateSandbox,
+        key: &str,
+    ) -> Result<(SandboxCreated, bool)> {
+        let response = self
+            .send(
                 Method::POST,
                 "v1/sandboxes",
                 Some(
@@ -427,9 +466,9 @@ impl Client {
                 ),
                 Some(key),
             )
-            .await?,
-        )
-        .await?;
+            .await?;
+        let fresh = fresh_admission(&response)?;
+        let value: SandboxCreated = Self::json(response).await?;
         if value.sandbox.id.is_nil()
             || value.operation.resource_id != value.sandbox.id
             || value.sandbox.profile != request.profile
@@ -440,7 +479,7 @@ impl Client {
         if value.sandbox.gpu_count != request.gpu_count {
             return Err(Error::Protocol("create response GPU count mismatch"));
         }
-        Ok(value)
+        Ok((value, fresh))
     }
     /// Read lifecycle and cleanup state, including after termination.
     pub async fn sandbox(&self, id: Uuid) -> Result<Sandbox> {
@@ -764,14 +803,14 @@ impl Client {
     ///
     /// Persist the key before submission if an interrupted caller needs to
     /// recover. Replay the same request only when creation is uncertain:
-    /// replaying an accepted key returns the original sandbox, and each live
-    /// lease for it can request its termination.
+    /// replayed receipts borrow the original sandbox. Closing or dropping a
+    /// borrowed lease never terminates it. Check SandboxLease::is_owned.
     ///
     /// # Errors
     ///
     /// Has the same setup and cleanup errors as [`Self::lease`].
     pub async fn lease_with_key(&self, request: &CreateSandbox, key: &str) -> Result<SandboxLease> {
-        let created = match self.create(request, key).await {
+        let (created, fresh) = match self.create_receipt(request, key).await {
             Ok(created) => created,
             Err(Error::Transport) => return Err(Error::UncertainRequest(key.to_owned())),
             Err(Error::Api(error)) if error.code == ErrorCode::BackendUnavailable => {
@@ -779,12 +818,18 @@ impl Client {
             }
             Err(error) => return Err(error),
         };
-        self.lease_created(created).await
+        self.lease_created(created, fresh, key).await
     }
-    async fn lease_created(&self, created: SandboxCreated) -> Result<SandboxLease> {
+    async fn lease_created(
+        &self,
+        created: SandboxCreated,
+        owned: bool,
+        key: &str,
+    ) -> Result<SandboxLease> {
         let mut lease = SandboxLease {
             client: self.clone(),
             id: created.sandbox.id,
+            owned,
             delete_key: Uuid::new_v4().to_string(),
             closed: false,
         };
@@ -798,6 +843,14 @@ impl Client {
         }
         .await;
         if let Err(original) = ready {
+            if !owned {
+                return Err(Error::SandboxObservation {
+                    sandbox: lease.id,
+                    operation: created.operation.id,
+                    key: key.to_owned(),
+                    cause: Box::new(original),
+                });
+            }
             if let Err(cleanup) = lease.close().await {
                 return Err(Error::Cleanup(
                     lease.id,
@@ -832,16 +885,21 @@ fn validate_terminal_execution(execution: &Execution) -> Result<()> {
 /// background termination when a Tokio runtime is available.
 pub struct SandboxLease {
     client: Client,
+    owned: bool,
     id: Uuid,
     delete_key: String,
     closed: bool,
 }
 impl SandboxLease {
+    /// Only the initial admission owns automatic cleanup. Replays detach.
+    pub fn is_owned(&self) -> bool {
+        self.owned
+    }
     pub fn id(&self) -> Uuid {
         self.id
     }
 
-    /// Terminate the sandbox and confirm a terminal state with [`CleanupState::Complete`].
+    /// Detach a borrowed handle, or terminate an owned sandbox and confirm cleanup.
     ///
     /// A successful call can be repeated without another request. On error the
     /// lease stays open; retry `close` to reuse its original termination key.
@@ -852,7 +910,8 @@ impl SandboxLease {
     /// while waiting for the operation. Returns [`Error::Protocol`] if the final
     /// sandbox record does not confirm cleanup.
     pub async fn close(&mut self) -> Result<()> {
-        if self.closed {
+        if self.closed || !self.owned {
+            self.closed = true;
             return Ok(());
         }
         let operation = self.client.terminate(self.id, &self.delete_key).await?;
@@ -874,7 +933,8 @@ impl SandboxLease {
 }
 impl Drop for SandboxLease {
     fn drop(&mut self) {
-        if !self.closed
+        if self.owned
+            && !self.closed
             && let Ok(runtime) = tokio::runtime::Handle::try_current()
         {
             let client = self.client.clone();

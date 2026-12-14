@@ -497,6 +497,9 @@ pub(super) async fn run(
         group.routing = Some(metadata.open_api().await?);
     }
     let listener = TcpListener::bind(config.bind).await?;
+    if let Some(group) = config.unified.clone() {
+        tokio::spawn(group.reconcile_grants());
+    }
     let ui =
         goldenhoop_control::api::console_routes().merge(goldenhoop_control::api::viewer_routes());
     let config = Arc::new(config);

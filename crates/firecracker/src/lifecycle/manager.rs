@@ -193,14 +193,13 @@ fn deadline(call: &DriverCall) -> Duration {
         DriverCall::Probe => 960,
         // Content checks may stream an entire memory image and disk. Leave
         // headroom above the supervisor wait for a verified restore.
-        DriverCall::CheckpointRestore { .. } => 300,
-        DriverCall::CheckpointCapture { .. }
+        DriverCall::CheckpointRestore { .. }
+        | DriverCall::CheckpointCapture { .. }
         | DriverCall::CheckpointCaptureObserved { .. }
         | DriverCall::CheckpointInspect { .. }
         | DriverCall::CheckpointInspectBound { .. }
-        | DriverCall::CheckpointReconcileBound { .. }
-        | DriverCall::CheckpointCollect { .. }
-        | DriverCall::CheckpointCollectBound { .. } => 90,
+        | DriverCall::CheckpointReconcileBound { .. } => 300,
+        DriverCall::CheckpointCollect { .. } | DriverCall::CheckpointCollectBound { .. } => 90,
         DriverCall::Create { .. }
         | DriverCall::CreateWithVolumes { .. }
         | DriverCall::RootfsBoot { .. }

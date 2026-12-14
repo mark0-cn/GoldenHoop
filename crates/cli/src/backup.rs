@@ -11,6 +11,7 @@ use uuid::Uuid;
 
 mod database;
 mod files;
+mod gateway;
 
 #[derive(clap::Args)]
 pub(super) struct Options {
@@ -33,6 +34,14 @@ enum Action {
     List,
     /// Recheck every file and the original database identity.
     Verify { id: String },
+    /// Verify every member of a stopped unified deployment against the same gateway snapshot.
+    VerifySet {
+        id: String,
+        #[arg(long)]
+        peer_config: Vec<PathBuf>,
+        #[arg(long)]
+        peer_id: Vec<String>,
+    },
     /// Stage recovery into a new directory without replacing live data.
     Restore {
         id: String,
@@ -52,6 +61,7 @@ struct Config {
     installation_id: Uuid,
     repository: PathBuf,
     sqlite: Option<PathBuf>,
+    gateway_owner: Option<PathBuf>,
     postgres: Option<database::Postgres>,
     directories: BTreeMap<String, PathBuf>,
     s3: Option<S3>,
@@ -74,6 +84,8 @@ struct Manifest {
     installation_id: Uuid,
     created_at: chrono::DateTime<chrono::Utc>,
     database: database::Observation,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    gateway: Option<gateway::Receipt>,
     object_binding: Option<String>,
     entries: files::Inventory,
 }
@@ -107,6 +119,11 @@ impl Config {
             files::disjoint(source, &self.repository)?;
             files::copy(source, &payload.join("directories").join(name))?;
         }
+        let gateway = if let Some(owner) = &self.gateway_owner {
+            Some(gateway::capture(owner, &payload, self.installation_id).await?)
+        } else {
+            None
+        };
         database::capture(self, &payload).await?;
         let mut object_binding = None;
         if let Some(s3) = &self.s3 {
@@ -133,6 +150,7 @@ impl Config {
             installation_id: self.installation_id,
             created_at: chrono::Utc::now(),
             database: before,
+            gateway,
             object_binding,
             entries: files::inventory(&payload)?,
         };
@@ -147,6 +165,9 @@ impl Config {
             && files::digest(source)? != files::digest(&payload.join("metadata.sqlite"))?
         {
             return Err("SQLite changed during backup".into());
+        }
+        if let (Some(owner), Some(expected)) = (&self.gateway_owner, &manifest.gateway) {
+            gateway::check_source(owner, expected).await?;
         }
         self.validate(&payload, &manifest, false).await?;
         let data = serde_json::to_vec_pretty(&manifest)?;
@@ -205,6 +226,12 @@ impl Config {
         }
         if files::inventory(root)? != manifest.entries {
             return Err("missing, changed or unexpected backed-up data".into());
+        }
+        if self.gateway_owner.is_some() != manifest.gateway.is_some() {
+            return Err("gateway coverage differs from the recovery plan".into());
+        }
+        if let Some(expected) = &manifest.gateway {
+            gateway::validate(root, self.installation_id, expected).await?;
         }
         // Reconcile committed objects with the source database. A valid listing
         // and a fresh manifest alone cannot reveal an already missing object.
@@ -321,6 +348,49 @@ pub(super) async fn run(options: Options) -> CliResult<u8> {
             }
             let id = config.create().await?;
             print_json(&serde_json::json!({"id":id,"installation_id":config.installation_id}))?;
+        }
+        Action::VerifySet {
+            id,
+            peer_config,
+            peer_id,
+        } => {
+            if peer_config.len() != peer_id.len() {
+                return Err("pair each --peer-config with one --peer-id".into());
+            }
+            let expected = config
+                .manifest(&id)?
+                .gateway
+                .ok_or("missing gateway backup")?;
+            config
+                .validate(
+                    &config.repository.join(&id).join("payload"),
+                    &config.manifest(&id)?,
+                    false,
+                )
+                .await?;
+            let mut seen = std::collections::BTreeSet::from([config.installation_id]);
+            for (path, peer) in peer_config.iter().zip(peer_id) {
+                let other = Config::load(path)?;
+                let manifest = other.manifest(&peer)?;
+                if manifest.gateway.as_ref() != Some(&expected)
+                    || !seen.insert(other.installation_id)
+                {
+                    return Err("duplicate member or inconsistent gateway snapshot".into());
+                }
+                other
+                    .validate(
+                        &other.repository.join(&peer).join("payload"),
+                        &manifest,
+                        false,
+                    )
+                    .await?;
+            }
+            if seen != expected.members {
+                return Err("missing deployment member backup".into());
+            }
+            print_json(
+                &serde_json::json!({"verified_members":seen,"gateway_id":expected.gateway}),
+            )?;
         }
         Action::Verify { id } => config.recover(&id, None, false).await?,
         Action::Restore { id, destination } => {

@@ -492,6 +492,7 @@ class NetworkRule(TypedDict):
 class Node(TypedDict):
     architecture: NotRequired[str | None]
     capacity_tier: NotRequired[str | None]
+    command_route: NotRequired[bool | None]
     container_runtime: NotRequired[str | None]
     control_plane: NotRequired[bool]
     cordoned: bool
@@ -716,6 +717,23 @@ class NodeList(TypedDict):
     server_version: NotRequired[str | None]
 
 
+class RecentSandbox(TypedDict):
+    cleanup: CleanupState
+    created_at: str
+    desired_state: NotRequired[DesiredState]
+    expires_at: str
+    gpu_count: NotRequired[int | None]
+    id: str
+    image: str
+    metadata: dict[str, str]
+    observed_at: NotRequired[str | None]
+    profile: str
+    reason: NotRequired[str | None]
+    resources: ResourceLimits
+    state: SandboxState
+    desktop: NotRequired[None | DesktopLifecycleState]
+
+
 class SandboxPage(TypedDict):
     items: list[Sandbox]
     next_cursor: NotRequired[str | None]
@@ -860,6 +878,14 @@ class NetworkPolicyState(TypedDict):
 class SetNetworkPolicy(TypedDict):
     expected_revision: int
     policy: NetworkPolicy
+
+
+class SandboxOverview(TypedDict):
+    active: int
+    attention: int
+    items: list[RecentSandbox]
+    pending: int
+    running: int
 
 
 class _SessionSocketClientMessageVariant0(TypedDict):

@@ -69,7 +69,10 @@ class Client(CodeClientMixin, TemplateClientMixin):
                 request = self._http.build_request(method, path, json=value, params=params,
                                                    headers=headers, timeout=max(0.001, timeout))
                 with closing(self._http.send(request, stream=True)) as response:
-                    return decode_json(response.status_code, self._read(response, timeout))
+                    result = decode_json(response.status_code, self._read(response, timeout))
+                    if method == "POST" and path.startswith("v1/environments/") and path.endswith("/sandboxes") and isinstance(result, dict):
+                        result["admission"] = response.headers.get("x-goldenhoop-admission")
+                    return result
             except httpx.RequestError:
                 if key and attempt < 2:
                     time.sleep(0.1 * 2 ** attempt)

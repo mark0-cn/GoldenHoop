@@ -12,7 +12,7 @@ const GVISOR: &str = "kubernetes-gvisor";
 const NATIVE: &str = "local-firecracker";
 const INVALID: StatusCode = StatusCode::UNPROCESSABLE_ENTITY;
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Resources {
     cpu_millis: Option<u32>,
@@ -200,14 +200,7 @@ impl Unified {
         resource: &str,
         req: Request<Body>,
     ) -> Result<Request<Body>, StatusCode> {
-        let selected = self.catalog_profile();
-        let member = self.member(self.pick(selected)?).ok_or(OFFLINE)?;
-        let data = member.get("/v1/profiles").await?;
-        let profiles: Vec<RuntimeProfile> = serde_json::from_value(data).map_err(|_| OFFLINE)?;
-        let profile = profiles
-            .iter()
-            .find(|p| p.id == selected)
-            .ok_or(UNAVAILABLE)?;
+        use sha2::{Digest, Sha256};
         let (mut head, body) = req.into_parts();
         let bytes = axum::body::to_bytes(body, 4096)
             .await
@@ -235,11 +228,57 @@ impl Unified {
                 n,
             )
         };
-        let mut approved = member.catalog.clone();
-        if let Some(image) = member.images.get(selected) {
-            approved.insert("base".into(), image.clone());
+        if head.headers.get_all("idempotency-key").iter().count() != 1 {
+            return Err(StatusCode::BAD_REQUEST);
         }
-        let spec = launch(env, &approved, options, profile)?;
+        let key = goldenhoop_control::http::idempotency_key(&head.headers)
+            .map_err(|_| StatusCode::BAD_REQUEST)?;
+        let actor = self.caller.as_ref().map(|k| k.id).unwrap_or(self.id);
+        let scope = format!("{:x}", Sha256::digest(format!("{actor}/{resource}/{key}")));
+        let digest = format!(
+            "{:x}",
+            Sha256::digest(serde_json::to_vec(&(env, &options, replicas)).map_err(|_| INVALID)?)
+        );
+        let db = self.store()?;
+        let (owner, spec) = if let Some(stored) = db
+            .environment_plan(&scope, &digest, None)
+            .await
+            .map_err(db_error)?
+        {
+            stored
+        } else {
+            let selected = self.catalog_profile();
+            let member = self.member(self.pick(selected)?).ok_or(OFFLINE)?;
+            let profiles: Vec<RuntimeProfile> =
+                member.exchange(Method::GET, "/v1/profiles", None).await?;
+            let profile = profiles
+                .iter()
+                .find(|p| p.id == selected)
+                .ok_or(UNAVAILABLE)?;
+            let mut approved = member.catalog.clone();
+            if let Some(image) = member.images.get(selected) {
+                approved.insert("base".into(), image.clone());
+            }
+            let spec = launch(env, &approved, options, profile)?;
+            if resource == "sandbox-pools" && !(1..=8).contains(&replicas)
+                || resource == "sandbox-batches" && !(1..=16).contains(&replicas)
+            {
+                return Err(INVALID);
+            }
+            db.environment_plan(&scope, &digest, Some((member.installation, spec)))
+                .await
+                .map_err(db_error)?
+                .ok_or(OFFLINE)?
+        };
+        let member = self.worker(owner)?;
+        if self.pick(&spec.profile)? != member.port || spec.profile != self.catalog_profile() {
+            return Err(StatusCode::CONFLICT);
+        }
+        // Isolate downstream reservations made by different principals or resource types.
+        head.headers.insert(
+            "idempotency-key",
+            HeaderValue::from_str(&scope).map_err(|_| INVALID)?,
+        );
         let (path, body) = match resource {
             "sandboxes" => ("/v1/sandboxes", json!(spec)),
             "sandbox-batches" if (1..=16).contains(&replicas) => (
@@ -369,6 +408,33 @@ mod tests {
           "capabilities":["commands","files","network_isolation"],
           "max_resources":{"cpu_millis":2000,"memory_bytes":2147483648u64,"pids":256},
           "max_ttl_seconds":1200,"reason":null})).unwrap()
+    }
+    #[tokio::test]
+    async fn lost_environment_reply_reuses_original_catalog_and_owner() {
+        let db = Store::memory().await.unwrap();
+        let first = Uuid::new_v4();
+        let spec = CreateSandbox::new(GVISOR, "first");
+        db.environment_plan("scope", "original", Some((first, spec)))
+            .await
+            .unwrap();
+        let result = db
+            .environment_plan(
+                "scope",
+                "original",
+                Some((Uuid::new_v4(), CreateSandbox::new(GVISOR, "updated"))),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(result.0, first);
+        assert_eq!(result.1.image, "first");
+        assert_eq!(
+            db.environment_plan("scope", "changed", None)
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::Conflict
+        );
     }
     #[test]
     fn environment_pins_profile_and_rejects_client_placement() {

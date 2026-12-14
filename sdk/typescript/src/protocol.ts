@@ -452,6 +452,7 @@ export type NetworkRule = {
 export type Node = {
   architecture?: string | null;
   capacity_tier?: string | null;
+  command_route?: boolean | null;
   container_runtime?: string | null;
   control_plane?: boolean;
   cordoned: boolean;
@@ -670,6 +671,23 @@ export type NodeList = {
   server_version?: string | null;
 };
 
+export type RecentSandbox = {
+  cleanup: CleanupState;
+  created_at: string;
+  desired_state?: DesiredState;
+  expires_at: string;
+  gpu_count?: number | null;
+  id: string;
+  image: string;
+  metadata: Record<string, string>;
+  observed_at?: string | null;
+  profile: string;
+  reason?: string | null;
+  resources: ResourceLimits;
+  state: SandboxState;
+  desktop?: null | DesktopLifecycleState;
+};
+
 export type SandboxPage = {
   items: Array<Sandbox>;
   next_cursor?: string | null;
@@ -814,6 +832,14 @@ export type NetworkPolicyState = {
 export type SetNetworkPolicy = {
   expected_revision: number;
   policy: NetworkPolicy;
+};
+
+export type SandboxOverview = {
+  active: number;
+  attention: number;
+  items: Array<RecentSandbox>;
+  pending: number;
+  running: number;
 };
 
 export type SessionSocketClientMessage = {
