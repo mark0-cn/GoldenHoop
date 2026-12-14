@@ -91,7 +91,7 @@ impl Unified {
                 items.push((timestamp, v));
             }
         }
-        items.sort_by(|a, b| b.0.cmp(&a.0));
+        items.sort_by_key(|item| std::cmp::Reverse(item.0));
         let next = remaining.values().any(|n| *n > 0).then(|| {
             remaining
                 .iter()
