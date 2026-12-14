@@ -68,6 +68,8 @@ goldenhoop profiles
 
 在桌面服务器运行 `sudo /usr/local/bin/goldenhoop-desktop doctor`。首次安装时可按 **D** 查看系统版本、KVM 权限和磁盘空间。新装需为 `/opt` 留出 3 GiB、`/var/lib` 留出 12 GiB。
 
+- **没有「创建云电脑」按钮**。先确认当前连接的是桌面实例。若只有 `kubernetes-gvisor`，请查找独立的[桌面地址和令牌](desktop.zh-CN.md#windows)。若有 `local-firecracker` 但缺少 `memory_snapshot`，说明休眠能力还未就绪。检查桌面运行环境和磁盘速度，查看 `sudo journalctl -u goldenhoop-desktop-worker -n 50`。
+- **Windows 显示 `ERR_CONNECTION_REFUSED`**。先在桌面服务器运行 `curl --noproxy '*' -fsS -o /dev/null -w '%{http_code}' http://127.0.0.1:17892/desktop/`。若返回 `200`，在运行浏览器的电脑上重新建立 [SSH 转发](desktop.zh-CN.md#windows)，保持终端打开。
 - **连接链接失效**。重新打开桌面操作页，输入原工作区 ID，点 **查看状态 → 连接桌面**。每条链接只能用一次。
 - **一直显示正在休眠**。关闭所有观看这个桌面的标签页，检查磁盘空间和服务日志。用原工作区 ID 查询到「已休眠」后再恢复。
 - **恢复后网站打不开**。先在[桌面联网设置](agent-workspaces.zh-CN.md#桌面联网和浏览器)里重新授权。恢复时工作区 ID 不变，运行桌面的沙箱已经换了。

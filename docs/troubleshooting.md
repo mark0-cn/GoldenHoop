@@ -68,6 +68,8 @@ goldenhoop profiles
 
 On the desktop host, run `sudo /usr/local/bin/goldenhoop-desktop doctor`. For a new installation, press **D** to check the OS, KVM and disk space. Allow 3 GiB for `/opt` and 12 GiB for `/var/lib`.
 
+- **Missing Create desktop button.** Check the connected instance. If the only profile is `kubernetes-gvisor`, use the separate [desktop address and token](desktop.md#windows). If `local-firecracker` lacks `memory_snapshot`, check the desktop host, disk speed and `sudo journalctl -u goldenhoop-desktop-worker -n 50`.
+- **Windows shows `ERR_CONNECTION_REFUSED`.** Run `curl --noproxy '*' -fsS -o /dev/null -w '%{http_code}' http://127.0.0.1:17892/desktop/` on the desktop server. If it returns `200`, reconnect the [SSH tunnel](desktop.md#windows) on the computer running your browser and leave the terminal open.
 - **Expired viewer link.** Return to the desktop page with the original workspace ID. Choose **Check status → Connect desktop**. Each viewer link works once.
 - **Stuck hibernating.** Close all viewer tabs for that workspace. Check disk space and service logs. Wait for **Hibernated** on the original workspace before resuming.
 - **Web access lost after resume.** [Renew network access](agent-workspaces.md#network-and-browser-control). The same workspace now has a new sandbox.

@@ -34,7 +34,7 @@
 如果你在 Windows 上，服务器给出的地址却是 `127.0.0.1`，这个地址指向**服务器自己**。在 Windows PowerShell 里运行下面的命令。把 `user@linux-host` 换成你登录服务器用的用户名和主机名。
 
 ```powershell
-ssh -N -L 127.0.0.1:18080:127.0.0.1:18080 user@linux-host
+ssh -N -L 127.0.0.1:18080:127.0.0.1:18080 -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 user@linux-host
 ```
 
 登录后保持这个窗口打开。命令一直等待是正常的。在这台 Windows 电脑的浏览器里打开 [http://127.0.0.1:18080/console/](http://127.0.0.1:18080/console/)。

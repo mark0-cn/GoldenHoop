@@ -10,12 +10,14 @@
 
 ## 在 Windows 上连接
 
+**同时装了集群和桌面？** 先在安装向导打开 **管理中心 → 查看连接**。集群实例和可休眠桌面各有自己的端口和令牌。在自己的电脑上转发桌面服务器的端口后，用[云电脑控制台](http://127.0.0.1:17892/console/#workspaces)创建桌面。集群令牌不能登录桌面实例。
+
 已有管理员提供的 HTTPS 桌面链接时直接打开。向导默认让桌面服务只接受服务器本机的连接。用 SSH 从 Windows 转发端口即可访问。
 
 在 **Windows PowerShell** 里执行下面的命令。把 `user@linux-host` 换成平时登录 Linux 的用户名和主机名。登录后保留这个窗口。
 
 ```powershell
-ssh -N -L 127.0.0.1:17892:127.0.0.1:17892 user@linux-host
+ssh -N -L 127.0.0.1:17892:127.0.0.1:17892 -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 user@linux-host
 ```
 
 1. 在 Windows 浏览器中打开 [桌面页](http://127.0.0.1:17892/desktop/)。在服务器本机使用浏览器时，也可以直接打开这个地址。

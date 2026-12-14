@@ -134,7 +134,7 @@ connection() {
     if [[ $kind == '可休眠桌面' ]]; then say "打开桌面  $url/desktop/"; fi
     say "令牌位置  $token（仅供获授权的管理员读取）"
     say '在 Windows PowerShell 中连接，替换登录名和服务器地址后保持窗口打开'
-    say "  ssh -N -L 127.0.0.1:$port:127.0.0.1:$port user@linux-host"
+    say "  ssh -N -L 127.0.0.1:$port:127.0.0.1:$port -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 user@linux-host"
     say '在 Windows 浏览器打开上面的地址，在页面内输入令牌。'
 }
 

@@ -556,6 +556,8 @@ async function desktopAction(before, action) {
     return;
   }
   await post(path + "/" + action);
+  const progress = {hibernate:"正在保存内存和磁盘",resume:"正在校验快照并恢复云电脑",discard:"正在回收快照"};
+  notice(progress[action] + "。工作区 " + short(id) + " 的操作可能需要几分钟。");
   const goal = {hibernate:"hibernated",resume:"active",discard:"discarded"}[action];
   const result = await until(async () => {
     const item = await state(request,id);
@@ -567,14 +569,34 @@ async function desktopAction(before, action) {
   await complete("工作区 " + short(id) + " · " + labels[result.phase]);
 }
 
+function desktopHelp() {
+  const vm = profile("local-firecracker");
+  if (!health.worker_ready || vm?.availability === "unavailable") {
+    return group("box",element("h2","桌面运行环境尚未就绪"),
+      element("p","等待执行服务完成检查，再点右上角的刷新。若仍然不可用，请在桌面服务器上检查服务。"),
+      element("code","sudo goldenhoop-desktop doctor"));
+  }
+  if (vm && !vm.capabilities.includes("memory_snapshot")) {
+    return group("box",element("h2","桌面休眠检查未通过"),
+      element("p","启动桌面需要保存并恢复内存。请在桌面服务器检查磁盘空间、读写速度和执行服务日志。"),
+      element("code","sudo journalctl -u goldenhoop-desktop-worker -n 50"));
+  }
+  return group("box",element("h2","请连接可休眠桌面实例"),
+    element("p","在安装向导的「管理中心 → 查看连接」找到桌面地址。集群和桌面各有自己的地址和令牌。"),
+    element("p","从 Windows 连接时，按向导给出的命令转发桌面端口，并保持 SSH 窗口打开。"),
+    element("small","请核对向导显示的地址。默认桌面入口为 "),
+    element("code","http://127.0.0.1:17892/desktop/"));
+}
+
 async function desktops() {
   let items;
   try {
     items = await collection("v1/workspaces");
   } catch (error) {
     if (error.status !== 404) throw error;
-    return [group("box empty","当前服务未启用桌面接口。请连接安装了可休眠桌面的实例。")];
+    return [desktopHelp()];
   }
+  if (!items.length && byId("create").hidden) return [desktopHelp()];
   const controls = {active:[["连接","connect"],["休眠","hibernate"]],
     hibernated:[["恢复","resume"],["删除快照","discard"]]};
   return [table(["工作区","沙箱","代次","状态","操作"],items.map(d => [
@@ -582,7 +604,7 @@ async function desktops() {
     group("actions",...(controls[d.phase] || []).map(([name,action]) =>
       button(name,() => desktopAction(d,action),action === "discard" ? "danger" : "")),
       button("任务时间轴",() => timeline(d.sandbox_id)),detail("详情",d))
-  ]),"暂无已登记的桌面。桌面需要启用 Firecracker 和已验证的桌面镜像。")];
+  ]),"还没有云电脑。点右上角的「创建云电脑」，选择分辨率和空闲休眠时间。")];
 }
 
 async function capture(box) {
@@ -929,7 +951,7 @@ async function refresh() {
     check(identity.installation_id === health.installation_id, "实例身份已变化，请重新连接。");
     health = identity;
     profiles = runtimes;
-    if (name === "workspaces") {
+    if (name === "workspaces" && health.worker_ready) {
       const vm = profile("local-firecracker");
       if (vm?.availability === "available" && vm.capabilities.includes("memory_snapshot")) {
         const defaults = await request("desktop/defaults.json").catch(error => {
