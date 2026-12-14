@@ -14,6 +14,14 @@ while actual native application and cleanup probes run. A failed environment
 probe refuses user admission; it does not select a weaker runtime. Plain
 none-network operation remains the default when this configuration is absent.
 
+## Unified private console
+
+The [LAN HTTPS wizard](interactive-installation.md#lan-access) registers loopback installations with `goldenhoopd console-gateway`. It checks the private client network, host, browser origin and downstream installation identity. Keep its private credentials and key under service management. To validate the TLS files and configuration without opening a listener, use the gateway's `--check` option.
+
+For unified login, the root console and its requests use a separate administrator token. Each `/i/<port>/console/` retains the original installation's login. The gateway merges the console's inventory and quota reads. It chooses a destination by profile for new sandboxes, checks existing resource IDs against their owners and refuses ambiguous targets. Reservations can be summed across services. A host's free memory and a runtime's own VM limit are separate constraints.
+
+Use the selected installation endpoint for SDK operations outside this console surface, per-instance keys, audit and quota changes. Each service keeps its own storage, installation identity and access controls. The HTTPS service has no Docker socket or build endpoint. The administrator prepares development images on the Docker host and registers their immutable IDs during setup.
+
 ## Run locally
 
 Follow the [Docker Compose quickstart](quickstart.md#docker-compose) to start the

@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>GoldenHoop · 控制台</title>
+  <link rel="stylesheet" href="xterm.css">
   <link rel="stylesheet" href="app.css">
   <script type="module" src="app.js"></script>
 </head>
@@ -14,7 +15,7 @@
     <h1>连接控制台</h1>
     <code id="endpoint"></code>
     <label>实例 API 令牌<input type="password" id="secret" autocomplete="off" spellcheck="false" required></label>
-    <button class="primary">连接实例</button>
+    <button class="primary" disabled>连接实例</button>
     <small>令牌只在当前页面的内存中使用。刷新后需要重新连接。</small>
     <p id="loginError" role="alert"></p>
   </form>
@@ -41,7 +42,7 @@
     <footer><code id="version"></code><button id="logout">断开连接</button></footer>
   </aside>
   <main>
-    <header><div class="page-title"><h1 id="heading"></h1><small id="identity"></small></div>
+    <header><div class="page-title"><h1 id="heading"></h1><small id="identity"></small><span id="switch" hidden></span></div>
       <div class="actions"><button id="refresh">刷新</button><button id="create" class="primary">＋ 创建沙箱</button></div>
     </header>
     <div id="notice" role="status" aria-live="polite"></div>

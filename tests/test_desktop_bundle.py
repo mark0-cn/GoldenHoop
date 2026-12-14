@@ -222,8 +222,12 @@ except OSError:
             # overhead and its checkpoint manager before writing any VM journal.
             reserve = (256 + 768 + 128) * 1024**2
             self.assertIn('checkpoints', commands)
-            self.assertLess(c['capacity']['memory_bytes'] - reserve, 1024**3)
-            self.assertGreaterEqual(c['capacity']['memory_bytes'] - reserve, c['max_resources']['memory_bytes'])
+            # Reserve the manager once and the guest plus VMM overhead for every advertised desktop.
+            slots = c['capacity']['max_vms']
+            self.assertEqual(slots, 2)
+            required = (768 + 128) * 1024**2 + slots * (c['max_resources']['memory_bytes'] + 256 * 1024**2)
+            self.assertGreaterEqual(c['capacity']['memory_bytes'], required)
+            self.assertGreaterEqual(c['capacity']['cpu_millis'], slots * 1000)
             self.assertGreaterEqual(commands['capacity']['memory_bytes'] - reserve, 1024**3)
             self.assertEqual(ctl.endpoint({'commands_only':True}),{'mode':'commands-only','endpoint':'http://127.0.0.1:17892'})
 
@@ -341,9 +345,9 @@ except OSError:
         with tempfile.TemporaryDirectory() as d:
             db = Path(d)/'d.sqlite'
             with closing(sqlite3.connect(db)) as c, c:
-                c.executescript('CREATE TABLE sandboxes(state TEXT,cleanup TEXT); CREATE TABLE snapshots(state TEXT,payload TEXT);'
+                c.executescript('CREATE TABLE sandboxes(state TEXT,cleanup TEXT,handle TEXT); CREATE TABLE snapshots(state TEXT,payload TEXT);'
                                 'CREATE TABLE artifacts(state TEXT,cleanup TEXT);')
-                c.execute("INSERT INTO sandboxes VALUES('terminated','complete')")
+                c.execute("INSERT INTO sandboxes VALUES('terminated','complete',NULL)")
                 c.execute("INSERT INTO snapshots VALUES('ready',?)", ('{"cleanup":"pending"}',))
             with patch.object(ctl,'DATABASE',db):
                 with self.assertRaisesRegex(ValueError, 'snapshots'):
@@ -356,7 +360,13 @@ except OSError:
                     ctl.quiet_database()
                 with closing(sqlite3.connect(db)) as c, c:
                     c.execute("UPDATE artifacts SET cleanup='complete'")
+                    c.execute("INSERT INTO sandboxes VALUES('failed','complete',NULL)")
                 ctl.quiet_database()
+                for cleanup, handle in [('pending', None), ('complete', 'retained'), (None, None)]:
+                    with closing(sqlite3.connect(db)) as c, c:
+                        c.execute("UPDATE sandboxes SET cleanup=?,handle=? WHERE state='failed'", (cleanup,handle))
+                    with self.assertRaisesRegex(ValueError, 'sandboxes'):
+                        ctl.quiet_database()
 
 
 @unittest.skipUnless(sys.platform=='linux' and os.getuid()==0, 'requires a disposable root Linux filesystem')

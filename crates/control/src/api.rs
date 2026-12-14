@@ -20,6 +20,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 
 mod batches;
 mod console;
+pub use console::routes as console_routes;
 mod contexts;
 mod credentials;
 pub(crate) mod desktop;
@@ -28,7 +29,7 @@ mod desktop_socket;
 mod desktop_viewer;
 mod event_stream;
 mod file_stream;
-pub use desktop_viewer::{desktop_asset_routes, desktop_portal_routes};
+pub use desktop_viewer::{desktop_asset_routes, desktop_portal_routes, routes as viewer_routes};
 use event_stream::{EventsQuery, events};
 mod isolated;
 mod network_policy;

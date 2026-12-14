@@ -60,6 +60,26 @@ Choose **1 Single-host sandbox**. On Ubuntu 22.04 and 24.04 with internet access
 
 Wait for the file upload, execution, readback and cleanup checks. Then [open the console and run your first command](getting-started.md#console). To run the API and worker directly under systemd, use the [manual single-host guide](single-host-installation.md).
 
+<a name="lan-access"></a>
+
+## Open the console from your private network
+
+Choose **LAN HTTPS** at the end of installation or press **H** in the wizard for an existing installation. If your released wizard predates this option, use the [SSH tunnel](getting-started.md#console).
+
+1. Select the services to manage. Multiple installations can share an entry point and a dedicated administrator token. Existing tokens remain scoped to their individual endpoints.
+2. Pick the server's private IPv4 address and the allowed clients. Choose the current SSH client for access from one computer. Check the range before allowing a subnet.
+3. Supply a certificate for the IP or create a self-signed server certificate restricted to that IP. Confirm the address and port. The wizard leaves firewall settings unchanged.
+4. For a self-signed certificate, retrieve `/opt/goldenhoop-access/server.cer` over a trusted SSH connection. On Windows, compare `Get-FileHash .\server.cer -Algorithm SHA256` with the server fingerprint. Follow your organization's policy to trust only that certificate for the current user. Keep private keys on the server.
+5. Open the HTTPS URL printed by the wizard. Administrators can read the unified token in a private server terminal using `sudo cat /opt/goldenhoop-access/admin-token`. Sign in once across services. Reloading the browser clears this login.
+
+When adding services, explicitly keeping the token gives every holder administrative access to those services too. Removing or replacing installations requires a new token.
+
+### Prepare one-click developer environments
+
+When connecting a managed single-host Docker sandbox, choose to prepare all eight environments. The initial build downloads dependencies and may use several GiB of storage. Existing tags are preserved. The unified entry records immutable IDs of owner-labelled Linux amd64 catalog images. Unavailable environments are listed separately. After building or importing images, update the selected services under **H** to refresh that inventory.
+
+Users can open **Images and templates → Developer environments** and start a sandbox with a terminal in one click. Defaults are capped at one CPU, 1 GiB and 20 minutes, subject to the runtime limits. Choose **Details** to customize resources. Developer environments run on local gVisor. Kubernetes and cloud desktops keep their own images. The VS Code environment includes `code-server` and the browser image includes Chromium and Playwright.
+
 <a name="desktop"></a>
 
 ## Connect to the desktop

@@ -314,7 +314,8 @@ recovery_home() {
     if [[ $mode == k3s ]]; then choices+=('4 回滚未完成的本机程序部署（仅限创建存储前）'); fi
     choose '请选择操作' "${choices[@]}" 'S 切换在线或离线安装' 'N 下载源' 'L 语言 / Language' 'M 管理已有服务' '0 退出'
     case $REPLY in
-        1) run_wizard_task cluster_online "$mode" none "$key" "$ns";;
+        1) run_wizard_task cluster_online "$mode" none "$key" "$ns"
+           offer_online=yes;;
         2) run_wizard_task diagnose_cluster "$key";;
         3) run_wizard_task environment;;
         4) say '将撤回未完成的本机程序部署，优先恢复更新前的安装记录。保留 K3s、命名空间、运行时和数据。'
@@ -339,7 +340,7 @@ withdraw_cluster() {
 }
 
 wizard() {
-    local back_label
+    local back_label offer_online=no previous_ports=""
     # A failed HEAD to the GitHub home page says nothing about an asset,
     # another source or a verified cache hit. Probe actual files on demand.
     if [[ -t 0 && -z $cached_release && -z $offline && -n $dependency_cache ]]; then
@@ -353,7 +354,7 @@ wizard() {
             choose '核对配置与 Docker 进程后继续' '1 自动修复并继续安装' '2 查看详细诊断' \
                 'S 切换在线或离线安装' 'N 下载源' 'L 语言 / Language' 'M 管理已有服务' '0 退出'
             case $REPLY in
-                1) run_wizard_task docker_install;;
+                1) run_wizard_task docker_install; offer_online=yes;;
                 2) run_wizard_task environment;;
                 S) switch_source;;
                 N) download_menu;;
@@ -371,6 +372,12 @@ wizard() {
                 continue
             fi
             home=manage
+            if [[ $offer_online == yes && -t 0 && -t 2 && ${#ready_ports[@]} -gt 0 &&
+                  ${ready_ports[*]} != "$previous_ports" ]]; then
+                run_wizard_task https_setup offer
+            fi
+            offer_online=no
+            previous_ports="${ready_ports[*]}"
             management_home
             case $REPLY in
                 0) return 0;;
@@ -395,7 +402,7 @@ wizard() {
                 S) switch_source;;
                 N) download_menu;;
                 L) language_menu; return;;
-                *) run_wizard_task wizard_action "$REPLY"; home=auto;;
+                *) run_wizard_task wizard_action "$REPLY"; home=auto; offer_online=yes;;
             esac
         fi
     done

@@ -59,7 +59,7 @@ language_menu() {
     # Only the rendered helpers contain localized strings. Preserve selected
     # media and cached archive bytes when replacing them.
     if [[ -n $scratch ]]; then
-        rm -f -- "$scratch"/{bootstrap,installer_download,cluster_bootstrap,cluster_runtime,cluster_storage,cluster_recovery,offline_deps,managed_data}.py
+        rm -f -- "$scratch"/{bootstrap,installer_download,cluster_bootstrap,cluster_runtime,cluster_storage,cluster_recovery,offline_deps,managed_data,https_access}.py
     fi
     reload_ui=yes
 }
@@ -657,6 +657,17 @@ manage() {
 @GOLDENHOOP_INSTALLER_OPERATIONS@
 
 @GOLDENHOOP_INSTALLER_WIZARD@
+
+# The TLS frontend is a separate process. No API or worker changes its bind.
+access_helper() {
+    scratch_dir
+    [[ ! -f $scratch/https_access.py ]] || return 0
+    cat >"$scratch/https_access.py" <<'GOLDENHOOP_HTTPS_ACCESS'
+@GOLDENHOOP_INSTALLER_HTTPS_ACCESS@
+GOLDENHOOP_HTTPS_ACCESS
+}
+
+@GOLDENHOOP_INSTALLER_HTTPS_MENU@
 
 @GOLDENHOOP_INSTALLER_MANAGEMENT@
 

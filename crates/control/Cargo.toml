@@ -46,6 +46,9 @@ utoipa.workspace = true
 zeroize.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
+hyper = { version = "1.13", features = ["client", "server", "http1"] }
+hyper-util = { version = "0.1.21", features = ["tokio"] }
+ipnet = { workspace = true, features = ["serde"] }
 libc.workspace = true
 sqlx.workspace = true
 tempfile.workspace = true
