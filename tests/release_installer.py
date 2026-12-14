@@ -30,6 +30,8 @@ CLUSTER = "combined-gvisor-lifecycle.json"
 COLD = "desktop-cold-install.json"
 CLIENTS = "desktop-installed-clients.json"
 TEMPLATE = "packaging/installer/goldenhoop-install.sh"
+ENGLISH = b"@GOLDENHOOP_INSTALLER_ENGLISH@"
+CATALOG = "packaging/installer/en.json"
 BOOTSTRAP_SOURCES = {
     b"@GOLDENHOOP_INSTALLER_WIZARD@": "packaging/installer/wizard.sh",
     b"@GOLDENHOOP_INSTALLER_MANAGEMENT@": "packaging/installer/management.sh",
@@ -38,6 +40,7 @@ BOOTSTRAP_SOURCES = {
     b"@GOLDENHOOP_INSTALLER_DEPLOYMENT_PLAN@": "packaging/installer/deployment_plan.sh",
     b"@GOLDENHOOP_INSTALLER_OPERATIONS@": "packaging/installer/operations.sh",
     b"@GOLDENHOOP_INSTALLER_MANAGED_DATA@": "packaging/installer/managed_data.py",
+    b"@GOLDENHOOP_INSTALLER_DOWNLOAD@": "packaging/installer/installer_download.py",
     b"@GOLDENHOOP_INSTALLER_BOOTSTRAP@": "packaging/installer/bootstrap.py",
     b"@GOLDENHOOP_INSTALLER_CLUSTER_BOOTSTRAP@": "packaging/installer/cluster_bootstrap.py",
     b"@GOLDENHOOP_INSTALLER_CLUSTER_RUNTIME@": "packaging/installer/cluster_runtime.py",
@@ -69,6 +72,9 @@ def native_entry(root, build=False):
         path.chmod(0o755)
         subprocess.run([path, "--check"], check=True, timeout=60)
         subprocess.run([path, "--menu-v4"], input=b"0\n", check=True, timeout=60)
+        if b"--lang en" in script:
+            help_text = subprocess.check_output([path, "--lang", "en", "--help"], timeout=30)
+            require(b"--mirror" in help_text and b"--lang en" in help_text, "native installer option routing failed")
     data = regular(path, 16 * 1024**2).read_bytes()
     require(data.startswith(b"\x7fELF\x02\x01") and data[18:20] == b"\x3e\x00" and data.endswith(footer),
             "native launcher does not contain the accepted installer")
@@ -91,6 +97,37 @@ def sums(digests):
     return "".join(f"{value}  {key}\n" for key, value in sorted(digests.items())).encode("ascii")
 
 
+def english_backend(template, catalog):
+    """Translate literal messages at build time, before any input from the host."""
+    source = template.decode("utf-8").split("# BEGIN installer messages\n", 1)[1].split("# END installer messages\n", 1)[0]
+    strings = re.compile(r"""'[^'\n]*'|["][^"\n]*["]""")
+    substitutions = re.compile(r"\$(?:\([^)]*\)|\{[^}]*\}|[A-Za-z0-9_]+)|\{[^{}]+\}|%[-\d]*[sqd]|\\(?:033|r|n)")
+    used = set()
+
+    def expand(match):
+        quote = match[0][0]
+        key = match[0][1:-1]
+        if key not in catalog:
+            return match[0]
+        value = catalog[key]
+        used.add(key)
+        require(value and not any(char in value for char in (quote, "\n", "\r", chr(96))),
+                f"invalid translation for {key}")
+        # Compare format arguments including shell expansions and Python fields.
+        require(sorted(substitutions.findall(key)) == sorted(substitutions.findall(value)),
+                f"translation changes parameters: {key}")
+        return quote + value + quote
+
+    lines = []
+    for line in source.splitlines(keepends=True):
+        if not line.rstrip().endswith("# persisted"):
+            line = strings.sub(expand, line)
+            require(not re.search("[一-鿿]", line), f"missing installer translation: {line.strip()}")
+        lines.append(line)
+    require(used == set(catalog), f"obsolete installer messages: {sorted(set(catalog) - used)}")
+    return "".join(lines).encode("utf-8")
+
+
 def render(template, version, digests, bootstrap=None):
     names(version)
     for token, value in [(b"@GOLDENHOOP_VERSION@", version.encode()),
@@ -104,9 +141,13 @@ def render(template, version, digests, bootstrap=None):
             require(template.count(marker) == 1 and not any(
                 line in (b"GOLDENHOOP_BOOTSTRAP", b"GOLDENHOOP_CLUSTER_BOOTSTRAP", b"GOLDENHOOP_CLUSTER_RUNTIME",
                          b"GOLDENHOOP_CLUSTER_STORAGE", b"GOLDENHOOP_CLUSTER_RECOVERY",
-                         b"GOLDENHOOP_OFFLINE_DEPS", b"GOLDENHOOP_MANAGED_DATA")
+                         b"GOLDENHOOP_OFFLINE_DEPS", b"GOLDENHOOP_MANAGED_DATA", b"GOLDENHOOP_INSTALLER_DOWNLOAD")
                 for line in body.splitlines()), "invalid embedded installer dependency helper")
             template = template.replace(marker, body.rstrip(b"\n"))
+    if ENGLISH in template:
+        translations = bootstrap[ENGLISH] if bootstrap is not None else (Path(__file__).resolve().parents[1] / CATALOG).read_bytes()
+        template = template.replace(ENGLISH, english_backend(template, json.loads(translations)))
+    require(len(template) <= 1024**2, "installer exceeds the native launcher limit")
     return template
 
 
@@ -115,6 +156,8 @@ def render_revision(repo, revision, version, digests):
         return subprocess.check_output(["git", "show", f"{revision}:{path}"], cwd=repo, timeout=30)
     template = source(TEMPLATE)
     bootstrap = {m: source(p) for m, p in BOOTSTRAP_SOURCES.items() if m in template}
+    if ENGLISH in template:
+        bootstrap[ENGLISH] = source(CATALOG)
     return render(template, version, digests, bootstrap)
 
 

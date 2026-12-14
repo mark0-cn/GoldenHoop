@@ -85,6 +85,27 @@ if (menu) {
   update();
 }
 
+const outline = document.querySelector(".on-this-page details");
+if (outline) {
+  const wide = matchMedia("(min-width: 80rem)");
+  const update = () => { outline.open = wide.matches; };
+  wide.addEventListener("change", update);
+  update();
+  const sections = [...outline.querySelectorAll("a")].map(link => ({
+    link, heading:document.getElementById(decodeURIComponent(link.hash.slice(1)))
+  })).filter(section => section.heading);
+  let selected;
+  const track = () => {
+    const item = sections.findLast(section => section.heading.getBoundingClientRect().top <= 80);
+    if (selected === item) return;
+    selected?.link.removeAttribute("aria-current");
+    selected = item;
+    selected?.link.setAttribute("aria-current", "location");
+  };
+  window.addEventListener("scroll", track, {passive:true});
+  track();
+}
+
 const chinese = document.documentElement.lang === "zh-CN";
 const versions = document.querySelector(".versions");
 if (versions) {

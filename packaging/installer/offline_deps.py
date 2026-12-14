@@ -151,7 +151,8 @@ Acquire::Retries "2";
 def apt(env, *args, timeout=420):
     result = subprocess.run(["apt-get", "-q", *args], env=env, stdin=subprocess.DEVNULL,
                             capture_output=True, text=True, timeout=timeout)
-    need(result.returncode == 0, f"APT {args[-1] if len(args) == 1 else '依赖解析或安装'}失败（{result.returncode}）。")
+    operation = args[-1] if len(args) == 1 else "依赖解析或安装"
+    need(result.returncode == 0, f"APT {operation}失败（{result.returncode}）。")
     return result.stdout
 
 

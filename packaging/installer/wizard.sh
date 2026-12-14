@@ -86,6 +86,7 @@ host_summary() {
 source_title() {
     if [[ -n $offline ]]; then printf '离线包 %s' "${offline##*/}"
     elif [[ -n $cached_release ]]; then printf '本地发行缓存'
+    elif [[ -n $GOLDENHOOP_MIRRORS ]]; then printf '在线下载（含自定义镜像）'
     else printf '在线下载'; fi
 }
 
@@ -156,11 +157,42 @@ switch_source() {
     done
 }
 
+download_menu() {
+    local base next
+    download_helper
+    say '下载源'
+    say '每个文件都会先核对本机缓存，再测试官方源和已配置的镜像。'
+    if [[ -n $GOLDENHOOP_MIRRORS ]]; then
+        while read -r base; do say "  $base"; done <<<"$GOLDENHOOP_MIRRORS"
+    fi
+    if [[ -n $offline || -n $cached_release ]]; then say '使用本地制品时，镜像设置仅在切换到在线模式后生效。'; fi
+    choose '镜像设置（仅本次运行）' '1 添加 HTTPS 镜像' '2 测试下载速度' '3 仅使用官方源' '0 返回'
+    case $REPLY in
+        1) say "示例 https://mirror.example.org/goldenhoop，文件放在 v$version/ 下。"
+           ask '镜像根地址，按回车返回：'
+           [[ -n $REPLY ]] || return 0
+           next="${GOLDENHOOP_MIRRORS:+$GOLDENHOOP_MIRRORS$'\n'}$REPLY"
+           if GOLDENHOOP_MIRRORS="$next" python3 -IB "$scratch/installer_download.py" --check-mirrors; then
+               GOLDENHOOP_MIRRORS=$next
+               say '镜像源已添加。'
+           fi;;
+        2) if [[ -n $offline || -n $cached_release ]]; then
+               say '本地模式下不发起网络请求。请按 S 切换到在线下载。'
+           else
+               python3 -IB "$scratch/installer_download.py" --probe \
+                   "https://github.com/mark0-cn/GoldenHoop/releases/download/v$version/$kube" \
+                   "$(pins | awk -v name="$kube" '$2 == name { print $1 }')" || say '请检查网络或按 S 选择离线包。'
+           fi;;
+        3) GOLDENHOOP_MIRRORS=''
+           say '已恢复官方源。';;
+    esac
+}
+
 new_installation() {
     local reason desktop_label='保存正在运行的程序，以后从原处继续'
     host_summary
     if ! reason=$(desktop_check 2>&1); then
-        desktop_label="暂不可用  ${reason#GoldenHoop：}"
+        desktop_label="暂不可用  ${reason#GoldenHoop: }"
     fi
     choose '希望安装什么？    填表时输入 :back 可返回首页' \
         '1 单机沙箱      隔离执行命令、读写文件，使用 Docker 和 gVisor' \
@@ -168,7 +200,7 @@ new_installation() {
         '3 Kubernetes 集群    新建 K3s 或部署到已有集群' \
         '4 单机和集群同时安装    两套独立的服务、凭据和数据' \
         '5 自定义安装    选择组件、运行环境、存储或部署计划' \
-        'S 切换在线或离线安装' 'D 查看环境检查详情' "0 $back_label"
+        'S 切换在线或离线安装' 'N 下载源' 'L 语言 / Language' 'D 查看环境检查详情' "0 $back_label"
 }
 
 choose_cluster() {
@@ -266,8 +298,9 @@ recovery_home() {
             read -r key mode ns old port detail <<<"${pending_rows[i]}"
             choices+=("$((i+1)) $ns  v$old  $mode  $detail")
         done
-        choose '有多项安装未完成，请选择要处理的实例' "${choices[@]}" '0 退出'
-        [[ $REPLY != 0 ]] || return 0
+        choose '有多项安装未完成，请选择要处理的实例' "${choices[@]}" 'L 语言 / Language' '0 退出'
+        if [[ $REPLY == L ]]; then language_menu; return; fi
+        if [[ $REPLY == 0 ]]; then home=exit; return; fi
         i=$((REPLY-1))
     else i=0; fi
     read -r key mode ns old port detail <<<"${pending_rows[i]}"
@@ -279,7 +312,7 @@ recovery_home() {
     say '存储镜像来自同版发行包，向导会校验并导入缺少的镜像。'
     choices=('1 自动修复并继续安装' '2 查看详细诊断' '3 重新检查环境')
     if [[ $mode == k3s ]]; then choices+=('4 回滚未完成的本机程序部署（仅限创建存储前）'); fi
-    choose '请选择操作' "${choices[@]}" 'S 切换在线或离线安装' 'M 管理已有服务' '0 退出'
+    choose '请选择操作' "${choices[@]}" 'S 切换在线或离线安装' 'N 下载源' 'L 语言 / Language' 'M 管理已有服务' '0 退出'
     case $REPLY in
         1) run_wizard_task cluster_online "$mode" none "$key" "$ns";;
         2) run_wizard_task diagnose_cluster "$key";;
@@ -287,6 +320,8 @@ recovery_home() {
         4) say '将撤回未完成的本机程序部署，优先恢复更新前的安装记录。保留 K3s、命名空间、运行时和数据。'
            if confirm; then run_wizard_task withdraw_cluster "$key"; fi;;
         S) switch_source;;
+        N) download_menu;;
+        L) language_menu;;
         M) home=manage;;
         0) home=exit;;
     esac
@@ -304,12 +339,10 @@ withdraw_cluster() {
 }
 
 wizard() {
-    local home=auto back_label
-    if [[ -t 0 && -z $cached_release && -z $offline ]] && {
-        [[ -n $dependency_cache ]] || ! command -v curl >/dev/null ||
-        ! curl -q -fsSI --connect-timeout 3 --max-time 5 --proto '=https' https://github.com/ >/dev/null 2>&1
-    }; then
-        say '当前无法在线获取发行文件。可选择本地离线包，或返回首页检查环境。'
+    local back_label
+    # A failed HEAD to the GitHub home page says nothing about an asset,
+    # another source or a verified cache hit. Probe actual files on demand.
+    if [[ -t 0 && -z $cached_release && -z $offline && -n $dependency_cache ]]; then
         switch_source
     fi
     while :; do
@@ -318,11 +351,13 @@ wizard() {
               ! -L $installer_root/docker-runsc-pending.json ]] && ! docker_record; then
             say '单机沙箱安装中断，等待 Docker 加载 gVisor 配置。'
             choose '核对配置与 Docker 进程后继续' '1 自动修复并继续安装' '2 查看详细诊断' \
-                'S 切换在线或离线安装' 'M 管理已有服务' '0 退出'
+                'S 切换在线或离线安装' 'N 下载源' 'L 语言 / Language' 'M 管理已有服务' '0 退出'
             case $REPLY in
                 1) run_wizard_task docker_install;;
                 2) run_wizard_task environment;;
                 S) switch_source;;
+                N) download_menu;;
+                L) language_menu; return;;
                 M) home=manage;;
                 0) return 0;;
             esac
@@ -332,7 +367,7 @@ wizard() {
             refresh_instances
             if [[ $home == auto ]] && ((${#pending_rows[@]})); then
                 recovery_home
-                [[ $home != exit ]] || return 0
+                [[ $home != exit && $reload_ui == no ]] || return 0
                 continue
             fi
             home=manage
@@ -345,17 +380,21 @@ wizard() {
                       2) run_wizard_task remove_local;;
                    esac;;
                 S) switch_source;;
+                N) download_menu;;
+                L) language_menu; return;;
                 R) home=auto;;
                 D) run_wizard_task environment;;
                 *) run_wizard_task management_action "$REPLY";;
             esac
         else
-            back_label=退出
-            [[ $home != add ]] || back_label=返回管理中心
+            back_label='退出'
+            [[ $home != add ]] || back_label='返回管理中心'
             new_installation
             case $REPLY in
                 0) if [[ $home == add ]]; then home=manage; else return 0; fi;;
                 S) switch_source;;
+                N) download_menu;;
+                L) language_menu; return;;
                 *) run_wizard_task wizard_action "$REPLY"; home=auto;;
             esac
         fi

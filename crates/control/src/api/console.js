@@ -1,4 +1,4 @@
-import { badge, bytes, date, element, field, group, identifier, select, short, table } from "./ui.js";
+import { badge, bytes, date, element, field, group, identifier, labels, select, short, table } from "./ui.js";
 import { evaluation } from "./evaluation.js";
 import { quotaPanel, reservable } from "./quota.js";
 import { check, provision, state, until as poll, uuid } from "./provision.js";
@@ -9,6 +9,21 @@ const dialog = byId("panel");
 const content = byId("content");
 const body = byId("dialogBody");
 const links = [...document.querySelectorAll("nav a")];
+const navToggle = byId("navToggle");
+function setMenu(open) {
+  navToggle.setAttribute("aria-expanded", String(open));
+  navToggle.textContent = open ? "收起" : "菜单";
+}
+navToggle.onclick = () => setMenu(navToggle.getAttribute("aria-expanded") !== "true");
+byId("navigation").addEventListener("click", event => {
+  if (event.target.closest("a")) setMenu(false);
+});
+document.addEventListener("keydown", event => {
+  if (event.key === "Escape" && !dialog.open && navToggle.getAttribute("aria-expanded") === "true") {
+    setMenu(false);
+    navToggle.focus();
+  }
+});
 const key = () => crypto.randomUUID();
 let token = "";
 let health;
@@ -168,6 +183,7 @@ function createSandbox(defaults) {
     await operation(created.operation);
     const box = await request(boxPath(created.sandbox.id));
     check(box.state === "running" && box.profile === p.id, "沙箱尚未进入运行状态。");
+    overviewFilter = "active";
     await complete("沙箱已就绪 · " + box.id);
   }));
 }
@@ -181,25 +197,33 @@ async function changeBox(box, action) {
   if (action === "terminate") {
     check(current.state === "terminated" && current.cleanup === "complete", "还无法确认资源是否已释放，请稍后刷新。沙箱 ID " + box.id);
   }
-  await complete(labels[current.state] + " · " + box.id);
+  await complete((labels[current.state] || current.state) + " · " + box.id);
 }
 
 function sandboxActions(box) {
-  const actions = group("actions", detail("详情", box));
-  actions.append(button("执行日志", () => executionLog(box)));
+  const quick = group("actions sandbox-actions");
+  const more = group("sandbox-options", detail("详情", box));
+  const logs = button("执行日志", () => executionLog(box));
   if (box.state === "running") {
-    actions.append(button("终端", () => terminal(box)), button("文件", () => files(box)));
-    if (["local-gvisor","local-runc-dev"].includes(box.profile) && capable(box,"commands")) {
-      actions.append(button("服务预览", () => previewServices(box)));
+    quick.append(button("终端", () => terminal(box), "terminal-action"), button("文件", () => files(box)));
+    if (["local-gvisor","local-runc-dev"].includes(box.profile) && capable(box, "commands")) {
+      more.append(button("服务预览", () => previewServices(box)));
     }
-    actions.append(button("任务时间轴", () => timeline(box.id)));
-    if (capable(box, "rootfs_snapshot")) actions.append(button("拍快照", () => capture(box)));
-    if (capable(box, "pause")) actions.append(button("暂停", () => changeBox(box, "pause")));
+    if (capable(box, "rootfs_snapshot")) more.append(button("拍快照", () => capture(box)));
+    if (capable(box, "pause")) more.append(button("暂停", () => changeBox(box, "pause")));
   }
-  if (box.state === "paused") actions.append(button("继续", () => changeBox(box, "resume")));
-  if (box.cleanup !== "complete" && box.state !== "stopping")
-    actions.append(button("终止", () => changeBox(box, "terminate"), "danger"));
-  return actions;
+  if (box.state === "paused") quick.append(button("继续", () => changeBox(box, "resume")));
+  if (box.state === "failed") quick.append(logs);
+  else more.append(logs);
+  more.append(button("任务时间轴", () => timeline(box.id)));
+  if (box.cleanup !== "complete" && box.state !== "stopping") {
+    more.append(button("终止", () => changeBox(box, "terminate"), "danger"));
+  }
+  const options = button("更多", () => openPanel("沙箱操作 · " + short(box.id), element("code", box.id), more));
+  options.setAttribute("aria-haspopup", "dialog");
+  options.setAttribute("aria-label", "更多操作 · " + short(box.id));
+  quick.append(options);
+  return quick;
 }
 
 async function previewServices(box) {
@@ -258,30 +282,82 @@ function executionLog(box) {
   closePanel = () => stop.abort();
 }
 
-function sandboxTable(boxes) {
-  return table(["沙箱 / 镜像","运行时","状态","到期时间","操作"], boxes.map(box => [
-    group("",identifier(box.id),element("small",box.image)), element("code",box.profile), badge(box.state),
-    date(box.expires_at), sandboxActions(box)
-  ]), "暂无沙箱。选择「创建沙箱」开始运行任务。");
+function sandboxTable(boxes, empty = "暂无沙箱。选择「创建沙箱」开始运行任务。") {
+  const rows = boxes.map(box => {
+    const id = button(short(box.id), () => openPanel("沙箱详情", element("pre", JSON.stringify(box, null, 2))));
+    id.title = box.id;
+    id.className = "sandbox-id";
+    id.setAttribute("aria-label", "沙箱详情 · " + box.id);
+    const image = element("small", box.image, "image-name");
+    image.title = box.image;
+    const status = group("box-state", badge(box.state));
+    if (box.reason && ["failed", "unknown"].includes(box.state)) {
+      const reason = element("small", box.reason, "failure-reason");
+      reason.title = box.reason;
+      status.append(reason);
+    }
+    return [group("box-name", id, image), element("code", box.profile), status,
+      date(box.expires_at), sandboxActions(box)];
+  });
+  const list = table(["沙箱 / 镜像", "运行时", "状态", "到期时间", "快捷操作"], rows, empty);
+  list.classList.add("sandbox-table");
+  return list;
+}
+
+let overviewFilter = "active";
+
+function recentSandboxes(boxes) {
+  const live = boxes.filter(box => box.cleanup !== "complete");
+  const choices = [
+    ["active", "当前沙箱", live, "暂无活动沙箱。选择「创建沙箱」开始运行任务。"],
+    ["running", "运行中", live.filter(box => box.state === "running"), "暂无运行中的沙箱。"],
+    ["attention", "需关注", boxes.filter(box => ["failed", "unknown"].includes(box.state)), "暂无失败或状态未知的沙箱。"]
+  ];
+  const list = group("sandbox-list");
+  const filters = group("filters");
+  filters.setAttribute("role", "group");
+  filters.setAttribute("aria-label", "筛选沙箱");
+  const all = element("a", "查看全部 →", "all-sandboxes");
+  all.href = "#sandboxes";
+  function show(key) {
+    overviewFilter = key;
+    const [, , matches, empty] = choices.find(choice => choice[0] === key);
+    const rows = [...matches].sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
+    list.replaceChildren(sandboxTable(rows.slice(0, 8), empty));
+    for (const control of filters.children) {
+      control.setAttribute("aria-pressed", String(control.dataset.filter === key));
+    }
+  }
+  for (const [key, title, matches] of choices) {
+    const control = button(title, () => show(key));
+    control.dataset.filter = key;
+    if (key === "attention" && matches.length) control.classList.add("needs-attention");
+    control.append(element("span", matches.length));
+    filters.append(control);
+  }
+  show(overviewFilter);
+  return group("box sandbox-section", group("section-title", filters, all), list);
 }
 
 async function overview() {
   const [boxes, resources, quota] = await Promise.all([
     collection("v1/sandboxes"), request("v1/host-resources"), request("v1/quota")
   ]);
-  const card = (title, value) => group("card",element("small",title),element("strong",value));
-  const live = boxes.filter(b => b.cleanup !== "complete");
-  return [group("cards",card("运行中沙箱",live.filter(b => b.state === "running").length),
-    card("逻辑 CPU",resources.logical_cpus ?? "—"),card("可用内存",bytes(resources.available_memory_bytes)),
-    card("根分区可用空间",bytes(resources.available_disk_bytes))),
-    group("row",element("h2","当前沙箱"),element("small","上方显示的是运行 API 服务的主机或容器的资源。")),
-    sandboxTable(live.slice(0,8)),
-    ...quotaPanel(quota, {button,form,openPanel,request,complete}),
-    element("h2","运行时"), runtimeTable(),
-    element("h2","启动与恢复耗时"),
-    table(["运行时","操作","成功样本","P50","P95"], (resources.startup_samples || []).map(s =>
-      [s.profile,s.operation === "create" ? "创建" : "快照恢复",String(s.count),s.p50_ms+" ms",s.p95_ms+" ms"]),
-      "尚无已完成的启动样本。")];
+  const host = group("box host-resources",
+    element("h2", "API 主机资源"),
+    group("row", "逻辑 CPU", element("strong", resources.logical_cpus ?? "—")),
+    group("row", "可用内存", element("strong", bytes(resources.available_memory_bytes))),
+    group("row", "根分区可用空间", element("strong", bytes(resources.available_disk_bytes))));
+  const capacity = quotaPanel(quota, {button, form, openPanel, request, complete});
+  const timings = table(["运行时","操作","成功样本","P50","P95"], (resources.startup_samples || []).map(s =>
+    [s.profile,s.operation === "create" ? "创建" : "快照恢复",String(s.count),s.p50_ms+" ms",s.p95_ms+" ms"]),
+    "尚无已完成的启动样本。");
+  return [
+    recentSandboxes(boxes),
+    group("resources", capacity, host),
+    group("report-section", element("h2", "运行时"), runtimeTable()),
+    group("report-section", element("h2", "启动与恢复耗时"), timings)
+  ];
 }
 
 function runtimeTable() {
@@ -865,7 +941,8 @@ async function refresh() {
       }
     }
     byId("version").textContent = "v" + identity.version;
-    byId("identity").textContent = location.host + "  /  " + (health.worker_ready ? "执行服务已连接" : "等待执行服务连接");
+    byId("identity").textContent = location.host + " · " + (health.worker_ready ? "执行服务已连接" : "等待执行服务连接");
+    byId("identity").classList.toggle("online", health.worker_ready);
     const nodes = await views[name]();
     if (view === activeView) content.replaceChildren(...nodes);
   } catch (error) {
@@ -889,6 +966,8 @@ function disconnect() {
   clearTimeout(timer);
   token = "";
   profiles = [];
+  overviewFilter = "active";
+  setMenu(false);
   health = undefined;
   body.replaceChildren();
   content.replaceChildren();

@@ -80,7 +80,7 @@ Rust 的 `desktop.browser()` 和 TypeScript 的 `desktop.browser()` 提供相同
 
 ## 在自己的电脑上预览沙箱里的网页
 
-先在本机 Docker 沙箱里启动网页服务。打开控制台的 **服务预览**，或在自己的电脑上运行 `goldenhoop preview "$SANDBOX"`。将 `SANDBOX` 设为对应的沙箱 ID，命令会列出沙箱用户正在监听的端口。
+先在本机 Docker 沙箱里启动网页服务。打开控制台的 **更多 → 服务预览**，或在自己的电脑上运行 `goldenhoop preview "$SANDBOX"`。将 `SANDBOX` 设为对应的沙箱 ID，命令会列出沙箱用户正在监听的端口。
 
 假设服务在 5173 端口运行，执行 `goldenhoop preview "$SANDBOX" --port 5173 --seconds 600`。在同一台电脑上，用 Edge 或 Chrome 打开命令返回的临时地址。预览支持 HTTP 和 WebSocket。按 Ctrl+C 可提前结束。沙箱终止、权限失效或链接到期时，预览也会结束。
 

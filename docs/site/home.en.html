@@ -7,17 +7,14 @@
       <a class="gh-button gh-secondary" href="{{download}}">Downloads</a>
     </div>
   </div>
-  {{preview}}
+  <nav class="gh-paths" aria-label="Start here">
+    <a href="{{install}}"><strong>Install on a server</strong><span>Choose a sandbox, desktop or Kubernetes cluster.</span></a>
+    <a href="{{connect}}"><strong>Connect to an instance</strong><span>Use your service URL and token with an SDK or CLI.</span></a>
+    <a href="{{manage}}"><strong>Manage an installation</strong><span>Check status, recover data or prepare an upgrade.</span></a>
+  </nav>
 </section>
-<section class="gh-section">
-  <h2>What would you like to do?</h2>
-  <div class="gh-paths">
-    <a href="{{install}}"><h3>Install GoldenHoop</h3><p>Check requirements and choose one server or a cluster.</p></a>
-    <a href="{{connect}}"><h3>Connect to a service</h3><p>Use the URL and token from your administrator.</p></a>
-    <a href="{{manage}}"><h3>Manage a service</h3><p>Check service status, back up data and prepare an upgrade.</p></a>
-  </div>
-</section>
-{{popular}}
+<div class="gh-section gh-guide-preview">{{questions}}{{preview}}</div>
+{{remote}}
 <section class="gh-section" id="examples">
   <h2>Create a sandbox from code</h2>
   <p>{{example_intro}} <a href="{{connect}}">Set up your connection</a></p>

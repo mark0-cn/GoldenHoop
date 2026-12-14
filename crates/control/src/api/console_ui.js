@@ -2,7 +2,7 @@ const date = value => value ? new Date(value).toLocaleString("zh-CN", {hour12: f
 const bytes = size => size == null ? "—" : size >= 1024 ** 3
   ? (size / 1024 ** 3).toFixed(1) + " GiB" : (size / 1024 ** 2).toFixed(1) + " MiB";
 const short = id => String(id).slice(0, 8);
-const labels = {
+export const labels = {
   running:"运行中", pending:"等待中", starting:"启动中", stopping:"停止中", terminated:"已终止",
   unavailable:"不可用", unknown:"未确认", failed:"失败", complete:"已回收", cancelled:"已取消",
   paused:"已暂停", pausing:"暂停中", active:"可用", hibernated:"已休眠", hibernating:"休眠中",
@@ -55,7 +55,11 @@ function table(headers, rows, empty = "暂无记录") {
   const tbody = table.createTBody();
   for (const cells of rows) {
     const row = tbody.insertRow();
-    for (const value of cells) row.insertCell().append(value ?? "—");
+    cells.forEach((value, index) => {
+      const cell = row.insertCell();
+      cell.dataset.label = headers[index];
+      cell.append(value ?? "—");
+    });
   }
   return group("box table", table);
 }

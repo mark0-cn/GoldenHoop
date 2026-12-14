@@ -15,6 +15,7 @@ SECTIONS = (
     )),
     ("Install and deploy", "安装与部署", (
         ("interactive-installation", "Installation wizard", "使用安装向导"),
+        ("interactive-installation#downloads", "Language and mirrors", "语言和下载源"),
         ("interactive-installation#requirements", "System requirements", "系统要求"),
         ("interactive-installation#single-host", "Install on one server", "单机安装"),
         ("interactive-installation#cluster", "Create a cluster", "新建 Kubernetes 集群"),

@@ -18,6 +18,11 @@ STEPS = ("系统依赖", "K3s 和 gVisor", "集群程序和基础镜像", "命�
          "节点路由和 Operator", "API 和 Worker", "沙箱执行与回收")
 
 
+LEGACY_STAGES = ("系统依赖", "K3s 和 gVisor", "集群程序和基础镜像", "命名空间和运行时",  # persisted
+                 "Operator 和 CRD", "存储镜像", "PostgreSQL", "RustFS", "数据库和访问权限",  # persisted
+                 "节点路由和 Operator", "API 和 Worker", "沙箱执行与回收")  # persisted
+
+
 def enrollment(c, state):
     require(state.parent == c.ROOT and re.fullmatch("cluster-[0-9a-f]{20}", state.name),
             "集群安装目录无效。")
@@ -46,7 +51,7 @@ def checkpoint(c, state, index):
     if os.path.lexists(state / "installed.json"):
         return
     require(index in range(len(STEPS)), "未知安装阶段。")
-    c.record(state / "progress.json", {"stage": STEPS[index]})
+    c.record(state / "progress.json", {"stage": STEPS[index], "step_index": index})
     print(f"[{index + 1}/{len(STEPS)}] {STEPS[index]}", flush=True)
 
 
@@ -75,8 +80,13 @@ def status(c, state, row):
     stage = "已回滚本机程序，等待重新部署" if (state / "withdrawn.json").is_file() else "系统依赖"
     if (state / "progress.json").is_file():
         protected(state / "progress.json")
-        stage = c.read(state / "progress.json")["stage"]
-        require(stage in STEPS, "安装阶段记录无效。")
+        saved = c.read(state / "progress.json")
+        index = saved.get("step_index")
+        if index is None:
+            # Older receipts contain the original display label only.
+            index = LEGACY_STAGES.index(saved["stage"])
+        require(type(index) is int and index in range(len(STEPS)), "安装阶段记录无效。")
+        stage = STEPS[index]
     elif info["version"] == BETA4 and (state / "bundle").is_dir():
         stage = "旧版程序兼容性检查"
     return "pending", stage
@@ -251,10 +261,10 @@ def withdraw(c, key):
 def preflight():
     require(shutil.which("ip") and shutil.which("sha256sum") and shutil.which("tar"),
             "集群安装需要 iproute2、coreutils 和 tar。")
-    version = os.confstr("CS_GNU_LIBC_VERSION") or ""
+    version = os.confstr("CS_GNU_LIBC_VERSION") or "未知"
     match = re.match(r"glibc (\d+)\.(\d+)", version)
     require(match and tuple(map(int, match.groups())) >= (2, 35),
-            f"集群程序需要 glibc 2.35 或更高版本，本机为 {version or '未知'}。")
+            f"集群程序需要 glibc 2.35 或更高版本，本机为 {version}。")
     require(shutil.disk_usage("/var/lib").free >= 2 * 1024**3, "请为集群程序和镜像在 /var/lib 留出 2 GiB 空间。")
 
 

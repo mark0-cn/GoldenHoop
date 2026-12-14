@@ -3,7 +3,6 @@
 import base64
 from pathlib import Path
 import secrets
-from urllib.parse import urlsplit
 
 from bootstrap import atomic, protected, require
 

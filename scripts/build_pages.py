@@ -285,6 +285,9 @@ def document(source, page, routes, contents, history=(), graphs=None):
         text = text.replace(marker, '<a name="cli-example"></a>\n\n' + marker)
     # Language selection lives in the header, including for old Markdown editions.
     text = re.sub(r"^\[(?:简体中文|English|中文)\]\([^)]+\)(?: *· *)?", "", text, count=1, flags=re.M)
+    text = re.sub(r" · \[(?:简体中文|English|中文)\]\([^)]+\)$", "", text, count=1, flags=re.M)
+    if not chinese:
+        text = text.replace("[中文安装手册](", "[Chinese installation guide](")
     article = md.convert(text)
     if not md.toc_tokens or md.toc_tokens[0]["level"] != 1:
         raise ValueError(f"{source}: document needs an H1 title")
@@ -292,9 +295,10 @@ def document(source, page, routes, contents, history=(), graphs=None):
     title = heading["name"]
     under_title = quickstart_navigation(page, chinese) if source.name in QUICKSTARTS else ""
     sections = [node for node in heading["children"] if node["level"] == 2]
+    page_outline = ""
     if len(sections) >= 2:
         toc_label = "本页目录" if chinese else "On this page"
-        under_title += (f'<nav class="on-this-page" aria-label="{toc_label}">'
+        page_outline = (f'<nav class="on-this-page" aria-label="{toc_label}">'
                         f'<details><summary>{toc_label}</summary>{outline(sections)}</details></nav>')
     if under_title:
         article = article.replace("</h1>", f"</h1>\n{under_title}", 1)
@@ -322,7 +326,7 @@ def document(source, page, routes, contents, history=(), graphs=None):
         edit = f'{REPOSITORY}/blob/{EDITION}/{quote(source.relative_to(ROOT).as_posix())}'
     context = f'<a class="source-link" href="{edit}">{"在 GitHub 上查看" if chinese else "View source"}</a>'
     body = (
-        sidebar
+        sidebar + page_outline
         + f'<div class="doc-content"><nav class="breadcrumbs" aria-label="{"面包屑" if chinese else "Breadcrumb"}">{crumbs}{context}</nav>'
         + f'\n<article class="prose">{article}</article>{pager}</div>'
     )
@@ -414,19 +418,22 @@ def homepage(chinese, page, blocks, routes):
     manage = url("operations") if latest else (install + ("#重启已有实例" if chinese else "#restart-an-existing-installation")
                                                 if wizard else url("index"))
     output = escape(blocks["expected-output"], quote=False)
-    if latest:
+    if latest and chinese:
         picture = relative(page, routes[DOCS / "site/console-overview.png"])
-        alt = "控制台里有一个正在运行的沙箱" if chinese else "One running sandbox in the GoldenHoop console"
-        preview = f'<a class="home-screen" href="{start}#console"><img src="{picture}" width="1360" height="890" alt="{alt}"></a>'
+        preview = (f'<a class="home-screen" href="{start}#console">'
+                   f'<img src="{picture}" width="1360" height="890" alt="控制台里有一个正在运行的沙箱"></a>')
+    else:
+        caption = "运行示例后，你会看到" if chinese else "Python quickstart · Run a command and release the sandbox"
+        preview = (f'<figure class="gh-console"><figcaption>{caption}</figcaption>'
+                   f'<pre><span>$ python quickstart.py</span>\n{output}</pre></figure>')
+    if latest:
         intro = ("先设置服务地址、令牌、运行环境和镜像。示例会在沙箱里运行命令，然后删除沙箱。" if chinese else
                  "Set the URL, token, runtime profile and image first. Each example runs a command and deletes the sandbox.")
     else:
-        caption = "运行示例后，你会看到" if chinese else "Expected SDK output"
-        preview = (f'<figure class="gh-console"><figcaption>{caption}</figcaption>'
-                   f'<pre><span>$ python quickstart.py</span>\n{output}</pre></figure>')
         intro = ("以下示例使用只适合运行可信代码的本机演示环境。先按完整步骤启动服务。" if chinese else
                  "These examples use the local demo for trusted code. Start the service using the full guide first.")
-    popular = ""
+    questions = ""
+    remote = ""
     if wizard:
         cluster = ("没有 Kubernetes，能直接安装吗？" if chinese else "Can I install without Kubernetes?")
         answer = (("可以。选择单机沙箱或桌面就够了。需要集群时，向导也能安装 K3s。" if latest else
@@ -442,10 +449,10 @@ def homepage(chinese, page, blocks, routes):
                 faq += f'<a href="{url(guide)}#{section}">{zh if chinese else en}</a>'
         label = "常见问题" if chinese else "Common questions"
         target = localized_doc("desktop" if latest else "interactive-installation", chinese)
-        popular = (f'<section class="gh-section questions"><h2>{label}</h2>{faq}</section>'
-                   + desktop_access(chinese, page, target))
+        questions = f'<section class="questions"><h2>{label}</h2>{faq}</section>'
+        remote = desktop_access(chinese, page, target)
     values = dict(start=start, download=download, install=install, connect=connect, manage=manage,
-                  popular=popular, preview=preview, example_intro=intro,
+                  questions=questions, remote=remote, preview=preview, example_intro=intro,
                   sdk_examples=home_examples(page, chinese, blocks), expected_output=output)
     body = re.sub(r"{{(\w+)}}", lambda match: values[match[1]], template)
     return layout(page, "使用手册" if chinese else "User guide", body, chinese,

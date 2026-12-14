@@ -7,7 +7,7 @@ replenishes with a fresh sandbox; a claimed instance never returns to
 inventory. Terminate it through the ordinary sandbox API, or let its
 original deadline collect it.
 
-Run `goldenhoop profiles` and choose an available profile advertising `warm_pool`. Pools require installation-wide read and write access. Running commands and enrolling desktops also require execute permission. To configure a pool in the console, open **集群与节点 → 新建预热池** (cluster and nodes → new warm pool).
+Run `goldenhoop profiles` and choose an available profile advertising `warm_pool`. Pools require installation-wide read and write access. Running commands and enrolling desktops also require execute permission. To configure a pool in the console, open **Cluster and nodes → New warm pool**.
 
 | Target | Profile | Image |
 | --- | --- | --- |
@@ -89,7 +89,7 @@ termination.
 
 ## Preboot a desktop
 
-The local Firecracker profile must advertise both `warm_pool` and `memory_snapshot`. Select `local-firecracker` in the console, start with one slot, and choose **领取并打开云电脑** once ready. Connect through the desktop list. Each VM boots independently from the installed base disk. The first display and workspace are created only after the claim. A retained workspace, prepared user disk or checkpoint cannot supply a new standby.
+The local Firecracker profile must advertise both `warm_pool` and `memory_snapshot`. Select `local-firecracker` in the console, start with one slot, and choose **Claim and open desktop** once ready. Connect through the desktop list. Each VM boots independently from the installed base disk. The first display and workspace are created only after the claim. A retained workspace, prepared user disk or checkpoint cannot supply a new standby.
 
 Use default desktop resources (1 CPU, 512 MiB and 256 tasks), `ttl_seconds: 1200`, the `memory_snapshot` capability and at least 120 seconds of remaining lifetime. The console requests 600 seconds. The original deadline still applies. Claims use 1024×768 with automatic hibernation and snapshot expiration disabled. For custom settings, [create a desktop normally](desktop.md).
 

@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import sys
 from html.parser import HTMLParser
 from pathlib import Path
@@ -37,6 +38,7 @@ class Page(HTMLParser):
         self.capture = None
         self.in_site_nav = False
         self.in_pre = False
+        self.in_article = False
         self.block_controls = []
         self.divs = []
         self.feed(path.read_text(encoding="utf-8"))
@@ -44,6 +46,8 @@ class Page(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
+        if tag == "article":
+            self.in_article = True
         if tag == "body":
             self.search = attrs.get("data-search")
         if tag == "html":
@@ -90,6 +94,8 @@ class Page(HTMLParser):
             self.capture = tag, kind, []
 
     def handle_endtag(self, tag):
+        if tag == "article":
+            self.in_article = False
         if tag == "div":
             self.divs.pop()
         if tag == "nav":
@@ -104,6 +110,8 @@ class Page(HTMLParser):
             self.capture = None
 
     def handle_data(self, data):
+        if self.in_article and self.language == "en" and not self.in_pre and re.search("[一-鿿]", data):
+            raise ValueError(f"Untranslated English guide text: {data[:120]}")
         if self.capture:
             self.capture[2].append(data)
 

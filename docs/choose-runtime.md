@@ -5,7 +5,7 @@
 **To run commands or work with files**, start with [single-host sandboxes](interactive-installation.md#single-host) on one Linux server. To return to open desktop applications later, choose a [resumable desktop](desktop.md). Windows clients can connect to either setup.
 
 - **Share work across machines.** [Create a K3s cluster](interactive-installation.md#cluster) or [use an existing cluster](interactive-installation.md#existing-cluster).
-- **Run containers and VMs on one host.** Choose **双运行时** (two runtimes) under [custom installation](interactive-installation.md#custom). Pick a runtime when you create each sandbox.
+- **Run containers and VMs on one host.** Choose **1 Dual runtime** under [custom installation](interactive-installation.md#custom). Pick a runtime when you create each sandbox.
 - **Test local and cluster services separately.** [Install on a host and a cluster](interactive-installation.md#both). Each service has its own credentials and data.
 - **Already have a URL and token?** [Connect directly](clients.md). Your administrator has configured the available runtimes.
 

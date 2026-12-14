@@ -66,7 +66,7 @@ curl() {
     duplicate) printf '%s\n' "$line" "$line" ;;
     incomplete-list) printf '%s\n' "$line"; return 18 ;;
     valid) printf '%s\n' "$line" ;;
-  esac
+  esac > "${!#}"
 }
 sudo() { [[ "$*" == 'bash goldenhoop-install.sh' ]] && printf 'wizard started\n'; }
 """

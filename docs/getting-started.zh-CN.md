@@ -41,7 +41,7 @@ ssh -N -L 127.0.0.1:18080:127.0.0.1:18080 user@linux-host
 
 在「实例 API 令牌」一栏粘贴令牌，点 **连接实例**。自己安装的单机沙箱，管理员可以在服务器的 `/var/lib/goldenhoop-installer/docker/.env` 找到 `GOLDENHOOP_API_TOKEN`。只取等号右侧的值。多人使用时，[为其他人单独发放密钥](operations.zh-CN.md#tokens)。
 
-看到「运行概览」就说明已经连上。刷新网页后要重新输入令牌。
+看到「运行概览」就说明已经连上。示例使用演示数据。用 **当前沙箱** 和 **运行中** 筛选任务。遇到失败时选 **需关注**，查看失败原因和执行日志。刷新网页后要重新输入令牌。
 
 ![控制台的运行概览和右上角的创建沙箱按钮](site/console-overview.png)
 
@@ -60,7 +60,7 @@ ssh -N -L 127.0.0.1:18080:127.0.0.1:18080 user@linux-host
 
 ![创建沙箱时选择运行时、镜像、CPU、内存和有效期](site/console-create.png)
 
-截图来自只运行可信代码的演示环境，所以显示的是 `local-runc-dev`。按本文安装的单机沙箱应使用 `local-gvisor`。
+创建窗口的截图使用可信代码演示环境，所以显示的是 `local-runc-dev`。按本文安装的单机沙箱应使用 `local-gvisor`。
 
 进入 **沙箱**，找到刚创建的那一行。等状态变成「运行中」，记下它的 ID。若列表为空或创建失败，先查[镜像与运行时](troubleshooting.zh-CN.md#runtime)。
 
@@ -78,6 +78,6 @@ echo ready > /workspace/hello.txt && cat /workspace/hello.txt
 
 ## 5. 释放沙箱
 
-确认文件已经下载，点这个沙箱的 **终止** 并确认。刷新列表，在 **详情** 里查看 `state` 和 `cleanup`。分别显示 `terminated` 和 `complete` 时，这次试用就结束了。关闭浏览器只会断开连接，沙箱会运行到主动终止或到期。
+确认文件已经下载，点这个沙箱的 **更多 → 终止** 并确认。进入 **沙箱**，刷新列表，点沙箱 ID 查看 `state` 和 `cleanup`。分别显示 `terminated` 和 `complete` 时，这次试用就结束了。关闭浏览器只会断开连接，沙箱会运行到主动终止或到期。
 
 下次想让服务替你保留文件，可以[保存任务结果](artifacts.zh-CN.md)。想把这次操作写进程序，可以[用代码运行同一个任务](clients.zh-CN.md)。

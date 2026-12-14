@@ -17,17 +17,21 @@ Start where the problem occurred. The installer runs on the **Linux server**. Yo
 
 ## My installer menu looks different
 
-Compare its version with the [download page](download.md). Release and development builds can have different menus. An existing installation usually opens the management menu. Choose **查看连接** for its address or **添加或移除组件 → 添加安装** to add another service.
+Compare its version with the [download page](download.md). Release and development builds can have different menus. An existing installation usually opens the management menu. Choose **1 Connection details** for its address or **9 Add or remove components → 1 Add installation** to add another service.
 
 - Press **D** to identify missing dependencies for the selected path. Container sandboxes use `runsc`, desktops use KVM and an existing cluster needs `kubectl`.
 - If an offline archive fails verification, check that the installer and bundle come from the same release. Ubuntu dependencies must match both the OS and deployment choice. Review the [offline checklist](download.md#offline), then press **S** to reselect.
 - For a port conflict, run `sudo ss -lntp` on the server. Identify the listener before deciding whether to connect to it or use another host.
 
+### A download was interrupted
+
+If you see `curl: (28)`, `(56)` or `(92)`, check the filename. For a failure fetching the installer or `SHA256SUMS`, rerun the [complete download and verification block](download.md#installer). For a component download, choose **Retry** or reopen the same installer. If **N** is available, [test sources or add a mirror](interactive-installation.md#downloads). Press **S** for a local offline bundle.
+
 <a name="connection"></a>
 
 ## The console is unreachable or rejects my token
 
-On the server, select **管理中心 → 查看连接** (connection details). The usual ports are `18080` for container sandboxes and `17892` for desktops. For a cluster use the installation summary.
+On the server, select **Management → 1 Connection details**. The usual ports are `18080` for container sandboxes and `17892` for desktops. For a cluster use the installation summary.
 On the **server**, run this command with the actual port to check whether the API responds.
 
 ```bash
@@ -54,9 +58,9 @@ goldenhoop profiles
 | --- | --- |
 | `worker_ready` is `false` | The worker that starts sandboxes is unavailable. Check its service logs and database connection. |
 | The requested profile is unavailable | Read its `reason`. On Docker hosts, run `sudo docker info --format '{{json .Runtimes}}'` and check for `runsc`. |
-| Missing image | Choose a previously verified image in **镜像与模板 → 使用过的镜像**. Ask the administrator to confirm it still exists on the actual execution host. |
+| Missing image | Choose a previously verified image in **Images and templates → Previously used images**. Ask the administrator to confirm it still exists on the actual execution host. |
 | Quota exceeded | [Check usage and limits](operations.md#quota), including sandboxes still releasing resources. For clusters check node capacity too. |
-| No terminal output | Open **执行日志** (execution log). Check that the image includes `/bin/sh` and the programs you need. Check the original request in case it is still running. |
+| No terminal output | Open **Execution log**. Check that the image includes `/bin/sh` and the programs you need. Check the original request in case it is still running. |
 
 <a name="desktop"></a>
 
@@ -64,10 +68,10 @@ goldenhoop profiles
 
 On the desktop host, run `sudo /usr/local/bin/goldenhoop-desktop doctor`. For a new installation, press **D** to check the OS, KVM and disk space. Allow 3 GiB for `/opt` and 12 GiB for `/var/lib`.
 
-- **Expired viewer link.** Return to the desktop page with the original workspace ID. Choose **查看状态 → 连接桌面** (status → connect). Each viewer link works once.
-- **Stuck hibernating.** Close all viewer tabs for that workspace. Check disk space and service logs. Wait for **已休眠** (hibernated) on the original workspace before resuming.
+- **Expired viewer link.** Return to the desktop page with the original workspace ID. Choose **Check status → Connect desktop**. Each viewer link works once.
+- **Stuck hibernating.** Close all viewer tabs for that workspace. Check disk space and service logs. Wait for **Hibernated** on the original workspace before resuming.
 - **Web access lost after resume.** [Renew network access](agent-workspaces.md#network-and-browser-control). The same workspace now has a new sandbox.
-- **Lost workspace ID.** Look under **云电脑** in the desktop console. See [Hibernate and resume](desktop.md#resume).
+- **Lost workspace ID.** Look under **Cloud desktops** in the desktop console. See [Hibernate and resume](desktop.md#resume).
 
 <a name="cluster"></a>
 
@@ -102,7 +106,7 @@ goldenhoop diagnostics SANDBOX_ID
 
 ## Where are the logs?
 
-On the server, open **管理中心 → 服务状态与日志** (status and logs). Alternatively, run the command matching your installation on that server.
+On the server, open **Management → 2 Service status and logs**. Alternatively, run the command matching your installation on that server.
 
 | Installation | Last 80 lines |
 | --- | --- |

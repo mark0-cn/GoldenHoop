@@ -12,7 +12,62 @@ readonly receipt=GOLDENHOOP-DISTRIBUTION.json launcher=goldenhoop-docker.sh comp
 readonly docker_home=/var/lib/goldenhoop-installer/docker
 readonly installer_root=/var/lib/goldenhoop-installer
 offline='' scratch='' docker_plan='' cached_release='' dependency_cache='' dependency_selection=''
-fail() { printf 'GoldenHoop：%s\n' "$*" >&2; exit 1; }
+pins() {
+    cat <<'GOLDENHOOP_SHA256'
+@GOLDENHOOP_INSTALLER_DIGESTS@
+GOLDENHOOP_SHA256
+}
+
+# Keep release pins, the original script path and input handling independent
+# of the display language. Both language branches are rendered at build time.
+export GOLDENHOOP_INSTALL_VERSION="$version"
+export GOLDENHOOP_MIRRORS="${GOLDENHOOP_MIRRORS:-}"
+menu_version=3
+if [[ -t 0 ]]; then menu_version=4; fi
+requested_lang=${GOLDENHOOP_LANG:-}
+while (($#)); do
+    case $1 in
+        --menu-v4) menu_version=4;;
+        --menu-v3) menu_version=3;;
+        --lang) requested_lang=${2:?--lang en | zh-CN}; shift;;
+        --mirror)
+            GOLDENHOOP_MIRRORS="${GOLDENHOOP_MIRRORS:+$GOLDENHOOP_MIRRORS$'\n'}${2:?--mirror https://host/path}"
+            shift;;
+        *) break;;
+    esac
+    shift
+done
+if [[ -z $requested_lang ]]; then
+    case ${LC_ALL:-${LC_MESSAGES:-${LANG:-C}}} in
+        zh*|ZH*) requested_lang=zh-CN;;
+        en*|EN*) requested_lang=en;;
+        *) if [[ -t 0 ]]; then requested_lang=en; else requested_lang=zh-CN; fi;;
+    esac
+fi
+case ${requested_lang,,} in
+    zh|zh-cn|zh_cn) export GOLDENHOOP_LANG=zh-CN;;
+    en|en-us|en_us) export GOLDENHOOP_LANG=en;;
+    *) printf '%s\n' 'Use --lang en or --lang zh-CN.' >&2; exit 2;;
+esac
+
+language_menu() {
+    choose 'Language / 语言' '1 English' '2 简体中文' '0 ↩'
+    case $REPLY in
+        1) GOLDENHOOP_LANG=en;;
+        2) GOLDENHOOP_LANG=zh-CN;;
+    esac
+    # Only the rendered helpers contain localized strings. Preserve selected
+    # media and cached archive bytes when replacing them.
+    if [[ -n $scratch ]]; then
+        rm -f -- "$scratch"/{bootstrap,installer_download,cluster_bootstrap,cluster_runtime,cluster_storage,cluster_recovery,offline_deps,managed_data}.py
+    fi
+    reload_ui=yes
+}
+
+load_ui() {
+    if [[ $GOLDENHOOP_LANG == zh-CN ]]; then
+# BEGIN installer messages
+fail() { printf 'GoldenHoop: %s\n' "$*" >&2; exit 1; }
 say() { printf '%s\n' "$*"; }
 ask() {
     printf '%s ' "$1" >&2
@@ -30,18 +85,20 @@ confirm() {
 phase() {
     if [[ $menu_version == 4 ]]; then printf '\n━━ %s ━━\n' "$1"; fi
 }
-pins() {
-    cat <<'GOLDENHOOP_SHA256'
-@GOLDENHOOP_INSTALLER_DIGESTS@
-GOLDENHOOP_SHA256
-}
 scratch_dir() {
     [[ -n $scratch ]] && return
     scratch=$(mktemp -d /var/tmp/goldenhoop-wizard.XXXXXXXX) || fail '无法在 /var/tmp 创建私有暂存目录。请检查空间和权限。'
     trap 'rm -rf -- "$scratch"' EXIT
 }
-bootstrap_helper() {
+download_helper() {
     scratch_dir
+    [[ ! -f $scratch/installer_download.py ]] || return 0
+    cat >"$scratch/installer_download.py" <<'GOLDENHOOP_INSTALLER_DOWNLOAD'
+@GOLDENHOOP_INSTALLER_DOWNLOAD@
+GOLDENHOOP_INSTALLER_DOWNLOAD
+}
+bootstrap_helper() {
+    download_helper
     if [[ ! -f $scratch/bootstrap.py ]]; then
         cat >"$scratch/bootstrap.py" <<'GOLDENHOOP_BOOTSTRAP'
 @GOLDENHOOP_INSTALLER_BOOTSTRAP@
@@ -168,9 +225,10 @@ PY
                     [[ -f $cached_release/$name && ! -L $cached_release/$name ]] || fail "本地安装包目录缺少 $name"
                     cp -- "$cached_release/$name" "$scratch/$name"
                 else
-                    curl -q --fail --silent --show-error --location --retry 2 --connect-timeout 12 --max-time 900 --proto '=https' --proto-redir '=https' \
-                        "https://github.com/mark0-cn/GoldenHoop/releases/download/v$version/$name" -o "$scratch/$name" ||
-                        fail "下载 $name 失败。请检查 GitHub 连接或按 S 选择同版离线包。"
+                    need python3 '下载与校验需要 Python 3.10+。'
+                    download_helper
+                    python3 -IB "$scratch/installer_download.py" \
+                        "https://github.com/mark0-cn/GoldenHoop/releases/download/v$version/$name" "$scratch/$name" "$digest"
                 fi
             fi
             (cd "$scratch" && printf '%s  %s\n' "$digest" "$name" | sha256sum --strict --status -c -) ||
@@ -203,13 +261,19 @@ desktop_check() {
     fi
     need systemctl '原生 Firecracker 需要 systemd 254+。'
     systemd_version=$(systemctl --version | awk 'NR==1 {print $2}')
+    if [[ -z $systemd_version ]]; then systemd_version='不可用'; fi
     [[ $systemd_version =~ ^[0-9]+$ && $systemd_version -ge 254 && -d /run/systemd/system ]] ||
-        fail "需要 systemd 254+，当前 ${systemd_version:-不可用}。可换用满足条件的 Linux 主机。"
+        fail "需要 systemd 254+，当前 $systemd_version。可换用满足条件的 Linux 主机。"
     [[ -f /sys/fs/cgroup/cgroup.controllers ]] || fail '原生 Firecracker 需要 cgroup v2。'
     require_kvm '当前主机没有可读写的 /dev/kvm。'
     if [[ ! -e /etc/goldenhoop-desktop/install.json ]]; then
-        python3 -IB -c 'import shutil,sys; checks=(("/opt",3),("/var/lib",12)); low=[f"{p} 需要 {size} GiB 可用空间" for p,size in checks if shutil.disk_usage(p).free<size*1024**3]; sys.exit("；".join(low) if low else 0)' ||
-            fail '原生 Firecracker 安装前空间不足。'
+        python3 -IB - <<'GOLDENHOOP_DISK' || fail '原生 Firecracker 安装前空间不足。'
+import shutil
+import sys
+checks = (("/opt", 3), ("/var/lib", 12))
+low = [f"{p} 需要 {size} GiB 可用空间" for p, size in checks if shutil.disk_usage(p).free < size * 1024**3]
+sys.exit("；".join(low) if low else 0)
+GOLDENHOOP_DISK
     fi
 }
 docker_check() {
@@ -338,7 +402,7 @@ desktop_install() {
     if [[ $menu_version == 4 ]]; then
         phase '本机服务已就绪'
         if [[ $both == commands ]]; then connection 17892 /etc/goldenhoop-desktop/token 'Firecracker 命令模式'
-        else connection 17892 /etc/goldenhoop-desktop/token 可休眠桌面; fi
+        else connection 17892 /etc/goldenhoop-desktop/token '可休眠桌面'; fi
     fi
 }
 docker_preview() {
@@ -384,7 +448,7 @@ docker_install() {
     fi
     if [[ $menu_version == 4 ]]; then
         phase '单机服务已就绪'
-        connection 18080 "$docker_home/.env 中的 GOLDENHOOP_API_TOKEN" 单机沙箱
+        connection 18080 "$docker_home/.env 中的 GOLDENHOOP_API_TOKEN" '单机沙箱'
     fi
 }
 # Persist the signed launchers: the extraction directory goes away on exit.
@@ -640,13 +704,7 @@ legacy_action() {
     esac
 }
 
-# Never reinterpret a v3 sequence as a v4 install or a management command.
-menu_version=3
-if [[ -t 0 ]]; then menu_version=4; fi
-case ${1:-} in
-    --menu-v4) menu_version=4; shift;;
-    --menu-v3) menu_version=3; shift;;
-esac
+parse_arguments() {
 case $# in
   0) ;;
   1) case $1 in --check) environment; exit;; -h|--help)
@@ -654,6 +712,8 @@ case $# in
        say '离线系统依赖：sudo bash goldenhoop-install.sh --offline-deps 依赖包 SHA256'
        say '批量执行已审核的同版安装计划：sudo bash goldenhoop-install.sh --apply-plan /root/goldenhoop.json'
        say '交互终端使用新版菜单。脚本请显式指定 --menu-v4 或 --menu-v3，默认沿用旧数字协议。'
+       say '语言选择：--lang en 或 --lang zh-CN。使用 L 切换当前向导语言。'
+       say '下载源：--mirror https://mirror.example.org/goldenhoop，可重复指定。'
        say '只读检查：bash goldenhoop-install.sh --check'; exit;; *) fail '未知参数';; esac;;
   2) if [[ $1 == --apply-plan ]]; then deployment_file apply "$2"; exit; fi
      [[ $1 == --cached-release && -d $2 ]] || fail '请指定已下载的同版发行包目录。'
@@ -664,10 +724,9 @@ case $# in
      load_offline_dependencies "$(realpath -e -- "$2")" "$3"; dependency_selection=custom;;
   *) fail '无需输入版本或运行时参数';;
 esac
-if [[ $menu_version == 4 ]]; then
-    wizard
-    exit
-fi
+}
+
+legacy_menu() {
 if [[ -f $docker_home/receipt || -f /etc/goldenhoop-desktop/install.json ||
       -f /var/lib/goldenhoop-installer/k3s/owner.json ]]; then
     discover_local
@@ -675,23 +734,47 @@ if [[ -f $docker_home/receipt || -f /etc/goldenhoop-desktop/install.json ||
 fi
 while :; do
     printf '\nGoldenHoop %s · %s\n' "$version" "$(source_title)"
-    cat <<'GOLDENHOOP_MENU'
-1  可休眠桌面：保存正在运行的程序，稍后从原处继续（Linux KVM）
-2  普通沙箱：运行隔离的命令和文件任务（Docker + gVisor）
-3  高级部署：双运行时、已有 Kubernetes 或管理现有安装
-4  离线包：从同一 Release 的本机制品安装
-5  只检查环境
-6  Kubernetes 集群：单节点、多节点、已有集群和节点管理
-7  单机 + Kubernetes 集群：本机和集群各运行一个独立实例
-8  管理已有安装：状态、组件、备份恢复、版本升级和集群节点
-9  手动指定资产，将本机作为 agent 加入专用 K3s
-10 停止本机专用 K3s agent 并生成退役回执
-11 自动准备依赖并将本机作为 agent 加入专用 K3s
-12 Agent 工具：配置 MCP、准备环境模板、设置桌面联网
-13 安装实例配额：查看当前用量和调整上限
-14 灾备管理：创建、列出、验证、隔离恢复或演练
-0  退出
-GOLDENHOOP_MENU
+    printf '%s\n' \
+        '1  可休眠桌面：保存正在运行的程序，稍后从原处继续（Linux KVM）' \
+        '2  普通沙箱：运行隔离的命令和文件任务（Docker + gVisor）' \
+        '3  高级部署：双运行时、已有 Kubernetes 或管理现有安装' \
+        '4  离线包：从同一 Release 的本机制品安装' \
+        '5  只检查环境' \
+        '6  Kubernetes 集群：单节点、多节点、已有集群和节点管理' \
+        '7  单机 + Kubernetes 集群：本机和集群各运行一个独立实例' \
+        '8  管理已有安装：状态、组件、备份恢复、版本升级和集群节点' \
+        '9  手动指定资产，将本机作为 agent 加入专用 K3s' \
+        '10 停止本机专用 K3s agent 并生成退役回执' \
+        '11 自动准备依赖并将本机作为 agent 加入专用 K3s' \
+        '12 Agent 工具：配置 MCP、准备环境模板、设置桌面联网' \
+        '13 安装实例配额：查看当前用量和调整上限' \
+        '14 灾备管理：创建、列出、验证、隔离恢复或演练' \
+        '0  退出'
     ask '请输入编号：'
     legacy_action "$REPLY"
 done
+}
+# END installer messages
+    else
+@GOLDENHOOP_INSTALLER_ENGLISH@
+    fi
+}
+
+load_ui
+# Installer entry
+if [[ -n $GOLDENHOOP_MIRRORS ]]; then
+    download_helper
+    python3 -IB "$scratch/installer_download.py" --check-mirrors
+fi
+parse_arguments "$@"
+if [[ $menu_version == 4 ]]; then
+    home=auto
+    reload_ui=yes
+    while [[ $reload_ui == yes ]]; do
+        reload_ui=no
+        wizard
+        if [[ $reload_ui == yes ]]; then load_ui; fi
+    done
+else
+    legacy_menu
+fi

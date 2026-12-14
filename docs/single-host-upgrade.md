@@ -10,7 +10,7 @@ an offline SQLite database and runs the included migrator on a private
 copy. It never switches the installed binary, changes the live database,
 or moves blobs or volume backings.
 
-For a guided check, choose **升级版本 → SQLite 离线迁移检查** in the management menu. Supply the verified target executable and its digest, the original installation ID and schema, the database path and a fresh private output directory.
+For a guided check, choose **7 Upgrade → 2 Offline SQLite migration check** in the management menu. Supply the verified target executable and its digest, the original installation ID and schema, the database path and a fresh private output directory.
 
 The offline upgrade check starts at schema 29
 (revision `40cf9eb7b18b48330749566cff857c152911ba46`). The current target is schema 33.

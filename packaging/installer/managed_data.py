@@ -342,7 +342,8 @@ def prepare_volumes(group, folder, assets, version, manifest, previous, env):
     launcher = assets / "goldenhoop-docker.sh"
     def load(role):
         value = subprocess.check_output(["bash",launcher, "load-accepted-" + role, assets, version],
-                                        env=ENV, timeout=700).decode().strip()
+                                        env={**ENV, "GOLDENHOOP_LANG": os.environ.get("GOLDENHOOP_LANG", "zh-CN")},
+                                        timeout=700).decode().strip()
         require(re.fullmatch("sha256:[0-9a-f]{64}",value), "无效的候选镜像。")
         return value
     server, agent = load("server"), load("agent")
