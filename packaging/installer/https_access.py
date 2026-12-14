@@ -434,6 +434,11 @@ def configure(args):
                  "--key-file",target/"key.pem","--check")
             record=dict(product=PRODUCT, active=target.name, files={name:sha(target/name) for name in
                         ("access.json","cert.pem","key.pem","goldenhoopd")})
+            if "unified" in config:
+                group = config["unified"]
+                record["recovery"] = {"gateway": group["id"],
+                    "members": sorted(m["installation"] for m in group["members"]),
+                    "sqlite": "/var/lib/goldenhoop-console/routing.db"}
             try:
                 atomic(UNIT,unit(target),0o644)
                 call("systemctl","daemon-reload")

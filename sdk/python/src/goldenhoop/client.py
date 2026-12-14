@@ -23,6 +23,7 @@ from ._protocol import CreateIsolatedSession
 from ._isolated import check_scope, check_isolated_created
 from ._network import policy_state, policy_request, policy_change
 from . import protocol as wire
+from . import _discovery
 from . import _credentials, _desktop, _snapshots
 from . import _desktop_actions as _actions
 from ._protocol import CreateSnapshot, RestoreSnapshot
@@ -34,10 +35,10 @@ from ._pools import CreateSandboxPool
 
 
 class Client(CodeClientMixin, TemplateClientMixin):
-    def __init__(self, base_url: str, token: str):
+    def __init__(self, base_url: str, token: str, *, ca_file: str | None = None):
         self._http = httpx.Client(base_url=endpoint(base_url, token),
                                   headers={"authorization": "Bearer " + token},
-                                  trust_env=False, follow_redirects=False,
+                                  trust_env=False, follow_redirects=False, verify=_discovery.trust(ca_file),
                                   timeout=httpx.Timeout(30, connect=5, pool=5))
 
     def close(self):
@@ -68,7 +69,10 @@ class Client(CodeClientMixin, TemplateClientMixin):
                 request = self._http.build_request(method, path, json=value, params=params,
                                                    headers=headers, timeout=max(0.001, timeout))
                 with closing(self._http.send(request, stream=True)) as response:
-                    return decode_json(response.status_code, self._read(response, timeout))
+                    result = decode_json(response.status_code, self._read(response, timeout))
+                    if method == "POST" and path.startswith("v1/environments/") and path.endswith("/sandboxes") and isinstance(result, dict):
+                        result["admission"] = response.headers.get("x-goldenhoop-admission")
+                    return result
             except httpx.RequestError:
                 if key and attempt < 2:
                     time.sleep(0.1 * 2 ** attempt)
@@ -86,6 +90,70 @@ class Client(CodeClientMixin, TemplateClientMixin):
 
     def audit(self, after: int = 0, limit: int = 100, through: int | None = None) -> Json:
         return self._request("GET", "v1/audit", params={"after": after, "limit": limit, **({"through": through} if through is not None else {})})
+
+    @classmethod
+    def from_env(cls):
+        """Use private client configuration. Never pass the token into a guest."""
+        import os
+        return cls(os.environ["GOLDENHOOP_ENDPOINT"], os.environ["GOLDENHOOP_API_TOKEN"],
+                   ca_file=os.environ.get("GOLDENHOOP_CA_FILE"))
+
+    def capabilities(self) -> wire.AgentCapabilities:
+        return _discovery.capabilities(self._request("GET", "v1/capabilities"))
+
+    def create_environment(self, name: str, key: str, **options: int) -> wire.SandboxCreated:
+        """Submit one named environment. Reuse key and options after an uncertain response."""
+        path = _discovery.environment(name, options)
+        try:
+            result = self._request("POST", path, options, key=key)
+        except TransportError:
+            raise UncertainRequest(key) from None
+        return _discovery.created(result, options)
+
+    def environment_batch(self, name: str, replicas: int, key: str) -> wire.SandboxBatch:
+        path = _discovery.environment(name, {}).rsplit("/", 1)[0] + "/sandbox-batches"
+        if type(replicas) is not int or not 1 <= replicas <= 16:
+            raise ValueError("batch size must be in [1, 16]")
+        batch = _batches.record(self._request("POST", path, {"replicas": replicas}, key=key))
+        if len(batch["members"]) != replicas:
+            raise ProtocolError("batch size mismatch")
+        return batch
+
+    def environment_pool(self, name: str, replicas: int, key: str) -> wire.SandboxPool:
+        path = _discovery.environment(name, {}).rsplit("/", 1)[0] + "/sandbox-pools"
+        if type(replicas) is not int or not 1 <= replicas <= 8:
+            raise ValueError("pool size must be in [1, 8]")
+        pool = _pools.record(self._request("POST", path, {"replicas": replicas}, key=key))
+        if pool["spec"]["idle_replicas"] != replicas:
+            raise ProtocolError("pool size mismatch")
+        return pool
+
+    def create_volume(self, profile: str, capacity_bytes: int, key: str) -> wire.Volume:
+        volume = self._request("POST", "v1/volumes", {"profile": profile, "capacity_bytes": capacity_bytes}, key=key)
+        if volume["profile"] != profile or volume["capacity_bytes"] != capacity_bytes:
+            raise ProtocolError("volume receipt mismatch")
+        identity(volume["id"])
+        return volume
+
+    def volumes(self, after: str | None = None, limit: int = 50) -> wire.VolumePage:
+        return self._request("GET", "v1/volumes", params={"limit": limit, **({"after": identity(after)} if after else {})})
+
+    def volume(self, volume_id: str) -> wire.Volume:
+        vid = identity(volume_id)
+        return check_record(self._request("GET", "v1/volumes/" + vid), vid)
+
+    def delete_volume(self, volume_id: str) -> wire.Volume:
+        vid = identity(volume_id)
+        return check_record(self._request("DELETE", "v1/volumes/" + vid), vid)
+
+    def nodes(self) -> wire.NodeList:
+        return self._request("GET", "v1/nodes")
+
+    def overview(self) -> Json:
+        return self._request("GET", "v1/overview")
+
+    def activity(self, before: str | None = None) -> Json:
+        return self._request("GET", "v1/activity", params={"before": before} if before else None)
 
     def profiles(self) -> list[wire.RuntimeProfile]:
         return self._request("GET", "v1/profiles")

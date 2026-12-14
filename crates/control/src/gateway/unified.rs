@@ -15,6 +15,7 @@ const INSTALLATION: &str = "x-goldenhoop-installation";
 const MAX_JSON: usize = 16 * 1024 * 1024;
 const UNAVAILABLE: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
 type Sender = hyper::client::conn::http1::SendRequest<Body>;
+type IdleReads = Arc<std::sync::Mutex<Vec<(std::time::Instant, Sender)>>>;
 
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -27,6 +28,8 @@ pub(super) struct Unified {
     kubernetes_only: bool,
     #[serde(skip)]
     pub(super) routing: Option<goldenhoop_store::Store>,
+    #[serde(skip)]
+    caller: Option<goldenhoop_protocol::ApiKey>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -43,6 +46,8 @@ pub(super) struct Member {
     scheduled: bool,
     #[serde(deserialize_with = "credential")]
     authorization: HeaderValue,
+    #[serde(skip)]
+    reads: IdleReads,
 }
 
 fn login<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BearerAuth, D::Error> {
@@ -89,7 +94,12 @@ impl Member {
     ) -> Result<(), StatusCode> {
         let check = response(sender, self.request(Method::HEAD, "/healthz")?).await?;
         let id = self.installation.to_string();
-        if check.status() != StatusCode::UNAUTHORIZED
+        if (headers.contains_key("x-goldenhoop-grant")
+            && check
+                .headers()
+                .get("x-goldenhoop-grants")
+                .is_none_or(|v| v != "1"))
+            || check.status() != StatusCode::UNAUTHORIZED
             || check
                 .headers()
                 .get(INSTALLATION)
@@ -110,6 +120,16 @@ impl Member {
         Ok(())
     }
 
+    fn take_read(&self) -> Option<Sender> {
+        let mut pool = self.reads.lock().ok()?;
+        while let Some((since, sender)) = pool.pop() {
+            if since.elapsed() < Duration::from_secs(20) && !sender.is_closed() {
+                return Some(sender);
+            }
+        }
+        None
+    }
+
     async fn get(&self, path: &str) -> Result<Value, StatusCode> {
         self.exchange(Method::GET, path, None).await
     }
@@ -120,8 +140,24 @@ impl Member {
         path: &str,
         body: Option<Vec<u8>>,
     ) -> Result<T, StatusCode> {
-        let mut sender = open(self.port).await?;
+        self.member_request(method, path, body, None).await
+    }
+
+    async fn member_request<T: serde::de::DeserializeOwned>(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Vec<u8>>,
+        grant: Option<Uuid>,
+    ) -> Result<T, StatusCode> {
+        let reusable = method == Method::GET && body.is_none() && grant.is_none();
         let mut req = self.request(method, path)?;
+        if let Some(id) = grant {
+            req.headers_mut().insert(
+                "x-goldenhoop-grant",
+                HeaderValue::from_str(&id.to_string()).map_err(|_| OFFLINE)?,
+            );
+        }
         if let Some(bytes) = body {
             *req.body_mut() = Body::from(bytes);
             req.headers_mut().insert(
@@ -130,10 +166,24 @@ impl Member {
             );
             req.headers_mut().insert(
                 "idempotency-key",
-                HeaderValue::from_str(&Uuid::new_v4().to_string()).map_err(|_| OFFLINE)?,
+                HeaderValue::from_str(&grant.unwrap_or_else(Uuid::new_v4).to_string())
+                    .map_err(|_| OFFLINE)?,
             );
         }
-        self.authorize(&mut sender, req.headers_mut()).await?;
+        // A sender cannot reconnect. Only the same installation-verified TCP stream
+        // can skip the extra identity probe. Authentication still runs on each call.
+        let cached = if reusable { self.take_read() } else { None };
+        let mut sender = if let Some(mut existing) = cached
+            && matches!(timeout(START, existing.ready()).await, Ok(Ok(())))
+        {
+            req.headers_mut()
+                .insert(header::AUTHORIZATION, self.authorization.clone());
+            existing
+        } else {
+            let mut fresh = open(self.port).await?;
+            self.authorize(&mut fresh, req.headers_mut()).await?;
+            fresh
+        };
         let res = response(&mut sender, req).await?;
         if !res.status().is_success() {
             return Err(res.status());
@@ -155,18 +205,39 @@ impl Member {
         .await
         .map_err(|_| UNAVAILABLE)?
         .map_err(|_| UNAVAILABLE)?;
-        serde_json::from_slice(&body).map_err(|_| OFFLINE)
+        let decoded = serde_json::from_slice(&body).map_err(|_| OFFLINE)?;
+        if reusable
+            && !sender.is_closed()
+            && let Ok(mut pool) = self.reads.lock()
+            && pool.len() < 4
+        {
+            pool.push((std::time::Instant::now(), sender));
+        }
+        Ok(decoded)
     }
 }
 
-fn merged_page(pages: Vec<Value>, limit: usize) -> Result<Value, StatusCode> {
+fn url_has_sandbox(query: &str) -> bool {
+    // Decode escaped parameter names using the same form semantics as Axum.
+    reqwest::Url::parse(&format!("http://localhost/?{query}"))
+        .is_ok_and(|u| u.query_pairs().any(|(k, _)| k == "sandbox_id"))
+}
+
+fn merged_page(path: &str, pages: Vec<Value>, limit: usize) -> Result<Value, StatusCode> {
+    let (cursor, identity) = match path {
+        "/v1/sessions" => ("next_after", "/execution/id"),
+        "/v1/code-contexts" => ("next_after", "/id"),
+        _ => ("next_cursor", "/id"),
+    };
     let mut all = BTreeMap::new();
     let mut more = false;
     for page in pages {
-        more |= !page["next_cursor"].is_null();
+        more |= !page.get(cursor).ok_or(OFFLINE)?.is_null();
         let values = page["items"].as_array().ok_or(OFFLINE)?;
         for entry in values {
-            let id = entry["id"]
+            let id = entry
+                .pointer(identity)
+                .ok_or(OFFLINE)?
                 .as_str()
                 .ok_or(OFFLINE)?
                 .parse::<Uuid>()
@@ -179,11 +250,15 @@ fn merged_page(pages: Vec<Value>, limit: usize) -> Result<Value, StatusCode> {
     more |= all.len() > limit;
     let items: Vec<_> = all.into_values().take(limit).collect();
     let next = if more {
-        items.last().ok_or(OFFLINE)?["id"].clone()
+        items
+            .last()
+            .and_then(|v| v.pointer(identity))
+            .ok_or(OFFLINE)?
+            .clone()
     } else {
         Value::Null
     };
-    Ok(json!({"items":items,"next_cursor":next}))
+    Ok(json!({"items":items,(cursor):next}))
 }
 
 #[derive(Deserialize)]
@@ -281,6 +356,48 @@ impl Unified {
             })
     }
 
+    async fn overview(&self) -> Result<Response, StatusCode> {
+        use goldenhoop_protocol::SandboxOverview;
+        let reports = futures_util::future::join_all(self.members.iter().map(async |m| {
+            let data = tokio::try_join!(
+                m.get("/v1/quota"),
+                m.get("/v1/host-resources"),
+                m.exchange::<SandboxOverview>(Method::GET, "/v1/sandbox-overview", None)
+            );
+            (m.installation, data)
+        }))
+        .await;
+        let (mut missing, mut pools, mut observations) = (vec![], vec![], vec![]);
+        let mut recent = SandboxOverview::default();
+        for (id, result) in reports {
+            match result {
+                Ok((quota, host, rows)) => {
+                    if quota["installation_id"] != json!(id) {
+                        return Err(OFFLINE);
+                    }
+                    recent.merge(rows).map_err(|_| OFFLINE)?;
+                    pools.push(quota);
+                    observations.push(host);
+                }
+                Err(StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) => return Err(FORBIDDEN),
+                Err(_) => missing.push(id),
+            }
+        }
+        if pools.is_empty() {
+            return Err(UNAVAILABLE);
+        }
+        let quota = if missing.is_empty() {
+            quota_total(pools.clone())?
+        } else {
+            Value::Null
+        };
+        Ok(Json(
+            json!({"quota":quota,"pools":pools,"observations":observations,"recent":recent,
+            "complete":missing.is_empty(),"unavailable":missing}),
+        )
+        .into_response())
+    }
+
     async fn inventory(&self, config: &Config) -> Result<Value, StatusCode> {
         let mut ready = false;
         let mut list = Vec::new();
@@ -308,6 +425,92 @@ impl Unified {
             json!({"installation_id":self.id,"version":env!("CARGO_PKG_VERSION"),
                   "worker_ready":ready,"instances":list,"kubernetes_only":self.kubernetes_only}),
         )
+    }
+
+    async fn capabilities(&self, config: &Config) -> Result<Response, StatusCode> {
+        use goldenhoop_protocol::{AgentCapabilities, InstallationQuotaStatus, RuntimeProfile};
+        let mut report =
+            AgentCapabilities::new(self.id, self.caller.as_ref(), env!("CARGO_PKG_VERSION"));
+        let global = report.global_access;
+        let rows = futures_util::future::join_all(self.members.iter().map(async |m| {
+            let (profiles, quota) = tokio::join!(
+                m.exchange::<Vec<RuntimeProfile>>(Method::GET, "/v1/profiles", None),
+                async {
+                    if !global {
+                        return None;
+                    }
+                    m.exchange::<InstallationQuotaStatus>(Method::GET, "/v1/quota", None)
+                        .await
+                        .ok()
+                        .filter(|q| q.installation_id == m.installation)
+                }
+            );
+            (m, profiles, quota)
+        }))
+        .await;
+        let mut unavailable_profiles = HashSet::new();
+        let mut unknown_quota = HashSet::new();
+        for (member, profiles, quota) in rows {
+            let profiles = match profiles {
+                Ok(p) => p,
+                Err(StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) => return Err(FORBIDDEN),
+                Err(_) => {
+                    unavailable_profiles.extend(member.profiles.iter().cloned());
+                    continue;
+                }
+            };
+            if global && quota.is_none() {
+                unknown_quota.extend(member.profiles.iter().cloned());
+            }
+            for p in profiles {
+                if self.pick(&p.id) != Ok(member.port) {
+                    continue;
+                }
+                let mut names = Vec::new();
+                if p.id == self.catalog_profile() {
+                    names.extend(member.catalog.keys().cloned());
+                    if member.images.contains_key(&p.id) {
+                        names.push("base".into());
+                    }
+                }
+                report.add(&p, quota.as_ref().map(|q| &q.available), &names);
+            }
+        }
+        let desktop = config
+            .instances
+            .iter()
+            .any(|i| i.kind == Kind::Desktop && self.member(i.port).is_some());
+        let mut report = report.finish(desktop);
+        for a in &mut report.actions {
+            if !a.authorized {
+                continue;
+            }
+            let admission = matches!(
+                a.id.as_str(),
+                "desktop_create"
+                    | "desktop_resume"
+                    | "sandbox_create"
+                    | "environment_create"
+                    | "batch"
+                    | "template_use"
+            );
+            if admission && a.ready && a.profiles.iter().all(|p| unknown_quota.contains(p)) {
+                a.ready = false;
+                a.reason = Some("unverified".into());
+            }
+            let lost = if a.id.starts_with("desktop_") {
+                unavailable_profiles.contains("local-firecracker")
+            } else if a.id == "environment_create" {
+                unavailable_profiles.contains(self.catalog_profile())
+            } else {
+                false
+            };
+            if lost {
+                a.ready = false;
+                a.reason = Some("service_unavailable".into());
+            }
+        }
+        Ok(([(header::CACHE_CONTROL, "no-store")], Json(report)).into_response())
     }
 
     pub(super) async fn route(
@@ -397,13 +600,37 @@ impl Unified {
             self.read_all("/readyz").await?;
             return Ok(StatusCode::NO_CONTENT.into_response());
         }
-        if self.kubernetes_only {
-            if let ["v1", "environments", name, "sandboxes"] = parts.as_slice()
-                && req.method() == Method::POST
-            {
-                let create = self.environment(name, req).await?;
+        if get && path == "/v1/capabilities" {
+            return self.capabilities(config).await;
+        }
+        if let [
+            "v1",
+            "environments",
+            name,
+            resource @ ("sandboxes" | "sandbox-batches" | "sandbox-pools"),
+        ] = parts.as_slice()
+            && req.method() == Method::POST
+        {
+            let create = self.environment(name, resource, req).await?;
+            if *resource == "sandboxes" {
                 return self.create(config, create, limit).await;
             }
+            let port = self.pick(self.catalog_profile())?;
+            let server = config
+                .instances
+                .iter()
+                .find(|i| i.port == port)
+                .ok_or(OFFLINE)?;
+            return forward(
+                create,
+                server,
+                limit,
+                Some(self.member(port).ok_or(OFFLINE)?),
+                false,
+            )
+            .await;
+        }
+        if self.kubernetes_only {
             if path == "/v1/sandboxes" && req.method() == Method::POST {
                 return self.create(config, req, limit).await;
             }
@@ -411,15 +638,17 @@ impl Unified {
                 return self.quota_update(config, req, limit).await;
             }
             if get && path == "/v1/overview" {
-                let (quotas, host) = tokio::try_join!(
-                    self.read_all("/v1/quota"),
-                    self.read_all("/v1/host-resources")
-                )?;
-                let quota = quota_total(quotas.clone())?;
-                return Ok(
-                    Json(json!({"quota":quota,"pools":quotas,"observations":host})).into_response(),
-                );
+                return self.overview().await;
             }
+        }
+        if get && path == "/v1/sandbox-overview" {
+            let mut result = goldenhoop_protocol::SandboxOverview::default();
+            for value in self.read_all(&path).await? {
+                result
+                    .merge(serde_json::from_value(value).map_err(|_| OFFLINE)?)
+                    .map_err(|_| OFFLINE)?;
+            }
+            return Ok(Json(result).into_response());
         }
         if get && path == "/v1/quota" {
             return Ok(Json(quota_total(self.read_all(&path).await?)?).into_response());
@@ -429,7 +658,11 @@ impl Unified {
             for m in &self.members {
                 let data = match m.get(&path).await {
                     Ok(r) => r,
-                    Err(StatusCode::SERVICE_UNAVAILABLE) => continue,
+                    Err(
+                        StatusCode::SERVICE_UNAVAILABLE
+                        | StatusCode::BAD_GATEWAY
+                        | StatusCode::GATEWAY_TIMEOUT,
+                    ) => continue,
                     Err(e) => return Err(e),
                 };
                 for row in data.as_array().ok_or(OFFLINE)? {
@@ -441,11 +674,21 @@ impl Unified {
             }
             return Ok(Json(values).into_response());
         }
+        let filtered = req.uri().query().is_some_and(url_has_sandbox);
         if get
-            && matches!(
-                path.as_str(),
-                "/v1/sandboxes" | "/v1/sandbox-pools" | "/v1/templates" | "/v1/snapshots"
-            )
+            && ((!filtered
+                && matches!(
+                    path.as_str(),
+                    "/v1/artifacts" | "/v1/code-contexts" | "/v1/snapshots" | "/v1/sessions"
+                ))
+                || matches!(
+                    path.as_str(),
+                    "/v1/sandboxes"
+                        | "/v1/sandbox-pools"
+                        | "/v1/templates"
+                        | "/v1/sandbox-batches"
+                        | "/v1/volumes"
+                ))
         {
             let axum::extract::Query(query) =
                 axum::extract::Query::<Cursor>::try_from_uri(req.uri())
@@ -462,9 +705,14 @@ impl Unified {
                 full.push_str(&format!("&after={id}"));
             }
             let pages = self.read_all(&full).await?;
-            return Ok(Json(merged_page(pages, count)?).into_response());
+            return Ok(Json(merged_page(&path, pages, count)?).into_response());
         }
-        if get && path == "/v1/sessions" {
+        if get
+            && matches!(
+                path.as_str(),
+                "/v1/sessions" | "/v1/code-contexts" | "/v1/artifacts" | "/v1/snapshots"
+            )
+        {
             #[derive(Deserialize)]
             struct Sessions {
                 sandbox_id: Uuid,
@@ -502,14 +750,17 @@ impl Unified {
                     })?
                     .port
             }
-            ["v1", "sandboxes" | "sandbox-pools"] if req.method() == Method::POST => {
+            [
+                "v1",
+                "sandboxes" | "sandbox-pools" | "sandbox-batches" | "volumes",
+            ] if req.method() == Method::POST => {
                 let (head, body) = req.into_parts();
                 let bytes = axum::body::to_bytes(body, 1024 * 1024)
                     .await
                     .map_err(|_| StatusCode::PAYLOAD_TOO_LARGE)?;
                 let payload: Value =
                     serde_json::from_slice(&bytes).map_err(|_| StatusCode::BAD_REQUEST)?;
-                let profile = if path == "/v1/sandboxes" {
+                let profile = if matches!(path.as_str(), "/v1/sandboxes" | "/v1/volumes") {
                     &payload["profile"]
                 } else {
                     &payload["template"]["profile"]
@@ -521,7 +772,8 @@ impl Unified {
             [
                 "v1",
                 kind @ ("sandboxes" | "operations" | "executions" | "sessions" | "snapshots"
-                | "templates" | "sandbox-pools" | "artifacts"),
+                | "templates" | "sandbox-pools" | "artifacts" | "sandbox-batches"
+                | "volumes" | "code-contexts" | "code-runs"),
                 id,
                 ..,
             ] => self.owner(kind, id).await?,
@@ -549,6 +801,57 @@ impl Unified {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn repeated_dashboard_reads_use_one_fenced_stream_and_authenticate_each_get() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let count = Arc::new(AtomicUsize::new(0));
+        let seen = count.clone();
+        let id = Uuid::new_v4();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let member:Member=serde_json::from_value(json!({"installation":id,"port":port,"profiles":["kubernetes-gvisor"],"authorization":"b".repeat(42)})).unwrap();
+        let router = Router::new().fallback(move |req: Request<Body>| {
+            let seen = seen.clone();
+            async move {
+                assert_eq!(req.headers()[INSTALLATION], id.to_string());
+                let status = if req.method() == Method::HEAD {
+                    assert!(!req.headers().contains_key(header::AUTHORIZATION));
+                    seen.fetch_add(1, Ordering::Relaxed);
+                    StatusCode::UNAUTHORIZED
+                } else {
+                    assert!(req.headers().contains_key(header::AUTHORIZATION));
+                    StatusCode::OK
+                };
+                (
+                    status,
+                    [(INSTALLATION, id.to_string())],
+                    Json(json!({"ok":true})),
+                )
+            }
+        });
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        for _ in 0..3 {
+            assert_eq!(member.get("/v1/quota").await.unwrap()["ok"], true);
+        }
+        assert_eq!(count.load(Ordering::Relaxed), 1);
+        server.abort();
+    }
+
+    #[test]
+    fn merge_preserves_interpreter_and_session_cursors() {
+        let id = Uuid::new_v4();
+        let empty = json!({"items":[],"next_after":null});
+        for (path, item) in [
+            ("/v1/code-contexts", json!({"id":id})),
+            ("/v1/sessions", json!({"execution":{"id":id}})),
+        ] {
+            let p = json!({"items":[item],"next_after":id});
+            assert_eq!(
+                merged_page(path, vec![p.clone(), empty.clone()], 1).unwrap(),
+                p
+            );
+        }
+    }
     #[test]
     fn quota_counts_every_member_and_never_invents_headroom() {
         let quota = |used: u64| {
@@ -567,11 +870,11 @@ mod tests {
         let a = Uuid::from_u128(1);
         let b = Uuid::from_u128(2);
         let page = |id| json!({"items":[{"id":id}],"next_cursor":null});
-        let first = merged_page(vec![page(b), page(a)], 1).unwrap();
+        let first = merged_page("/v1/sandboxes", vec![page(b), page(a)], 1).unwrap();
         assert_eq!(first["items"][0]["id"], a.to_string());
         assert_eq!(first["next_cursor"], a.to_string());
         assert_eq!(
-            merged_page(vec![page(b), page(b)], 1).unwrap_err(),
+            merged_page("/v1/sandboxes", vec![page(b), page(b)], 1).unwrap_err(),
             StatusCode::CONFLICT
         );
     }

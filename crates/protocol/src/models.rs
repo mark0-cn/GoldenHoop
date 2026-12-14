@@ -630,3 +630,65 @@ impl OperationState {
         matches!(self, Self::Succeeded | Self::Failed | Self::Cancelled)
     }
 }
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct RecentSandbox {
+    #[serde(flatten)]
+    pub sandbox: Sandbox,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub desktop: Option<crate::DesktopLifecycleState>,
+}
+
+#[derive(Default, Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct SandboxOverview {
+    pub active: u64,
+    pub running: u64,
+    pub attention: u64,
+    pub pending: u64,
+    pub items: Vec<RecentSandbox>,
+}
+
+impl SandboxOverview {
+    /// Retain the newest eight entries of each dashboard filter, deduplicated.
+    pub fn trim(&mut self) {
+        self.items
+            .sort_by_key(|entry| std::cmp::Reverse((entry.sandbox.created_at, entry.sandbox.id)));
+        let mut remaining = [8usize; 3];
+        self.items.retain(|row| {
+            let mut keep = false;
+            for (left, eligible) in remaining.iter_mut().zip([
+                true,
+                row.sandbox.state == SandboxState::Running,
+                matches!(
+                    row.sandbox.state,
+                    SandboxState::Failed | SandboxState::Unknown
+                ),
+            ]) {
+                if eligible && *left > 0 {
+                    *left -= 1;
+                    keep = true;
+                }
+            }
+            keep
+        });
+    }
+
+    /// Merge per-installation counts and keep a deterministic global window per tab.
+    pub fn merge(&mut self, other: Self) -> Result<(), crate::ApiError> {
+        self.active = self.active.checked_add(other.active).ok_or_else(|| {
+            crate::ApiError::new(crate::ErrorCode::Internal, "overview count overflow")
+        })?;
+        self.running = self.running.checked_add(other.running).ok_or_else(|| {
+            crate::ApiError::new(crate::ErrorCode::Internal, "overview count overflow")
+        })?;
+        self.attention = self.attention.checked_add(other.attention).ok_or_else(|| {
+            crate::ApiError::new(crate::ErrorCode::Internal, "overview count overflow")
+        })?;
+        self.pending = self.pending.checked_add(other.pending).ok_or_else(|| {
+            crate::ApiError::new(crate::ErrorCode::Internal, "overview count overflow")
+        })?;
+        self.items.extend(other.items);
+        self.trim();
+        Ok(())
+    }
+}

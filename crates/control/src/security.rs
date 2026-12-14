@@ -141,7 +141,7 @@ fn bearer(headers: &HeaderMap) -> Option<&str> {
 fn permission(pattern: &str, method: &Method) -> Option<KeyPermission> {
     if matches!(
         pattern,
-        "/healthz" | "/readyz" | "/metrics" | "/v1/profiles"
+        "/healthz" | "/readyz" | "/metrics" | "/v1/profiles" | "/v1/capabilities"
     ) {
         return Some(KeyPermission::Read);
     }
@@ -262,7 +262,8 @@ async fn authorize(
     {
         return Err(denied());
     }
-    if pattern == "/v1/sandbox-batches"
+    if pattern == "/v1/sandbox-overview"
+        || pattern == "/v1/sandbox-batches"
         || pattern == "/v1/sandbox-batches/{id}"
         || pattern == "/v1/sandbox-pools"
         || pattern.starts_with("/v1/sandbox-pools/{id}")
@@ -340,7 +341,7 @@ async fn authorize(
     }
     if matches!(
         pattern,
-        "/healthz" | "/readyz" | "/metrics" | "/v1/profiles"
+        "/healthz" | "/readyz" | "/metrics" | "/v1/profiles" | "/v1/capabilities"
     ) {
         return Ok((None, None));
     }

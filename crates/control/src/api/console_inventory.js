@@ -82,16 +82,22 @@ function utilization(node) {
 export function liveCapacity(nodes,quotas,quotaLeft,desktopReady) {
   const items=nodes?.items||[];
   const estimate=n=>n.estimate?.cpu_millis===1000 && n.estimate?.memory_mib===1024 && n.capacity_tier!=="unknown";
-  const eligible=items.filter(n=>schedulable(n) && n.handlers?.includes("runsc-loopback"));
+  const eligible=items.filter(n=>n.command_route===true && schedulable(n) && n.handlers?.includes("runsc-loopback"));
   const report=eligible.filter(estimate);
-  const limit=report.length ? report.reduce((s,n)=>s+n.estimate.slots,0):null;
+  const verified=items.length>0 && items.every(n=>typeof n.command_route==="boolean");
+  const limit=verified && report.length===eligible.length ? report.reduce((s,n)=>s+n.estimate.slots,0):null;
   const commands=quotaLeft===0?0:limit!=null && quotaLeft!=null?Math.min(quotaLeft,limit):null;
-  const desktop=items.map(n=>desktopSlots(n,quotas)).find(Boolean);
+  const desktops=items.map(n=>desktopSlots(n,quotas)).filter(Boolean);
+  const distinct=new Set(items.map(n=>n.metrics?.desktop_installation_id).filter(Boolean));
+  const desktop=desktops.length && distinct.size===desktops.length ? {
+    used:desktops.reduce((s,d)=>s+d.used,0), total:desktops.reduce((s,d)=>s+d.total,0),
+    available:desktops.every(d=>Number.isInteger(d.available))?desktops.reduce((s,d)=>s+d.available,0):null
+  }:null;
   const desktopSummary=desktop ? "名额已占用 "+desktop.used+" / "+desktop.total+"，含预热和回收中的实例" :
     desktopReady?"暂时无法核实节点上限":"未启用云电脑";
   const cell=(label,value,hint)=>group("fact",element("small",label),
     element("strong",value==null?"暂无估算":String(value)),element("small",hint));
-  const area=group("box launch-room",cell("预计还能创建的命令沙箱",commands,quotaLeft==null?"配额暂不可用":"按 1 核、1 GiB 估算，配额剩余 "+quotaLeft),
+  const area=group("box launch-room",cell("预计还能创建的命令沙箱",commands,quotaLeft==null?"配额暂不可用":(verified?"匹配执行路由的可用节点 "+eligible.length+" 台，按 1 核、1 GiB 估算":"执行路由尚未核实")+"，配额剩余 "+quotaLeft),
     cell("预计还能创建的云电脑",desktopReady?desktop?.available:null,desktopSummary));
   area.dataset.live="true";
   return area;
@@ -139,7 +145,7 @@ export function clusterInventory(nodes,{button,openPanel,copyButton,refresh,quot
         (n.monitor_state==="disabled"?"未启用采样":"暂不可用");
     const roles=[n.control_plane?"控制平面":null,n.desktop_pool?"云电脑节点":null].filter(Boolean).join(" · ")||"工作节点";
     const info=button("查看节点",()=>openPanel("节点详情 · "+n.name,
-      facts([["节点状态",blocked],["资源压力",pressure(n)],["Kubelet 版本",n.kubelet_version],
+      facts([["节点状态",blocked],["命令任务路由",n.command_route==null?"尚未核实":n.command_route?"已登记，仍需通过调度检查":"当前部署未选择此节点"],["资源压力",pressure(n)],["Kubelet 版本",n.kubelet_version],
         ["操作系统",n.os_image],["处理器架构",n.architecture],["容器运行时",n.container_runtime],
         ["可分配 CPU",cpu(n.cpu)],["可分配内存",memory(n.memory)],["Pod 数量上限",n.pod_limit],
         ["KVM 设备",device(n)],["运行时处理器",n.handlers?.join("，")||"未上报"],

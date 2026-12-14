@@ -4,6 +4,10 @@ use utoipa::OpenApi;
 #[derive(OpenApi)]
 #[openapi(components(schemas(
     ApiError,
+    AgentCapabilities,
+    AgentEnvironment,
+    AgentRuntime,
+    AgentAction,
     ErrorCode,
     Capability,
     WorkspaceDesktop,

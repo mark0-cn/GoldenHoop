@@ -30,17 +30,16 @@ impl Worker {
         tasks: &mut JoinSet<()>,
         offset: &mut usize,
     ) -> Result<(), ApiError> {
-        let mut work = self.store.template_version_work().await?;
+        let mut work = self.store.pending_template_ids().await?;
         if !work.is_empty() {
             let start = *offset % work.len();
             work.rotate_left(start);
             *offset = offset.wrapping_add(1);
         }
-        for stored in work {
+        for id in work {
             let Ok(template_permit) = self.template_concurrency.clone().try_acquire_owned() else {
                 break;
             };
-            let id = stored.pin.version;
             let Ok(guard) = self.lock(id).await.try_lock_owned() else {
                 continue;
             };

@@ -95,7 +95,11 @@ impl Client {
     }
 }
 
-fn check_batch(batch: SandboxBatch, id: Option<Uuid>, stopping: bool) -> Result<SandboxBatch> {
+pub(super) fn check_batch(
+    batch: SandboxBatch,
+    id: Option<Uuid>,
+    stopping: bool,
+) -> Result<SandboxBatch> {
     if batch.id.is_nil()
         || id.is_some_and(|id| id != batch.id)
         || !(1..=MAX_SANDBOX_BATCH_REPLICAS as usize).contains(&batch.members.len())

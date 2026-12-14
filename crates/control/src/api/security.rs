@@ -2,6 +2,24 @@ use super::*;
 use crate::security::Principal;
 use axum::Extension;
 
+fn grant_id(headers: &HeaderMap) -> Result<Option<Uuid>, HttpError> {
+    let Some(raw) = headers.get("x-goldenhoop-grant") else {
+        return Ok(None);
+    };
+    if !headers.contains_key("x-goldenhoop-installation")
+        || headers.get_all("x-goldenhoop-grant").iter().count() != 1
+    {
+        return Err(ApiError::new(ErrorCode::InvalidRequest, "invalid member grant").into());
+    }
+    let id = raw
+        .to_str()
+        .ok()
+        .and_then(|s| Uuid::parse_str(s).ok())
+        .filter(|id| !id.is_nil())
+        .ok_or_else(|| ApiError::new(ErrorCode::InvalidRequest, "invalid member grant"))?;
+    Ok(Some(id))
+}
+
 #[utoipa::path(
     post, path = "/v1/api-keys", operation_id = "securityIssue", tag = "optional",
     request_body = CreateApiKey,
@@ -11,11 +29,19 @@ use axum::Extension;
 pub(super) async fn issue(
     State(app): State<AppState>,
     Extension(principal): Extension<Principal>,
+    headers: HeaderMap,
     ApiJson(spec): ApiJson<CreateApiKey>,
 ) -> Result<(StatusCode, Json<ApiKeyIssued>), HttpError> {
     Ok((
         StatusCode::CREATED,
-        Json(app.store.issue_api_key(&spec, principal.request_id).await?),
+        Json(match grant_id(&headers)? {
+            Some(id) => {
+                app.store
+                    .issue_member_key(&spec, principal.request_id, id)
+                    .await?
+            }
+            None => app.store.issue_api_key(&spec, principal.request_id).await?,
+        }),
     ))
 }
 
@@ -41,11 +67,24 @@ pub(super) async fn inspect(
 pub(super) async fn revoke(
     State(app): State<AppState>,
     Extension(principal): Extension<Principal>,
+    headers: HeaderMap,
     ApiPath(id): ApiPath<Uuid>,
-) -> Result<Json<ApiKey>, HttpError> {
-    Ok(Json(
-        app.store.revoke_api_key(id, principal.request_id).await?,
-    ))
+) -> Result<axum::response::Response, HttpError> {
+    use axum::response::IntoResponse;
+    if let Some(expected) = grant_id(&headers)? {
+        if expected != id {
+            return Err(
+                ApiError::new(ErrorCode::InvalidRequest, "member key identity mismatch").into(),
+            );
+        }
+        return Ok(Json(
+            app.store
+                .cancel_member_key(id, principal.request_id)
+                .await?,
+        )
+        .into_response());
+    }
+    Ok(Json(app.store.revoke_api_key(id, principal.request_id).await?).into_response())
 }
 
 #[derive(Deserialize)]

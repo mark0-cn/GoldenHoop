@@ -12,7 +12,7 @@ const GVISOR: &str = "kubernetes-gvisor";
 const NATIVE: &str = "local-firecracker";
 const INVALID: StatusCode = StatusCode::UNPROCESSABLE_ENTITY;
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Resources {
     cpu_millis: Option<u32>,
@@ -79,21 +79,38 @@ fn launch(
     options: Resources,
     p: &RuntimeProfile,
 ) -> Result<CreateSandbox, StatusCode> {
-    let image = images
-        .get(env)
-        .filter(|image| digest_ref(image))
-        .ok_or(INVALID)?;
-    if p.id != GVISOR || p.availability != goldenhoop_protocol::Availability::Available {
+    use goldenhoop_protocol::Placement;
+    if !matches!(
+        (p.id.as_str(), p.placement),
+        (GVISOR, Placement::Kubernetes) | ("local-gvisor", Placement::Local)
+    ) {
         return Err(UNAVAILABLE);
     }
-    let mut spec = CreateSandbox::new(GVISOR, image);
+    let image = images
+        .get(env)
+        .filter(|image| match p.id.as_str() {
+            GVISOR => digest_ref(image),
+            "local-gvisor" => image
+                .strip_prefix("sha256:")
+                .is_some_and(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit())),
+            _ => false,
+        })
+        .ok_or(INVALID)?;
+    if p.availability != goldenhoop_protocol::Availability::Available {
+        return Err(UNAVAILABLE);
+    }
+    let mut spec = CreateSandbox::new(&p.id, image);
     spec.resources.cpu_millis = options
         .cpu_millis
         .unwrap_or(1000.min(p.max_resources.cpu_millis));
     spec.resources.memory_bytes = options
         .memory_bytes
         .unwrap_or((1 << 30).min(p.max_resources.memory_bytes));
-    spec.resources.pids = p.max_resources.pids;
+    spec.resources.pids = if p.id == GVISOR {
+        p.max_resources.pids
+    } else {
+        256.min(p.max_resources.pids)
+    };
     spec.ttl_seconds = options.ttl_seconds.unwrap_or(1200.min(p.max_ttl_seconds));
     if spec.resources.cpu_millis < 50
         || spec.resources.memory_bytes < 32 << 20
@@ -169,34 +186,112 @@ impl Unified {
         Ok(member.port)
     }
 
+    pub(super) fn catalog_profile(&self) -> &'static str {
+        if self.kubernetes_only || self.pick("local-gvisor").is_err() {
+            GVISOR
+        } else {
+            "local-gvisor"
+        }
+    }
+
     pub(super) async fn environment(
         &self,
         env: &str,
+        resource: &str,
         req: Request<Body>,
     ) -> Result<Request<Body>, StatusCode> {
-        if !self.kubernetes_only {
-            return Err(StatusCode::NOT_FOUND);
-        }
-        let member = self.member(self.pick(GVISOR)?).ok_or(OFFLINE)?;
-        let data = member.get("/v1/profiles").await?;
-        let profiles: Vec<RuntimeProfile> = serde_json::from_value(data).map_err(|_| OFFLINE)?;
-        let profile = profiles
-            .iter()
-            .find(|p| p.id == GVISOR)
-            .ok_or(UNAVAILABLE)?;
+        use sha2::{Digest, Sha256};
         let (mut head, body) = req.into_parts();
         let bytes = axum::body::to_bytes(body, 4096)
             .await
             .map_err(|_| StatusCode::PAYLOAD_TOO_LARGE)?;
-        let options: Resources =
-            serde_json::from_slice(&bytes).map_err(|_| StatusCode::BAD_REQUEST)?;
-        let mut approved = member.catalog.clone();
-        approved.insert(
-            "base".into(),
-            member.images.get(GVISOR).ok_or(OFFLINE)?.clone(),
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct GroupSize {
+            replicas: u32,
+        }
+        let (options, replicas) = if resource == "sandboxes" {
+            (
+                serde_json::from_slice::<Resources>(&bytes).map_err(|_| StatusCode::BAD_REQUEST)?,
+                0,
+            )
+        } else {
+            let n = serde_json::from_slice::<GroupSize>(&bytes)
+                .map_err(|_| StatusCode::BAD_REQUEST)?
+                .replicas;
+            (
+                Resources {
+                    cpu_millis: None,
+                    memory_bytes: None,
+                    ttl_seconds: None,
+                },
+                n,
+            )
+        };
+        if head.headers.get_all("idempotency-key").iter().count() != 1 {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        let key = goldenhoop_control::http::idempotency_key(&head.headers)
+            .map_err(|_| StatusCode::BAD_REQUEST)?;
+        let actor = self.caller.as_ref().map(|k| k.id).unwrap_or(self.id);
+        let scope = format!("{:x}", Sha256::digest(format!("{actor}/{resource}/{key}")));
+        let digest = format!(
+            "{:x}",
+            Sha256::digest(serde_json::to_vec(&(env, &options, replicas)).map_err(|_| INVALID)?)
         );
-        let spec = launch(env, &approved, options, profile)?;
-        head.uri = Uri::from_static("/v1/sandboxes");
+        let db = self.store()?;
+        let (owner, spec) = if let Some(stored) = db
+            .environment_plan(&scope, &digest, None)
+            .await
+            .map_err(db_error)?
+        {
+            stored
+        } else {
+            let selected = self.catalog_profile();
+            let member = self.member(self.pick(selected)?).ok_or(OFFLINE)?;
+            let profiles: Vec<RuntimeProfile> =
+                member.exchange(Method::GET, "/v1/profiles", None).await?;
+            let profile = profiles
+                .iter()
+                .find(|p| p.id == selected)
+                .ok_or(UNAVAILABLE)?;
+            let mut approved = member.catalog.clone();
+            if let Some(image) = member.images.get(selected) {
+                approved.insert("base".into(), image.clone());
+            }
+            let spec = launch(env, &approved, options, profile)?;
+            if resource == "sandbox-pools" && !(1..=8).contains(&replicas)
+                || resource == "sandbox-batches" && !(1..=16).contains(&replicas)
+            {
+                return Err(INVALID);
+            }
+            db.environment_plan(&scope, &digest, Some((member.installation, spec)))
+                .await
+                .map_err(db_error)?
+                .ok_or(OFFLINE)?
+        };
+        let member = self.worker(owner)?;
+        if self.pick(&spec.profile)? != member.port || spec.profile != self.catalog_profile() {
+            return Err(StatusCode::CONFLICT);
+        }
+        // Isolate downstream reservations made by different principals or resource types.
+        head.headers.insert(
+            "idempotency-key",
+            HeaderValue::from_str(&scope).map_err(|_| INVALID)?,
+        );
+        let (path, body) = match resource {
+            "sandboxes" => ("/v1/sandboxes", json!(spec)),
+            "sandbox-batches" if (1..=16).contains(&replicas) => (
+                "/v1/sandbox-batches",
+                json!({"template":spec,"replicas":replicas}),
+            ),
+            "sandbox-pools" if (1..=8).contains(&replicas) => (
+                "/v1/sandbox-pools",
+                json!({"template":spec,"idle_replicas":replicas,"min_remaining_seconds":120}),
+            ),
+            _ => return Err(INVALID),
+        };
+        head.uri = Uri::from_static(path);
         head.headers.remove(header::CONTENT_LENGTH);
         head.headers.insert(
             header::CONTENT_TYPE,
@@ -204,7 +299,7 @@ impl Unified {
         );
         Ok(Request::from_parts(
             head,
-            Body::from(serde_json::to_vec(&spec).map_err(|_| OFFLINE)?),
+            Body::from(serde_json::to_vec(&body).map_err(|_| OFFLINE)?),
         ))
     }
 
@@ -313,6 +408,33 @@ mod tests {
           "capabilities":["commands","files","network_isolation"],
           "max_resources":{"cpu_millis":2000,"memory_bytes":2147483648u64,"pids":256},
           "max_ttl_seconds":1200,"reason":null})).unwrap()
+    }
+    #[tokio::test]
+    async fn lost_environment_reply_reuses_original_catalog_and_owner() {
+        let db = Store::memory().await.unwrap();
+        let first = Uuid::new_v4();
+        let spec = CreateSandbox::new(GVISOR, "first");
+        db.environment_plan("scope", "original", Some((first, spec)))
+            .await
+            .unwrap();
+        let result = db
+            .environment_plan(
+                "scope",
+                "original",
+                Some((Uuid::new_v4(), CreateSandbox::new(GVISOR, "updated"))),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(result.0, first);
+        assert_eq!(result.1.image, "first");
+        assert_eq!(
+            db.environment_plan("scope", "changed", None)
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::Conflict
+        );
     }
     #[test]
     fn environment_pins_profile_and_rejects_client_placement() {

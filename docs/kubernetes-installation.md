@@ -235,6 +235,12 @@ Set `worker_metadata_url_file` to the connection file for the **same metadata da
   --runtime kubernetes --kubernetes-config "$worker_config"
 ```
 
+### Verify which nodes count toward command capacity
+
+A managed installation selects the local execution route. Adding a Ready K3s agent alone does not register a GoldenHoop executor. In a prepared multi-node gVisor installation, run the private node service on each intended node, configure its pinned route for both the operator and worker, then select the service role with node observation enabled. The plan records the Node UIDs and RuntimeClass selector after checking the routes. Review the plan again after replacing a node or changing the selector.
+
+In **Cluster and nodes**, check each command route. Only matching nodes with a recent capacity sample contribute to the estimate. Kubernetes still decides placement. For an acceptance check, schedule new tasks on both nodes and confirm the actual Pod bindings. A hibernated native desktop still needs its original verified host and disk.
+
 ## Verify the installation
 
 In the client shell, set `profile` to the public profile from the table (for example, `kubernetes-gvisor`). First check the API identity, worker heartbeat and selected profile:

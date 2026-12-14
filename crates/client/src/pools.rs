@@ -95,7 +95,11 @@ impl Client {
     }
 }
 
-fn check_pool(pool: SandboxPool, expected: Option<Uuid>, retiring: bool) -> Result<SandboxPool> {
+pub(super) fn check_pool(
+    pool: SandboxPool,
+    expected: Option<Uuid>,
+    retiring: bool,
+) -> Result<SandboxPool> {
     if pool.id.is_nil()
         || expected.is_some_and(|id| pool.id != id)
         || !(1..=MAX_SANDBOX_POOL_IDLE).contains(&pool.spec.idle_replicas)

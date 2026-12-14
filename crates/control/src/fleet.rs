@@ -101,6 +101,10 @@ pub(crate) async fn check_installation(
     }
     let mut response = next.run(request).await;
     response.headers_mut().insert(INSTALLATION, value);
+    response.headers_mut().insert(
+        "x-goldenhoop-grants",
+        axum::http::HeaderValue::from_static("1"),
+    );
     response
 }
 

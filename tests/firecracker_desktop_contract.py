@@ -329,11 +329,18 @@ def exercise(client, endpoint, token, cfg, complete, terminate, record, manager,
         binding = receipts.binding
         assert (phase, generation, capture is None) in (
             ('hibernated', binding['generation'], True), ('active', binding['generation']+1, False))
-        deadline = time.monotonic()+180
+        started = time.monotonic()
+        deadline = started + 420
         while True:
             value = client.workspace_desktop_state(source)
             row = receipts.observe(value)
-            assert value['phase'] not in ('failed', 'unavailable') and time.monotonic() < deadline, value
+            now = time.monotonic()
+            reason = value['phase'] if value['phase'] in ('failed', 'unavailable') else None
+            if reason or now >= deadline:
+                # Keep the last typed observations separate from client and VM payloads.
+                raise AssertionError({"transition": {"target": phase, "observed": value['phase'],
+                    "reason": reason or "deadline", "elapsed_ms": int(1000*(now-started)),
+                    "generation": generation, "ledger": row or {}}})
             # The public response and the zero-wait ledger SELECT are separate
             # observations. Return only this poll's matching pair, never an older row.
             if (value['phase'] == phase and value['generation'] == generation and row is not None

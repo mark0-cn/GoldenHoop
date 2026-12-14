@@ -39,6 +39,7 @@ mod pools;
 mod quota;
 mod security;
 mod sessions;
+mod skill;
 mod snapshots;
 mod template_allocations;
 mod templates;
@@ -162,6 +163,7 @@ pub fn router_with_desktop_mode(
                 .layer(DefaultBodyLimit::max(64 * 1024)),
         )
         .route("/v1/profiles", get(profiles))
+        .route("/v1/capabilities", get(capabilities))
         .merge(if enabled {
             private_desktop_routes()
         } else {
@@ -186,6 +188,7 @@ pub fn router_with_desktop_mode(
             get(templates::version).delete(templates::retire_version),
         )
         .route("/v1/sandboxes", get(list).post(create))
+        .route("/v1/sandbox-overview", get(sandbox_overview))
         .route(
             "/v1/sandbox-batches",
             get(batches::list)
@@ -383,6 +386,7 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
         nodes::list,
         health,
         profiles,
+        capabilities,
         desktop_lifecycle::list,
         desktop_lifecycle::state,
         desktop_lifecycle::hibernate,
@@ -395,6 +399,7 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
         desktop::exchange,
         create,
         list,
+        sandbox_overview,
         inspect,
         terminate,
         operation,
@@ -531,6 +536,32 @@ async fn health(State(app): State<AppState>) -> Json<HealthStatus> {
         worker_ready: app.store.worker().await.is_ok(),
     })
 }
+#[utoipa::path(get,path="/v1/capabilities",operation_id="discoverCapabilities",
+    summary="Discover available operations, scope and registered environments for this caller",
+    responses((status=200,description="Current task discovery",body=AgentCapabilities),
+        (status="default",description="Read access required",body=ApiError)))]
+async fn capabilities(
+    State(app): State<AppState>,
+    axum::Extension(principal): axum::Extension<crate::security::Principal>,
+) -> Result<Json<AgentCapabilities>, HttpError> {
+    let mut report = AgentCapabilities::new(
+        app.store.installation_id(),
+        principal.key.as_ref(),
+        env!("CARGO_PKG_VERSION"),
+    );
+    let quota = if report.global_access {
+        Some(app.store.installation_quota().await?)
+    } else {
+        None
+    };
+    if let Ok(worker) = app.store.worker().await {
+        for p in &worker.profiles {
+            report.add(p, quota.as_ref().map(|q| &q.available), &[]);
+        }
+    }
+    Ok(Json(report.finish(app.desktop_browser.is_some())))
+}
+
 #[utoipa::path(
     get, path = "/v1/profiles", operation_id = "listProfiles",
     summary = "List available and unavailable runtime profiles",
@@ -577,11 +608,36 @@ async fn create(
     axum::Extension(principal): axum::Extension<crate::security::Principal>,
     headers: HeaderMap,
     ApiJson(request): ApiJson<CreateSandbox>,
-) -> Result<(StatusCode, Json<SandboxCreated>), HttpError> {
+) -> Result<AdmissionResponse, HttpError> {
     let started = std::time::Instant::now();
     let result = create_sandbox(&app, principal, headers, request).await;
     app.metrics.observe(started.elapsed());
     result
+}
+
+#[utoipa::path(get,path="/v1/sandbox-overview",operation_id="sandboxOverview",tag="optional",
+    summary="List recent visible active sandboxes and counts for the dashboard",
+    responses((status=200,description="Bounded rows and totals across the active set",body=SandboxOverview),
+              (status="default",description="Read unavailable",body=ApiError)))]
+async fn sandbox_overview(State(app): State<AppState>) -> Result<Json<SandboxOverview>, HttpError> {
+    Ok(Json(app.store.sandbox_overview().await?))
+}
+
+type AdmissionResponse = (
+    StatusCode,
+    [(&'static str, &'static str); 1],
+    Json<SandboxCreated>,
+);
+
+fn admitted(created: SandboxCreated, fresh: bool) -> AdmissionResponse {
+    (
+        StatusCode::ACCEPTED,
+        [(
+            "x-goldenhoop-admission",
+            if fresh { "new" } else { "replay" },
+        )],
+        Json(created),
+    )
 }
 
 async fn create_sandbox(
@@ -589,7 +645,7 @@ async fn create_sandbox(
     principal: crate::security::Principal,
     headers: HeaderMap,
     request: CreateSandbox,
-) -> Result<(StatusCode, Json<SandboxCreated>), HttpError> {
+) -> Result<AdmissionResponse, HttpError> {
     if request.network != NetworkPolicy::default() {
         principal.require(KeyPermission::Network)?;
     }
@@ -599,14 +655,12 @@ async fn create_sandbox(
         .idempotent_resource("sandboxes:create", key, &request_fingerprint(&request)?)
         .await?
     {
-        return Ok((StatusCode::ACCEPTED, Json(app.store.created(id).await?)));
+        return Ok(admitted(app.store.created(id).await?, false));
     }
     validate_desktop_policy(&request)?;
     let profile = profile(app, &request.profile, None).await?;
-    Ok((
-        StatusCode::ACCEPTED,
-        Json(app.store.create_sandbox(&profile, &request, key).await?),
-    ))
+    let (created, fresh) = app.store.admit_sandbox(&profile, &request, key).await?;
+    Ok(admitted(created, fresh))
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -87,6 +87,31 @@ class ClusterWizardTests(unittest.TestCase):
         wiz = module.Wizard(backend,"config","ctx","work","operator",self.cluster.run)
         return path, wiz
 
+    def test_two_prepared_routes_keep_uids_and_selector_without_exposing_endpoints(self):
+        path, wizard = self.setup_backend("gvisor")
+        scope = json.loads(path.read_bytes())
+        names = {"node-a":str(uuid4()), "node-b":str(uuid4())}
+        selector = {"pool":"dev"}
+        def get(kind, name):
+            if kind == "node":
+                return {"metadata":{"name":name,"uid":names[name]}}
+            return {"metadata":{"uid":self.cluster.class_uid},"handler":"runsc-loopback",
+                    "scheduling":{"nodeSelector":selector}}
+        wizard.get = get
+        routes = self.root / "routes.json"
+        routes.write_bytes(module.canonical([{"node":name,"address":"private"} for name in names]))
+        worker = {"routes":str(routes)}
+        config = self.root / "worker.json"
+        config.write_bytes(module.canonical(worker))
+        spec = {"workerConfig":str(config)}
+        reviewed = {"worker_configuration_sha256":module.digest(worker),"routes_sha256":module.file_digest(routes),
+                    "authenticated_node_routes":2}
+        selected = wizard.command_placement(scope,spec,reviewed)
+        self.assertEqual(selected,{"nodes":names,"selector":selector})
+        routes.write_bytes(b"[]")
+        with self.assertRaises(module.Refused):
+            wizard.command_placement(scope,spec,reviewed)
+
     def test_three_backends_plan_then_confirm_exact_objects_and_reapply(self):
         for backend in module.BACKENDS:
             with self.subTest(backend=backend), tempfile.TemporaryDirectory() as folder:

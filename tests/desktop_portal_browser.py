@@ -46,6 +46,12 @@ def panel_navigation(page, server_url, token):
                 "instances":[dict(kind="cluster",installation_id=member,port=17893,
                                   profiles=["kubernetes-gvisor"],catalog={"python":image},
                                   images={"kubernetes-gvisor":"registry.test/base@sha256:"+"a"*64})]})
+        if path=="/v1/capabilities":
+            return route.fulfill(json=dict(installation_id=deployment,schema_version=1,
+              runtimes=[dict(ready=True,profile="kubernetes-gvisor")],
+              environments=[dict(name="python",profile="kubernetes-gvisor")],
+              actions=[dict(id=a,ready=True,authorized=True) for a in ("environment_create","sandbox_exec")]+
+                      [dict(id="file_write",ready=False,authorized=False,reason="permission_denied")]))
         if path=="/v1/profiles":
             return route.fulfill(json=[dict(id="kubernetes-gvisor",availability="available",
                 capabilities=["commands"],max_ttl_seconds=3600,
@@ -54,7 +60,7 @@ def panel_navigation(page, server_url, token):
         if path=="/v1/nodes":
             return route.fulfill(json={"enabled":False,"items":[]})
         if path=="/v1/overview":
-            return route.fulfill(json={"quota":dict(status,aggregate=True),"pools":[status],"observations":[{}]})
+            return route.fulfill(json={"quota":dict(status,aggregate=True),"pools":[status],"observations":[{}],"recent":{"items":[],"active":0,"running":0,"pending":0,"attention":0}})
         if path in ("/v1/sandboxes","/v1/templates","/desktop/defaults.json"):
             return route.fulfill(json={"items":[]})
         raise AssertionError(path)
@@ -161,6 +167,8 @@ def inventory_flows(page, server_url, token):
             return route.fulfill(json=observed)
         if path=="/v1/sandbox-pools":
             return route.fulfill(json={"items":[retired]})
+        if path.endswith("/v1/sandbox-overview"):
+            return route.fulfill(json=dict(items=[],active=0,running=0,pending=0,attention=0))
         if path=="/i/17893/v1/quota":
             return route.fulfill(json={"available":dict(cpu_millis=2000,memory_bytes=2**31,pids=512,sandboxes=2)})
         return route.fallback()
@@ -240,7 +248,10 @@ def inventory_flows(page, server_url, token):
     expect(main).not_to_contain_text("查看哪套服务的记录")
     page.evaluate("location.hash='skill'")
     expect(main).to_contain_text("复制安装提示")
-    expect(main.locator(".skill-items")).to_contain_text("Python")
+    expect(main.locator(".skill-items").first).to_contain_text("Python")
+    expect(main.locator(".skill-item .good")).to_have_count(1)
+    expect(main.locator(".skill-items").last).to_contain_text("权限不足")
+    expect(main.get_by_text("下载完整技能包")).to_have_attribute("href",server_url+"console/skills/goldenhoop/bundle.tar")
     assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
     page.evaluate("Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async(text)=>window.copied=text}})")
     main.get_by_text("复制安装提示",exact=True).click()
@@ -307,10 +318,10 @@ def console_states(browser, assets, server_url, token):
                 return route.fulfill(json={"id":op,"resource_id":box_id,"state":"failed"})
             if url.path == "/i/17891/v1/sandboxes/"+box_id:
                 return route.fulfill(json={"id":box_id,"state":"failed","cleanup":"complete"})
-            if url.path == "/v1/sandboxes":
+            if url.path in ("/v1/sandboxes","/v1/sandbox-overview"):
                 return route.fulfill(json={"items":[dict(id=box_id, image="sha256:"+"c"*64,
                     profile="local-gvisor",state="running",cleanup="pending")]})
-        if url.path in ("/v1/workspaces", "/v1/sandboxes"):
+        if url.path in ("/v1/workspaces", "/v1/sandboxes","/v1/sandbox-overview"):
             return route.fulfill(json={"items":[]})
         if url.path == "/desktop/defaults.json":
             return route.fulfill(json={"image":"sha256:" + "a" * 64})

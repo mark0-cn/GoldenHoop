@@ -15,7 +15,7 @@ pub(super) struct Postgres {
 #[derive(Serialize, Deserialize, PartialEq, Eq, Debug)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Observation {
-    installation_id: Uuid,
+    pub(super) installation_id: Uuid,
     schema_version: String,
     unfinished_operations: Vec<String>,
     uncollected_sandboxes: Vec<String>,
@@ -41,7 +41,7 @@ fn standalone(path: &Path) -> CliResult<()> {
     Ok(())
 }
 
-async fn sqlite(path: &Path) -> CliResult<Observation> {
+pub(super) async fn sqlite(path: &Path) -> CliResult<Observation> {
     standalone(path)?;
     let options = SqliteConnectOptions::new()
         .filename(path)

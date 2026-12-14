@@ -9,12 +9,27 @@ DESKTOP_SNAPSHOT_RESERVE_SECONDS = 60
 DESKTOP_TTL_SECONDS = 1200
 
 
+class AgentAction(TypedDict):
+    authorized: bool
+    id: str
+    profiles: list[str]
+    ready: bool
+    reason: NotRequired[str | None]
+
+
+class AgentEnvironment(TypedDict):
+    name: str
+    profile: str
+
+KeyPermission: TypeAlias = Literal["read", "write", "execute", "network", "templates", "template_use"]
+
+Capability: TypeAlias = Literal["commands", "files", "shell_sessions", "pty", "code_contexts", "isolated_sessions", "pause", "rootfs_snapshot", "managed_volumes", "volume_snapshot", "memory_snapshot", "network_isolation", "network_policy", "secret_injection", "gpu", "artifacts", "diagnostics", "template_startup", "warm_pool"]
+
+
 class AllocateTemplateVersion(TypedDict):
     version_id: str
 
 ErrorCode: TypeAlias = Literal["invalid_request", "unauthorized", "forbidden", "not_found", "conflict", "invalid_state", "unsupported_capability", "backend_unavailable", "quota_exceeded", "deadline_exceeded", "internal"]
-
-KeyPermission: TypeAlias = Literal["read", "write", "execute", "network", "templates", "template_use"]
 
 
 class _KeyResourcesVariant1(TypedDict):
@@ -57,8 +72,6 @@ class _InjectionVariant3(TypedDict):
 Injection: TypeAlias = _InjectionVariant0 | _InjectionVariant1 | _InjectionVariant2 | _InjectionVariant3
 
 Scheme: TypeAlias = Literal["http", "https"]
-
-Capability: TypeAlias = Literal["commands", "files", "shell_sessions", "pty", "code_contexts", "isolated_sessions", "pause", "rootfs_snapshot", "managed_volumes", "volume_snapshot", "memory_snapshot", "network_isolation", "network_policy", "secret_injection", "gpu", "artifacts", "diagnostics", "template_startup", "warm_pool"]
 
 
 class CapacityEstimate(TypedDict):
@@ -310,6 +323,13 @@ class WriteFile(TypedDict):
     path: str
 
 
+class AgentRuntime(TypedDict):
+    available_slots: NotRequired[int | None]
+    capabilities: list[Capability]
+    profile: str
+    ready: bool
+
+
 class ApiError(TypedDict):
     code: ErrorCode
     message: str
@@ -472,6 +492,7 @@ class NetworkRule(TypedDict):
 class Node(TypedDict):
     architecture: NotRequired[str | None]
     capacity_tier: NotRequired[str | None]
+    command_route: NotRequired[bool | None]
     container_runtime: NotRequired[str | None]
     control_plane: NotRequired[bool]
     cordoned: bool
@@ -565,6 +586,18 @@ class Volume(TypedDict):
     id: str
     profile: str
     state: VolumeState
+
+
+class AgentCapabilities(TypedDict):
+    actions: list[AgentAction]
+    administrator: bool
+    environments: list[AgentEnvironment]
+    global_access: bool
+    installation_id: str
+    permissions: list[KeyPermission]
+    runtimes: list[AgentRuntime]
+    schema_version: int
+    server_version: str
 
 
 class Artifact(TypedDict):
@@ -682,6 +715,23 @@ class NodeList(TypedDict):
     namespace: NotRequired[str | None]
     observed_at: NotRequired[str | None]
     server_version: NotRequired[str | None]
+
+
+class RecentSandbox(TypedDict):
+    cleanup: CleanupState
+    created_at: str
+    desired_state: NotRequired[DesiredState]
+    expires_at: str
+    gpu_count: NotRequired[int | None]
+    id: str
+    image: str
+    metadata: dict[str, str]
+    observed_at: NotRequired[str | None]
+    profile: str
+    reason: NotRequired[str | None]
+    resources: ResourceLimits
+    state: SandboxState
+    desktop: NotRequired[None | DesktopLifecycleState]
 
 
 class SandboxPage(TypedDict):
@@ -828,6 +878,14 @@ class NetworkPolicyState(TypedDict):
 class SetNetworkPolicy(TypedDict):
     expected_revision: int
     policy: NetworkPolicy
+
+
+class SandboxOverview(TypedDict):
+    active: int
+    attention: int
+    items: list[RecentSandbox]
+    pending: int
+    running: int
 
 
 class _SessionSocketClientMessageVariant0(TypedDict):

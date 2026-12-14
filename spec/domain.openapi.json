@@ -488,6 +488,35 @@
         }
       }
     },
+    "/v1/capabilities": {
+      "get": {
+        "tags": [],
+        "summary": "Discover available operations, scope and registered environments for this caller",
+        "operationId": "discoverCapabilities",
+        "responses": {
+          "200": {
+            "description": "Current task discovery",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentCapabilities"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Read access required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/code-contexts": {
       "get": {
         "tags": [
@@ -1415,6 +1444,37 @@
           },
           "default": {
             "description": "Rejected or unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/sandbox-overview": {
+      "get": {
+        "tags": [
+          "optional"
+        ],
+        "summary": "List recent visible active sandboxes and counts for the dashboard",
+        "operationId": "sandboxOverview",
+        "responses": {
+          "200": {
+            "description": "Bounded rows and totals across the active set",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SandboxOverview"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Read unavailable",
             "content": {
               "application/json": {
                 "schema": {
@@ -5294,6 +5354,145 @@
   },
   "components": {
     "schemas": {
+      "AgentAction": {
+        "type": "object",
+        "required": [
+          "id",
+          "authorized",
+          "ready",
+          "profiles"
+        ],
+        "properties": {
+          "authorized": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "profiles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "ready": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "AgentCapabilities": {
+        "type": "object",
+        "required": [
+          "schema_version",
+          "server_version",
+          "installation_id",
+          "global_access",
+          "administrator",
+          "permissions",
+          "environments",
+          "runtimes",
+          "actions"
+        ],
+        "properties": {
+          "actions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AgentAction"
+            }
+          },
+          "administrator": {
+            "type": "boolean"
+          },
+          "environments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AgentEnvironment"
+            }
+          },
+          "global_access": {
+            "type": "boolean"
+          },
+          "installation_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "permissions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/KeyPermission"
+            },
+            "uniqueItems": true
+          },
+          "runtimes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AgentRuntime"
+            }
+          },
+          "schema_version": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Major version of the discovery and Skill contract.",
+            "minimum": 0
+          },
+          "server_version": {
+            "type": "string"
+          }
+        }
+      },
+      "AgentEnvironment": {
+        "type": "object",
+        "required": [
+          "name",
+          "profile"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "profile": {
+            "type": "string"
+          }
+        }
+      },
+      "AgentRuntime": {
+        "type": "object",
+        "required": [
+          "profile",
+          "ready",
+          "capabilities"
+        ],
+        "properties": {
+          "available_slots": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Estimated number of default-size requests within the remaining quota.\nOmitted for restricted callers and unknown budgets. Never a reservation.",
+            "minimum": 0
+          },
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Capability"
+            },
+            "uniqueItems": true
+          },
+          "profile": {
+            "type": "string"
+          },
+          "ready": {
+            "type": "boolean"
+          }
+        }
+      },
       "AllocateTemplateVersion": {
         "type": "object",
         "description": "Allocate a new sandbox from the exact immutable version specified.",
@@ -7182,6 +7381,13 @@
               "null"
             ]
           },
+          "command_route": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "True only when the installed command route matches the observed node identity."
+          },
           "container_runtime": {
             "type": [
               "string",
@@ -7728,6 +7934,28 @@
           }
         }
       },
+      "RecentSandbox": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Sandbox"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "desktop": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/DesktopLifecycleState"
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
       "ResourceLimits": {
         "type": "object",
         "description": "Limits apply to the workload itself. For a root sandbox, [`CreateSandbox::child_budget`]\nreserves additional capacity for descendants.",
@@ -8184,6 +8412,44 @@
           },
           "sandbox": {
             "$ref": "#/components/schemas/Sandbox"
+          }
+        }
+      },
+      "SandboxOverview": {
+        "type": "object",
+        "required": [
+          "active",
+          "running",
+          "attention",
+          "pending",
+          "items"
+        ],
+        "properties": {
+          "active": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "attention": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RecentSandbox"
+            }
+          },
+          "pending": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "running": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
           }
         }
       },

@@ -14,6 +14,15 @@ from installer_desktop_evidence import clients_receipt, compact, observe, report
 
 
 class ColdFailureEvidence(unittest.TestCase):
+    def test_transition_failure_excludes_values_outside_the_allowlist(self):
+        row = clients_receipt({"transition": {"target":"hibernated", "observed":"failed",
+            "reason":"failed", "generation":2, "elapsed_ms":1250, "credential":"SECRET",
+            "ledger":{"source_fenced":True,"capture_error_code":"backend_unavailable",
+                      "capture_operation":"SECRET","message":"SECRET"}}})
+        self.assertNotIn("SECRET",json.dumps(row))
+        self.assertEqual(row["transition"]["reason"],"failed")
+        self.assertEqual(row["transition"]["ledger"],{"source_fenced":True,"capture_error_code":"backend_unavailable"})
+
     def test_only_typed_browser_observations_survive_a_failed_capture(self):
         row = clients_receipt({"browser_failure": {"stage":"framebuffer", "reason":"first_frame_deadline",
             "binary_frames":11, "page_errors":["SECRET"], "ws_errors":True,

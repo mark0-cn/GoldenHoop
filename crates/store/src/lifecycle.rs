@@ -169,6 +169,18 @@ impl Store {
         request: &CreateSandbox,
         key: &str,
     ) -> Result<SandboxCreated, ApiError> {
+        self.admit_sandbox(profile, request, key)
+            .await
+            .map(|(created, _)| created)
+    }
+
+    /// The flag is true only for the transaction that inserted this sandbox.
+    pub async fn admit_sandbox(
+        &self,
+        profile: &RuntimeProfile,
+        request: &CreateSandbox,
+        key: &str,
+    ) -> Result<(SandboxCreated, bool), ApiError> {
         self.create_root(profile, request, key, false).await
     }
 
@@ -181,7 +193,9 @@ impl Store {
         key: &str,
     ) -> Result<SandboxCreated, ApiError> {
         goldenhoop_core::require_capability(profile, Capability::NetworkPolicy)?;
-        self.create_root(profile, request, key, true).await
+        self.create_root(profile, request, key, true)
+            .await
+            .map(|(created, _)| created)
     }
 
     async fn create_root(
@@ -190,7 +204,7 @@ impl Store {
         request: &CreateSandbox,
         key: &str,
         probe: bool,
-    ) -> Result<SandboxCreated, ApiError> {
+    ) -> Result<(SandboxCreated, bool), ApiError> {
         let id = Uuid::new_v4();
         let mut tx = self.begin_write().await?;
         if let Some(existing) = reserve(
@@ -207,7 +221,7 @@ impl Store {
         .await?
         {
             tx.commit().await.map_err(db)?;
-            return self.created(existing).await;
+            return Ok((self.created(existing).await?, false));
         }
         let envelope = root_envelope(profile, request)?;
         check_quota(&mut tx, &envelope).await?;
@@ -231,7 +245,7 @@ impl Store {
         }
         super::isolated::insert_scope(&mut tx, id, None, request).await?;
         tx.commit().await.map_err(db)?;
-        Ok(created)
+        Ok((created, true))
     }
 
     pub async fn list_sandboxes(

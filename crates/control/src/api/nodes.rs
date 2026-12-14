@@ -35,7 +35,8 @@ impl NodeList {
             let Some(sample) = &node.estimate else {
                 continue;
             };
-            if !node.ready
+            if node.command_route == Some(false)
+                || !node.ready
                 || node.cordoned
                 || !node.accepts_standby
                 || !sample_is_fresh(sample.timestamp)
@@ -74,6 +75,9 @@ struct Node {
     usage: Option<Usage>,
     #[serde(skip)]
     accepts_standby: bool,
+    /// True only when the installed command route matches the observed node identity.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    command_route: Option<bool>,
     name: String,
     capacity_tier: Option<String>,
     estimate: Option<CapacityEstimate>,
@@ -232,6 +236,7 @@ fn observation(entry: &Value) -> Result<Node, ApiError> {
         metrics,
         usage: usage.map(|(_, usage)| usage),
         accepts_standby,
+        command_route: None,
         capacity_tier: estimate.as_ref().and_then(|_| {
             entry["metadata"]["labels"]["goldenhoop.dev.node-restriction.kubernetes.io/capacity"]
                 .as_str()
@@ -340,6 +345,84 @@ async fn version(client: &reqwest::Client, base: &reqwest::Url, token: &str) -> 
         .map(str::to_owned)
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CommandRoute {
+    uid: Uuid,
+    selector: std::collections::BTreeMap<String, String>,
+}
+type CommandRoutes = std::collections::BTreeMap<String, CommandRoute>;
+
+/// The approved service plan binds the selector and all authenticated node routes together.
+fn reviewed_routes(bytes: &[u8]) -> Result<CommandRoutes, ApiError> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Placement {
+        nodes: std::collections::BTreeMap<String, Uuid>,
+        selector: std::collections::BTreeMap<String, String>,
+    }
+    if bytes.len() >= 65536 {
+        return Err(unavailable());
+    }
+    let Placement { nodes, selector } = serde_json::from_slice(bytes).map_err(|_| unavailable())?;
+    if nodes.is_empty() || nodes.len() > 128 || nodes.values().any(Uuid::is_nil) {
+        return Err(unavailable());
+    }
+    Ok(nodes
+        .into_iter()
+        .map(|(name, uid)| {
+            (
+                name,
+                CommandRoute {
+                    uid,
+                    selector: selector.clone(),
+                },
+            )
+        })
+        .collect())
+}
+
+async fn command_routes(dir: &std::path::Path) -> Result<Option<CommandRoutes>, ApiError> {
+    if let Some(raw) = std::env::var_os("GOLDENHOOP_COMMAND_PLACEMENT") {
+        return reviewed_routes(raw.to_str().ok_or_else(unavailable)?.as_bytes()).map(Some);
+    }
+    match tokio::fs::read(dir.join("command-routes.json")).await {
+        Ok(bytes) => serde_json::from_slice::<CommandRoutes>(&bytes)
+            .ok()
+            .filter(|routes| !routes.is_empty() && routes.len() <= 128)
+            .map(Some)
+            .ok_or_else(unavailable),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(unavailable()),
+    }
+}
+
+fn route_matches(
+    node: &Value,
+    routes: Option<&CommandRoutes>,
+    local: Option<Uuid>,
+) -> Option<bool> {
+    let meta = &node["metadata"];
+    let uid = meta["uid"]
+        .as_str()
+        .and_then(|v| v.parse::<Uuid>().ok())
+        .filter(|id| !id.is_nil());
+    match routes {
+        Some(set) => Some(
+            meta["name"]
+                .as_str()
+                .and_then(|n| set.get(n))
+                .is_some_and(|r| {
+                    Some(r.uid) == uid
+                        && r.selector.iter().all(|(label, value)| {
+                            meta["labels"][label.as_str()].as_str() == Some(value.as_str())
+                        })
+                }),
+        ),
+        None => local.map(|id| Some(id) == uid),
+    }
+}
+
 async fn inventory(details: bool) -> Result<Json<NodeList>, HttpError> {
     let Some(dir) = std::env::var_os("GOLDENHOOP_NODE_OBSERVER_DIR") else {
         return Ok(Json(NodeList::default()));
@@ -378,6 +461,7 @@ async fn inventory(details: bool) -> Result<Json<NodeList>, HttpError> {
         .await
         .ok()
         .and_then(|s| s.trim().parse::<Uuid>().ok());
+    let placement = command_routes(&dir).await?;
     let mut cursor = String::new();
     let mut items = Vec::new();
     for _ in 0..40 {
@@ -404,6 +488,7 @@ async fn inventory(details: bool) -> Result<Json<NodeList>, HttpError> {
         }
         for item in page["items"].as_array().ok_or_else(unavailable)? {
             let mut node = observation(item)?;
+            node.command_route = route_matches(item, placement.as_ref(), local);
             if let Some(uid) = local {
                 monitor::attach(&mut node, item, uid, details).await;
             }
@@ -437,6 +522,50 @@ async fn inventory(details: bool) -> Result<Json<NodeList>, HttpError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn prepared_multi_node_inventory_uses_only_pinned_routes_in_the_matching_pool() {
+        let a = Uuid::new_v4();
+        let b = Uuid::new_v4();
+        let raw = serde_json::json!({"nodes":{"node-a":a,"node-b":b},"selector":{"pool":"dev"}});
+        let routes = reviewed_routes(&serde_json::to_vec(&raw).unwrap()).unwrap();
+        for (name, id, pool, expected) in [
+            ("node-a", a, "dev", true),
+            ("node-b", b, "dev", true),
+            ("node-b", b, "other", false),
+            ("node-c", b, "dev", false),
+            ("node-a", b, "dev", false),
+        ] {
+            let node =
+                serde_json::json!({"metadata":{"name":name,"uid":id,"labels":{"pool":pool}}});
+            assert_eq!(route_matches(&node, Some(&routes), None), Some(expected));
+        }
+    }
+
+    #[test]
+    fn capacity_is_bound_to_the_installed_route_and_selector() {
+        let id = Uuid::new_v4();
+        let selected =
+            serde_json::json!({"metadata":{"name":"a","uid":id,"labels":{"pool":"dev"}}});
+        let peer = serde_json::json!({"metadata":{"name":"b","uid":Uuid::new_v4(),"labels":{"pool":"dev"}}});
+        let routes: CommandRoutes =
+            serde_json::from_value(serde_json::json!({"a":{"uid":id,"selector":{"pool":"dev"}}}))
+                .unwrap();
+        assert_eq!(route_matches(&selected, Some(&routes), None), Some(true));
+        assert_eq!(route_matches(&peer, Some(&routes), None), Some(false));
+        assert_eq!(route_matches(&peer, None, Some(id)), Some(false));
+        let mut replacement = selected.clone();
+        replacement["metadata"]["uid"] = serde_json::json!(Uuid::new_v4());
+        assert_eq!(
+            route_matches(&replacement, Some(&routes), None),
+            Some(false)
+        );
+        replacement["metadata"]["uid"] = serde_json::json!(id);
+        replacement["metadata"]["labels"]["pool"] = serde_json::json!("other");
+        assert_eq!(
+            route_matches(&replacement, Some(&routes), None),
+            Some(false)
+        );
+    }
 
     #[test]
     fn warm_burst_respects_node_health_sample_expiry_and_template_shape() {

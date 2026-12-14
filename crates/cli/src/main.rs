@@ -106,6 +106,16 @@ impl ScopeArgs {
 #[derive(Subcommand)]
 enum Command {
     Profiles,
+    /// Check the service, effective permissions, catalog and quota without creating a sandbox.
+    Capabilities,
+    /// Create a sandbox using an operator-approved environment name.
+    Environment {
+        name: String,
+        #[arg(long)]
+        key: String,
+        #[arg(long)]
+        ttl_seconds: Option<u64>,
+    },
     /// Back up a quiesced installation and rehearse isolated recovery.
     Backup(backup::Options),
     /// Inspect limits or atomically apply a JSON/YAML quota file.
@@ -250,6 +260,24 @@ async fn run(args: Args) -> CliResult<u8> {
     match args.command {
         Command::Catalog { .. } | Command::Capacity(_) | Command::Backup(_) => unreachable!(),
         Command::Profiles => print_json(&client.profiles().await?)?,
+        Command::Capabilities => print_json(&client.capabilities().await?)?,
+        Command::Environment {
+            name,
+            key,
+            ttl_seconds,
+        } => {
+            let task = client
+                .create_environment_with(
+                    &name,
+                    EnvironmentOptions {
+                        ttl_seconds,
+                        ..Default::default()
+                    },
+                    &key,
+                )
+                .await?;
+            print_json(&task)?;
+        }
         Command::Quota { action } => return quota::run(&client, action).await,
         Command::Eval(options) => return evaluate::run(&client, options).await,
         Command::Preview {
@@ -259,7 +287,10 @@ async fn run(args: Args) -> CliResult<u8> {
         } => preview::start(client, sandbox, port, seconds).await?,
         Command::Mcp { check: true, .. } => {
             let profiles = client.profiles().await?;
-            print_json(&serde_json::json!({"profiles":profiles,"tools":mcp::tools()}))?;
+            let report = client.capabilities().await?;
+            print_json(
+                &serde_json::json!({"profiles":profiles,"tools":mcp::allowed(&report),"capabilities":report}),
+            )?;
         }
         Command::Mcp { .. } => mcp::serve(&client).await?,
         Command::Fork {

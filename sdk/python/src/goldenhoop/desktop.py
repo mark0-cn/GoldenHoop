@@ -1,7 +1,6 @@
 """Operate an enrolled workspace while keeping control of retries and generations."""
 
 import json
-import os
 from pathlib import Path
 import time
 from uuid import uuid4
@@ -22,7 +21,7 @@ class Desktop:
 
     @staticmethod
     def _client(client: Client | None) -> Client:
-        return client or Client(os.environ["GOLDENHOOP_ENDPOINT"], os.environ["GOLDENHOOP_API_TOKEN"])
+        return client or Client.from_env()
 
     @classmethod
     def create(cls, *, key: str | None = None, size: str = "1024x768", client: Client | None = None,
@@ -87,15 +86,15 @@ class Desktop:
         self._state = state
         return state.copy()
 
-    def hibernate(self, *, timeout: float = 180):
+    def hibernate(self, *, timeout: float = 420):
         """Wait for checkpoint completion. A timeout leaves the operation in progress."""
         return self._transition("hibernate", "hibernating", "hibernated", timeout)
 
-    def resume(self, *, timeout: float = 180):
+    def resume(self, *, timeout: float = 420):
         """Wait for the replacement to become active before allowing input."""
         return self._transition("resume", "resuming", "active", timeout)
 
-    def discard(self, *, timeout: float = 180):
+    def discard(self, *, timeout: float = 420):
         """Permanently collect the retained checkpoint of a hibernated workspace."""
         return self._transition("discard", "discarding", "discarded", timeout)
 

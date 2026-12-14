@@ -379,8 +379,36 @@ class Wizard:
                               "scope_objects_observed": False, "service_started": False, "runtime_probe": "not_run"}}
         if self.role == "service":
             require(all(a["action"] == "keep" for a in actions), "First install the complete scope; service does not create Kubernetes permissions")
-            plan["service"] = service_helper().inspect(sys.modules[__name__], self.service_files, scope, plan)[0]
+            reviewed, spec, _ = service_helper().inspect(sys.modules[__name__], self.service_files, scope, plan)
+            plan["service"] = reviewed
+            if self.backend == "gvisor" and "nodeObserverDir" in spec and reviewed["authenticated_node_routes"] > 1:
+                plan["command_placement"] = self.command_placement(scope, spec, reviewed)
         return plan, rendered
+
+    def command_placement(self, scope, spec, reviewed):
+        """Record only authenticated node names and the constraints used by Kubernetes."""
+        worker = json.loads(Path(spec["workerConfig"]).read_bytes())
+        require(digest(worker) == reviewed["worker_configuration_sha256"], "Worker changed after route verification")
+        raw = Path(worker["routes"]).read_bytes()
+        require(hashlib.sha256(raw).hexdigest() == reviewed["routes_sha256"], "Node routes changed after verification")
+        routes = json.loads(raw)
+        require(len(routes) == reviewed["authenticated_node_routes"], "Incomplete node route inventory")
+        runtime = scope["gvisorLoopback"]["runtimeClass"]
+        cls = self.get("runtimeclass", runtime)
+        require(cls["metadata"]["uid"] == scope["runtimeClasses"][runtime] and
+                not cls["metadata"].get("deletionTimestamp") and cls["handler"] == self.handler,
+                "Command RuntimeClass no longer matches the approved installation")
+        selector = (cls.get("scheduling") or {}).get("nodeSelector") or {}
+        nodes = {}
+        for route in routes:
+            name = dns(route["node"], "node", dotted=True)
+            meta = self.get("node", name)["metadata"]
+            require(meta["name"] == name and name not in nodes and not meta.get("deletionTimestamp"),
+                    "Missing or replaced command node")
+            nodes[name] = uid(meta["uid"])
+        mapping = {"nodes":nodes, "selector":selector}
+        require(len(canonical(mapping)) < 65536, "Command placement inventory exceeds the service limit")
+        return mapping
 
     def read_back(self, manifest):
         raw = self.k("get", "--ignore-not-found=true", "-f", "-", "-o", "json", data=canonical(manifest))

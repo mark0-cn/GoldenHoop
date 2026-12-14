@@ -36,6 +36,34 @@ As administrator, [open the console](getting-started.md#console) and choose **AP
 
 Select **Agent Skill** and copy the installation prompt into a compatible agent. The link uses the current console address. The agent must be able to reach that endpoint and verify its certificate. Supply `GOLDENHOOP_ENDPOINT` and `GOLDENHOOP_API_TOKEN` through the agent's private configuration. The console refreshes its capability list from registered environments and runtime status. The agent's own key determines access.
 
+### Run a task with the Skill
+
+1. Open **Agent Skill** and copy the installation prompt. The client can fetch the file inventory and SHA-256 digests from `manifest.json` beside the entry point, then verify `bundle.tar`. You can also download the complete package and review it first.
+2. Set `GOLDENHOOP_ENDPOINT` and `GOLDENHOOP_API_TOKEN` privately on the agent device. For private HTTPS deployments, use a verified PEM file with `GOLDENHOOP_CA_FILE` in Python or `NODE_EXTRA_CA_CERTS` when launching Node.js. The Rust client uses the system trust store.
+3. Run `python scripts/doctor.py` in the skill folder or `goldenhoop mcp --check` on a configured client. Both checks are read-only. Review changes before replacing locally customized files. The console shows the current login's grant. An independent agent must check its own permissions.
+4. To process a workbook, configure the MCP process with `GOLDENHOOP_TRANSFER_DIR` set to a dedicated local exchange directory. Binary tools accept relative paths and a maximum of 16 MiB per file. Downloads verify integrity and refuse to overwrite local files.
+
+Try asking the agent to summarize sales.xlsx by month in a data analysis sandbox, reconcile the totals and return summary.xlsx with a chart. Creating a task and returning files requires global read, write and execute permissions.
+
+### Select an environment through an SDK
+
+With a matching Python SDK, a context manager closes the newly created sandbox and verifies collection.
+
+```python
+from goldenhoop import GoldenHoop
+
+with GoldenHoop.from_env() as client:
+    report = client.capabilities()
+    with client.sandboxes.create(environment="python") as box:
+        result = box.run(["python3", "--version"])
+        assert result.execution["exit_code"] == 0
+        print(result.stdout.decode())
+```
+
+For an existing target, use `client.sandboxes.connect(id)`. Closing a borrowed handle only detaches it. Async Python and Rust expose `create_environment(name, key)` and return a receipt to follow. TypeScript exposes `createEnvironment(name, key)` and `withEnvironment(name, callback)`. For batches and warm pools use `environment_batch` and `environment_pool`, or `environmentBatch` and `environmentPool` in TypeScript. Reuse the same idempotency key and parameters only for retries.
+
+`GET /v1/capabilities` reports the current grant, operation readiness, registered environments and optional quota estimates. A unified gateway accepts `POST /v1/environments/{name}/sandboxes` with an empty JSON object for defaults. The `/sandbox-batches` and `/sandbox-pools` suffixes accept `{"replicas": 2}`. On a standalone installation without a registered catalog, continue to use the verified profile and image.
+
 ## Check node usage and capacity
 
 **Cluster and nodes** shows health, sample time and usage. Managed K3s samples CPU, memory, root disk and KVM access on the verified local node. Remote nodes can supply [capacity samples](agent-workspaces.md#cluster-capacity). Sandbox and desktop estimates share node resources. Prewarmed instances and pending cleanup count against reservations.
@@ -126,6 +154,12 @@ s3:
   region: us-east-1
   bucket: sandbox-artifacts
 ```
+
+### Include the unified gateway
+
+For a gateway configured by the updated installer, add `gateway_owner: /opt/goldenhoop-access/owner.json` at the top level of **each** member's plan. Stop the gateway as well as the member services for the entire capture. The installer records the gateway ID, member IDs and routing database path. Without this field a single-installation backup does not cover the gateway. Use a separate repository directory for each member. Keep the repository encrypted and private. The gateway payload includes access credentials and the TLS private key.
+
+Run the capture and drill below for each member before resuming traffic. Use `goldenhoop backup verify-set "$id" --config "$plan" --peer-config "$desktop_plan" --peer-id "$desktop_id"` for two members. Repeat both peer options for each additional member in the same order. Missing members, different gateway snapshots or changed files fail verification. Restore all members from that set and stage the matching `payload/gateway` files before reconnecting the gateway. Verify a previous request ID, resource ownership and a revoked key on the isolated recovery host.
 
 ### Pause writes, create and verify
 

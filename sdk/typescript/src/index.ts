@@ -15,6 +15,13 @@ export type Execution = Wire.Execution;
 export type Command = Wire.CommandSpec;
 export type Workspace = Wire.DesktopLifecycleState;
 type Created = Wire.SandboxCreated;
+export type EnvironmentOptions = {cpu_millis?:number; memory_bytes?:number; ttl_seconds?:number};
+function page(resource:string,after?:Id,sandbox?:Id) {
+  const params=new URLSearchParams({limit:"50"});
+  if (after) params.set("after",id(after));
+  if (sandbox) params.set("sandbox_id",id(sandbox));
+  return "v1/"+resource+"?"+params;
+}
 type DesktopOptions = {
   /** Claim a default desktop from this pool. The original sandbox expiry still applies. */
   poolId?: Id;
@@ -65,6 +72,11 @@ export class TransportError extends Error {
 export class UncertainRequest extends Error {
   constructor(readonly idempotencyKey: string) {
     super("Request acceptance is unknown. Retry with the original idempotency key.");
+  }
+}
+export class SandboxObservationError extends Error {
+  constructor(readonly sandboxId:Id, readonly operationId:Id, readonly idempotencyKey:string, cause:unknown) {
+    super("Sandbox " + sandboxId + " operation " + operationId + " observation failed", {cause});
   }
 }
 export class ObservationError extends Error {
@@ -155,7 +167,7 @@ export class Client {
       .catch(() => { throw new TransportError(); });
     if (!response.ok) {
       const detail = await response.json().catch(() => ({})) as {code?: string; retryable?: boolean};
-      throw new ApiError(response.status, detail.code ?? "unknown", detail.retryable === true);
+      throw new ApiError(response.status, detail.code ?? ({401:"unauthorized",403:"forbidden",404:"not_found",503:"backend_unavailable"} as Record<number,string>)[response.status] ?? "unknown", detail.retryable === true);
     }
     return response;
   }
@@ -171,6 +183,155 @@ export class Client {
     }
   }
   profiles() { return this.request<Profile[]>("v1/profiles"); }
+  /** Read the caller's grant and current catalog without allocating anything. */
+  async capabilities() {
+    const report=await this.request<Wire.AgentCapabilities>("v1/capabilities");
+    check(report.schema_version===1 && Array.isArray(report.environments) && Array.isArray(report.actions) &&
+      Array.isArray(report.runtimes) && Array.isArray(report.permissions),"Unsupported discovery contract");
+    id(report.installation_id);
+    return report;
+  }
+
+  /** Wait for an environment chosen by the server. A retry must reuse name, options and key. */
+  async createEnvironment(name:string, key:string, options:EnvironmentOptions={}) {
+    const receipt=await this.#admitEnvironment(name,key,options);
+    return this.#observeEnvironment(receipt,key);
+  }
+
+  async #admitEnvironment(name:string,key:string,options:EnvironmentOptions) {
+    check(/^[a-z0-9-]{1,64}$/.test(name), "Invalid environment name");
+    for (const [field,n] of Object.entries(options)) {
+      check(["cpu_millis","memory_bytes","ttl_seconds"].includes(field) && Number.isSafeInteger(n) && n>0,
+        "Invalid environment override");
+    }
+    const result=await this.#submit<Created>("v1/environments/"+name+"/sandboxes","POST",options,key);
+    const box=result.sandbox;
+    check(["local-gvisor","kubernetes-gvisor"].includes(box.profile) && !!box.image &&
+      (options.cpu_millis===undefined || options.cpu_millis===box.resources.cpu_millis) &&
+      (options.memory_bytes===undefined || options.memory_bytes===box.resources.memory_bytes),"Environment receipt mismatch");
+    check(id(box.id)===result.operation.resource_id, "Creation target mismatch");
+    id(result.operation.id);
+    return result;
+  }
+
+  async #observeEnvironment(receipt:Created,key:string) {
+    const box=receipt.sandbox;
+    try { return await this.#running(receipt,{profile:box.profile,image:box.image}); }
+    catch (cause) { throw new SandboxObservationError(box.id,receipt.operation.id,key,cause); }
+  }
+
+  /** A private request key owns this temporary instance even if observation fails. */
+  async withEnvironment<T>(name:string, run:(sandbox:Sandbox)=>Promise<T>, options:EnvironmentOptions={}) {
+    const key=randomUUID();
+    const receipt=await this.#admitEnvironment(name,key,options);
+    let original:unknown;
+    let failed=false;
+    try { return await run(await this.#observeEnvironment(receipt,key)); }
+    catch (error) { failed=true; original=error; throw error; }
+    finally {
+      try { await this.terminate(receipt.sandbox.id,randomUUID()); }
+      catch (cleanup) {
+        throw new AggregateError(failed?[original,cleanup]:[cleanup],
+          "Cleanup unconfirmed for sandbox "+receipt.sandbox.id+" (operation "+receipt.operation.id+")");
+      }
+    }
+  }
+
+  list(after?:Id) {return this.request<Wire.SandboxPage>(page("sandboxes",after));}
+  desktops(after?:Id) {return this.request<Wire.DesktopPage>(page("workspaces",after));}
+  nodes() {return this.request<Wire.NodeList>("v1/nodes");}
+  overview() {return this.request<{quota:Json;pools:Wire.InstallationQuotaStatus[];observations:Wire.HostResources[]}>("v1/overview");}
+  quota() {return this.request<Wire.InstallationQuotaStatus|{aggregate:true;limits:Json;available:Json;used:Json}>("v1/quota");}
+  activity(before?:string) {return this.request<{items:Wire.AuditRecord[];next_before:string|null}>("v1/activity"+(before?"?before="+encodeURIComponent(before):""));}
+  async environmentBatch(name:string,replicas:number,key:string) {
+    check(/^[a-z0-9-]{1,64}$/.test(name) && Number.isInteger(replicas) && replicas>=1 && replicas<=16, "Invalid environment or replicas");
+    const batch=await this.#submit<Wire.SandboxBatch>("v1/environments/"+name+"/sandbox-batches","POST",{replicas},key);
+    check(batch.members.length===replicas && batch.members.every(m=>m.sandbox.id===m.create_operation.resource_id),"Batch identity mismatch");
+    return batch;
+  }
+  async environmentPool(name:string,replicas:number,key:string) {
+    check(/^[a-z0-9-]{1,64}$/.test(name) && Number.isInteger(replicas) && replicas>=1 && replicas<=8,"Invalid environment or replicas");
+    const pool=await this.#submit<Wire.SandboxPool>("v1/environments/"+name+"/sandbox-pools","POST",{replicas},key);
+    check(pool.spec.idle_replicas===replicas,"Pool size mismatch");
+    return pool;
+  }
+  createBatch(request:Wire.CreateSandboxBatch,key:string) {
+    return this.#submit<Wire.SandboxBatch>("v1/sandbox-batches","POST",request,key);
+  }
+  batches(after?:Id) {return this.request<Wire.SandboxBatchPage>(page("sandbox-batches",after));}
+  batch(batch:Id) {return this.request<Wire.SandboxBatch>("v1/sandbox-batches/"+id(batch));}
+  terminateBatch(batch:Id,key:string) {return this.#submit<Wire.SandboxBatch>("v1/sandbox-batches/"+id(batch),"DELETE",undefined,key);}
+  pools(after?:Id) {return this.request<Wire.SandboxPoolPage>(page("sandbox-pools",after));}
+  pool(pool:Id) {return this.request<Wire.SandboxPool>("v1/sandbox-pools/"+id(pool));}
+  createPool(request:Wire.CreateSandboxPool,key:string) {return this.#submit<Wire.SandboxPool>("v1/sandbox-pools","POST",request,key);}
+  claimPool(pool:Id,key:string) {return this.#submit<Wire.SandboxPoolClaim>("v1/sandbox-pools/"+id(pool)+"/claims","POST",undefined,key);}
+  retirePool(pool:Id,key:string) {return this.#submit<Wire.SandboxPool>("v1/sandbox-pools/"+id(pool),"DELETE",undefined,key);}
+
+  async createSession(sandbox:Id,spec:Wire.SessionSpec,key:string) {
+    const session=await this.#submit<Wire.Session>("v1/sandboxes/"+id(sandbox)+"/sessions","POST",spec,key);
+    check(session.execution.sandbox_id===sandbox,"Session owner mismatch");
+    id(session.execution.id);
+    return session;
+  }
+  session(session:Id) {return this.request<Wire.Session>("v1/sessions/"+id(session));}
+  sessions(sandbox:Id,after?:Id) {return this.request<Wire.SessionPage>(page("sessions",after,sandbox));}
+  async sessionControl(session:Id, control:Wire.SessionControl) {
+    const value=await this.request<Wire.SessionControlReceipt>("v1/sessions/"+id(session)+"/controls","POST",control);
+    check(value.sequence===control.sequence && value.execution_id===session,"Session delivery identity mismatch");
+    return value;
+  }
+  sessionControlStatus(session:Id,sequence:number) {
+    check(Number.isSafeInteger(sequence) && sequence>0,"Invalid control sequence");
+    return this.request<Wire.SessionControlReceipt>("v1/sessions/"+id(session)+"/controls/"+sequence);
+  }
+  async *sessionEvents(session:Id,after=0,signal?:AbortSignal) {
+    check(Number.isSafeInteger(after) && after>=0,"Invalid session cursor");
+    const res=await this.#fetch("v1/sessions/"+id(session)+"/events?after="+after,"GET",undefined,undefined,signal);
+    yield* executionEvents(res,session,after);
+  }
+  cancelSession(session:Id) {return this.request<Wire.Execution>("v1/sessions/"+id(session)+"/cancel","POST");}
+  createCodeContext(sandbox:Id,spec:Wire.CodeContextSpec,key:string) {
+    return this.#submit<Wire.CodeContext>("v1/sandboxes/"+id(sandbox)+"/code-contexts","POST",spec,key);
+  }
+  codeContexts(sandbox:Id,after?:Id) {return this.request<Wire.CodeContextPage>(page("code-contexts",after,sandbox));}
+  codeContext(context:Id) {return this.request<Wire.CodeContext>("v1/code-contexts/"+id(context));}
+  startCode(context:Id,spec:Wire.CodeRunSpec,key:string) {
+    return this.#submit<Wire.CodeRun>("v1/code-contexts/"+id(context)+"/runs","POST",spec,key);
+  }
+  codeRun(run:Id) {return this.request<Wire.CodeRun>("v1/code-runs/"+id(run));}
+  cancelCode(run:Id) {return this.request<Wire.CodeRun>("v1/code-runs/"+id(run)+"/cancel","POST");}
+  closeCodeContext(context:Id,key:string) {return this.#submit<Wire.CodeContext>("v1/code-contexts/"+id(context),"DELETE",undefined,key);}
+  createVolume(spec:Wire.CreateVolume,key:string) {return this.#submit<Wire.Volume>("v1/volumes","POST",spec,key);}
+  volume(volume:Id) {return this.request<Wire.Volume>("v1/volumes/"+id(volume));}
+  volumes(after?:Id) {return this.request<Wire.VolumePage>(page("volumes",after));}
+  deleteVolume(volume:Id) {return this.request<Wire.Volume>("v1/volumes/"+id(volume),"DELETE");}
+  createSnapshot(sandbox:Id,spec:Wire.CreateSnapshot,key:string) {
+    return this.#submit<Wire.SnapshotCreated>("v1/sandboxes/"+id(sandbox)+"/snapshots","POST",spec,key);
+  }
+  snapshots(after?:Id) {return this.request<Wire.SnapshotPage>(page("snapshots",after));}
+  snapshot(snapshot:Id) {return this.request<Wire.Snapshot>("v1/snapshots/"+id(snapshot));}
+  deleteSnapshot(snapshot:Id,key:string) {return this.#submit<Operation>("v1/snapshots/"+id(snapshot),"DELETE",undefined,key);}
+  templates(after?:Id) {return this.request<Wire.TemplatePage>(page("templates",after));}
+  createTemplate(spec:Wire.CreateTemplate,key:string) {return this.#submit<Wire.TemplateCreated>("v1/templates","POST",spec,key);}
+  publishTemplate(template:Id,spec:Wire.PublishTemplateVersion,key:string) {
+    return this.#submit<Wire.TemplateVersionCreated>("v1/templates/"+id(template)+"/versions","POST",spec,key);
+  }
+  allocateTemplate(template:Id,spec:Wire.AllocateTemplateVersion,key:string) {
+    return this.#submit<Wire.TemplateAllocation>("v1/templates/"+id(template)+"/allocations","POST",spec,key);
+  }
+  artifacts(sandbox:Id,after?:Id) {return this.request<Wire.ArtifactPage>(page("artifacts",after,sandbox));}
+  artifact(artifact:Id) {return this.request<Wire.Artifact>("v1/artifacts/"+id(artifact));}
+  createArtifact(sandbox:Id,spec:Wire.CreateArtifact,key:string) {
+    return this.#submit<Wire.ArtifactCreated>("v1/sandboxes/"+id(sandbox)+"/artifacts","POST",spec,key);
+  }
+  networkPolicy(sandbox:Id) {return this.request<Wire.NetworkPolicyState>("v1/sandboxes/"+id(sandbox)+"/network-policy");}
+  setNetworkPolicy(sandbox:Id,spec:Wire.SetNetworkPolicy,key:string) {
+    return this.request<Wire.NetworkPolicyChanged>("v1/sandboxes/"+id(sandbox)+"/network-policy","PUT",spec,key);
+  }
+  issueApiKey(spec:Wire.CreateApiKey) {return this.request<Wire.ApiKeyIssued>("v1/api-keys","POST",spec);}
+  apiKey(key:Id) {return this.request<Wire.ApiKey>("v1/api-keys/"+id(key));}
+  revokeApiKey(key:Id) {return this.request<Wire.ApiKey>("v1/api-keys/"+id(key),"DELETE");}
+
   async previewPorts(sandbox: Id) {
     const value = await this.request<{kind:string;ports:number[]}>(
       "v1/sandboxes/"+id(sandbox)+"/preview","POST",{action:"ports"});
@@ -582,7 +743,7 @@ export class Desktop {
       check(s.phase === goal && s.generation === expected && (action === "resume") === (s.sandbox_id !== sid),
         "Unexpected desktop transition");
       return s;
-    },180000,wid);
+    },420000,wid);
     return this.state;
   }
   hibernate() { return this.#transition("hibernate","active","hibernating","hibernated"); }

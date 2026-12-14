@@ -234,7 +234,10 @@ def observer_environment(c, spec, plan):
     c.require(endpoint.scheme == "https" and endpoint.hostname and endpoint.path in ("", "/")
               and not (endpoint.username or endpoint.password or endpoint.query or endpoint.fragment),
               "Expected the reviewed Kubernetes API server")
-    return {"GOLDENHOOP_NODE_OBSERVER_DIR":str(folder),
+    extra = {}
+    if "command_placement" in plan:
+        extra["GOLDENHOOP_COMMAND_PLACEMENT"] = c.canonical(plan["command_placement"]).decode("ascii")
+    return {**extra,"GOLDENHOOP_NODE_OBSERVER_DIR":str(folder),
             "GOLDENHOOP_NODE_OBSERVER_URL":plan["server"],
             "GOLDENHOOP_NODE_OBSERVER_CLUSTER_UID":str(UUID(spec["clusterUid"])),
             "GOLDENHOOP_NODE_OBSERVER_NAMESPACE":plan["namespace"]}
