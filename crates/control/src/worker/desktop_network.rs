@@ -156,7 +156,7 @@ async fn dial(dest: SocketAddrV4, proxy: Option<&Proxy>) -> io::Result<Box<dyn D
         let roots =
             rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
         let config = rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
+            rustls::crypto::aws_lc_rs::default_provider(),
         ))
         .with_safe_default_protocol_versions()
         .map_err(|_| invalid())?

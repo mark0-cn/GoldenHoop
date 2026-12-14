@@ -173,17 +173,17 @@ impl PinnedRoutes {
         for ca in certificates(server_ca_pem)? {
             roots.add(ca).map_err(|_| RouteError::Configuration)?;
         }
-        let mut tls =
-            ClientConfig::builder_with_provider(rustls::crypto::ring::default_provider().into())
-                .with_protocol_versions(&[&rustls::version::TLS13])
-                .map_err(|_| RouteError::Configuration)?
-                .with_root_certificates(roots)
-                .with_client_auth_cert(
-                    certificates(client_certificate_pem)?,
-                    PrivateKeyDer::from_pem_slice(client_key_pem)
-                        .map_err(|_| RouteError::Configuration)?,
-                )
-                .map_err(|_| RouteError::Configuration)?;
+        let mut tls = ClientConfig::builder_with_provider(
+            rustls::crypto::aws_lc_rs::default_provider().into(),
+        )
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|_| RouteError::Configuration)?
+        .with_root_certificates(roots)
+        .with_client_auth_cert(
+            certificates(client_certificate_pem)?,
+            PrivateKeyDer::from_pem_slice(client_key_pem).map_err(|_| RouteError::Configuration)?,
+        )
+        .map_err(|_| RouteError::Configuration)?;
         tls.alpn_protocols = vec![b"h2".to_vec()];
         Ok(Self {
             nodes,

@@ -136,7 +136,7 @@ async fn explicit_config(path: PathBuf, context: Option<String>) -> Result<Confi
 async fn main() -> Result<(), Box<dyn Error>> {
     // A multi-package build can enable both rustls providers. Choose the
     // Kubernetes provider before commands that construct their own client.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     match Args::parse().command {
         Command::Crd => {
             println!("{}", serde_json::to_string_pretty(&allocation_crd())?);

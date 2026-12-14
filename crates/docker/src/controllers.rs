@@ -132,7 +132,11 @@ impl DockerControllerProvider {
                 "controller requires Docker API 1.53 or newer",
             ));
         }
-        let image = bounded(docker.inspect_image(pinned_image)).await?;
+        let image = bounded(docker.inspect_image(
+            pinned_image,
+            None::<bollard::query_parameters::InspectImageOptions>,
+        ))
+        .await?;
         let config = image.config.as_ref().ok_or_else(unknown)?;
         if image.id.as_deref() != Some(pinned_image)
             || image.os.as_deref() != Some("linux")

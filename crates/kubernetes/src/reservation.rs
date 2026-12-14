@@ -1005,7 +1005,7 @@ pub(crate) fn configure_kube_tls() {
     // The combined Gateway build also enables aws-lc through reqwest.
     // Set a provider before kube's TLS builder needs a process default.
     if rustls::crypto::CryptoProvider::get_default().is_none() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     }
 }
 
