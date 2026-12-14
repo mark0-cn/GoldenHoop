@@ -323,7 +323,7 @@ def payload_mode(name):
     return 0o400 if name.startswith("boot/") else 0o444
 
 
-def units(dest, image, i=None, both=None, commands_only=False):
+def units(dest, image, i=None, both=None, commands_only=False, scheduled=False):
     daemon = dest / "bin/goldenhoopd"
     common = f"Type=notify\nNotifyAccess=main\nUMask=0077\nKillSignal=SIGINT\nRestart=on-failure\nRestartSec=2s\n"
     enabled = "\n[Install]\nWantedBy=multi-user.target\n"
@@ -346,6 +346,7 @@ def units(dest, image, i=None, both=None, commands_only=False):
     runtime = "firecracker" if both is None else f"both --agent-image {both}"
     worker = (f"[Unit]\nDescription=GoldenHoop desktop worker\nAfter={API} {manager}\nRequires={API} {manager}\n"
               + "[Service]\n" + common + "User=root\nTimeoutStartSec=900s\nTimeoutStopSec=120s\n"
+              + (f"Environment=GOLDENHOOP_DESKTOP_PLACEMENT={ETC}/kubernetes.json\n" if scheduled else "")
               + ("" if commands_only else f"Environment=GOLDENHOOP_DESKTOP_NETWORK={ETC}/network.json\n")
               + f"ExecStart={daemon} --systemd-notify --database {DATABASE} worker --runtime {runtime} "
               + f"--firecracker-config {config} --artifact-root {STATE}/artifacts\n" + enabled)
@@ -425,12 +426,19 @@ def namespace_ready():
     return p.is_file() and json.loads(p.read_bytes())["phase"] == "active" and (NATIVE/"manager.sock").is_socket()
 
 
-def install(src, check, both, commands_only=False):
+def install(src, check, both, commands_only=False, placement=None):
     need(not (both and commands_only), "command-only mode cannot enable the Docker runtime")
     requirements(both)
     manifest = metadata(src)
     desired = {"product":"goldenhoop-desktop", "version":manifest["version"], "manifest":sha(src / MANIFEST),
                "both":both, "commands_only":commands_only}
+    if placement:
+        need(not both and not commands_only, "scheduled desktops require a dedicated worker")
+        trusted_parent(placement)
+        need(safe_regular(placement).st_mode & 0o077 == 0, "scheduling settings must be private")
+        scheduler = json.loads(placement.read_bytes())
+        need("installation" not in scheduler["scope"], "scheduling template cannot set installation identity")
+        desired["placement_sha256"] = hashlib.sha256(document(scheduler)).hexdigest()
     fresh = not exists(ETC / MARKER)
     if fresh:
         free_instance()
@@ -480,7 +488,10 @@ def install(src, check, both, commands_only=False):
              and not exists(UNITS/u), "foreign supervisor instance")
     put(ETC/"installation-id", (i+"\n").encode(), 0o600)
     put(ETC/"firecracker.json", document(config(dest, manifest, i, commands_only)), 0o600)
-    for unit, content in units(dest, image, i, both, commands_only).items():
+    if placement:
+        scheduler["scope"]["installation"] = i
+        put(ETC/"kubernetes.json", document(scheduler), 0o600)
+    for unit, content in units(dest, image, i, both, commands_only, bool(placement)).items():
         put(UNITS/unit, content.encode(), 0o644)
     sc("daemon-reload")
     for unit in (MANAGER.format(i), WORKER):
@@ -512,7 +523,14 @@ def check_installed():
         f = safe_regular(path)
         need(stat.S_IMODE(f.st_mode) == payload_mode(name) and f.st_size == row["size"] and sha(path) == row["sha256"],
              "changed installed payload: " + name)
-    for name, value in units(dest,cfg["image"],i,r["both"],r["commands_only"]).items():
+    if "placement_sha256" in r:
+        file = ETC/"kubernetes.json"
+        need(stat.S_IMODE(safe_regular(file).st_mode)==0o600, "unsafe placement settings")
+        scheduler = json.loads(file.read_bytes())
+        need(scheduler["scope"].pop("installation")==i and
+             hashlib.sha256(document(scheduler)).hexdigest()==r["placement_sha256"],
+             "desktop Kubernetes placement identity changed")
+    for name, value in units(dest,cfg["image"],i,r["both"],r["commands_only"],"placement_sha256" in r).items():
         p = UNITS/name
         safe_regular(p)
         need(p.read_bytes() == value.encode(), "changed systemd unit: " + name)
@@ -706,7 +724,7 @@ def uninstall():
     trusted_parent(supervisor)
     need(stat.S_IMODE(safe_regular(supervisor).st_mode)==payload_mode("bin/goldenhoop-firecracker")
          and sha(supervisor)==cfg["supervisor"]["sha256"], "changed supervisor; refusing retirement")
-    expected = units(dest, image, i, receipt["both"],receipt["commands_only"])
+    expected = units(dest, image, i, receipt["both"],receipt["commands_only"],"placement_sha256" in receipt)
     for unit, body in expected.items():
         if exists(UNITS/unit):
             safe_regular(UNITS/unit)
@@ -1108,6 +1126,7 @@ def main(argv=None):
     subs = parser.add_subparsers(dest="action", required=True)
     p = subs.add_parser("install")
     p.add_argument("--check", action="store_true", help="read-only verification and preflight")
+    p.add_argument("--kubernetes-placement", type=Path, help="private scheduler settings for this dedicated KVM node")
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--both", metavar="AGENT_IMAGE_ID", help="also enable the already configured local Docker runtime")
     mode.add_argument("--commands-only", action="store_true", help="use Firecracker commands and files; disable every desktop route")
@@ -1132,7 +1151,7 @@ def main(argv=None):
     os.umask(0o077)
     with lock():
         if args.action == "install":
-            result = install(Path(__file__).resolve().parent, args.check, args.both, args.commands_only)
+            result = install(Path(__file__).resolve().parent, args.check, args.both, args.commands_only, args.kubernetes_placement)
         elif args.action == "doctor":
             check_installed()
             requirements(marked()["both"])

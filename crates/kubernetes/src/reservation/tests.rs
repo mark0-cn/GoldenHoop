@@ -238,6 +238,7 @@ async fn verify_fixture(config: Config) {
             guard_image,
         }),
         kata_detached: None,
+        environments: Default::default(),
         agent_image: agent_image.clone(),
         managed_volumes: None,
     };

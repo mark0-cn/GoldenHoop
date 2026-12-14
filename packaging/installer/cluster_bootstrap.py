@@ -1423,6 +1423,8 @@ def install_service(kube, config, plan, state, source, assets, owner, dependenci
     runtime = Runtime(plan["mode"], plan["cri_socket"])
     runtime.check()
     agent, guard = use_images(runtime, bundle, assets)
+    if plan.get("environments"):
+        runtime.import_environments(assets / "environments.tar", plan["environments"])
     c = sys.modules[__name__]
     recovery.checkpoint(c, state, 3)
     n = plan["namespace"]
@@ -1460,6 +1462,8 @@ def install_service(kube, config, plan, state, source, assets, owner, dependenci
     instance = initialize_metadata(daemon, spec, token)
     scope = {"namespace": n, "namespaceUid": ns_uid, "installationId": instance, "runtimeClasses": {name: cls_uid},
              "gvisorLoopback": {"runtimeClass": name, "guardImage": guard}, "agentImage": agent}
+    if plan.get("environments"):
+        scope["environments"] = plan["environments"]
     keep(state / "scope.json", serial(scope) + b"\n")
     apply_scope(kube, config, bundle, state, n, scope)
     short = instance.replace("-", "")
@@ -1517,6 +1521,8 @@ def install_service(kube, config, plan, state, source, assets, owner, dependenci
                "runtime_class": name, "runtime_handler": "runsc-loopback", "node": node["name"],
                "agent": agent, "guard": guard, "endpoint": f"http://127.0.0.1:{port}", "token_file": str(token),
                "service": unit_name, "worker_ready": True}
+    if plan.get("environments"):
+        receipt["environments"] = plan["environments"]
     recovery.checkpoint(c, state, 11)
     receipt["public_workload_probe"] = smoke(bundle, kube, runtime, n, receipt, unit_name, port, bearer,
                                              pod_pid_limit=node["pod_pid_limit"])
@@ -1610,6 +1616,13 @@ def read_plan(args):
         require(values["metadataUrlFile"] != values["journalUrlFile"], "请分别选择元数据库和分配数据库。")
         evidence = {k: digest_file(Path(v)) if k.endswith("File") else v for k, v in values.items()}
         target["external_setup"] = hashlib.sha256(serial(evidence)).hexdigest()
+    if getattr(args, "environment_catalog", None):
+        catalog = read(installed_private_file(args.environment_catalog))
+        allowed = {"python", "nodejs", "rust", "browser", "office", "ai-coding", "data-analysis", "vscode"}
+        require(type(catalog) is dict and catalog and set(catalog) <= allowed and
+                all(isinstance(ref,str) and re.fullmatch(r"[a-z0-9./:_-]{1,255}@sha256:[a-f0-9]{64}",ref)
+                    for ref in catalog.values()), "Invalid supervised environment catalog")
+        target["environments"] = catalog
     stable = {"mode": args.mode, "version": args.version, "namespace": args.namespace,
               "external_storage": external, "offline_storage": bool(args.dependency_dir and not external), **target}
     # Administrator bearer snapshots are used to bind one approval. A later
@@ -1677,7 +1690,67 @@ def apply_plan(args, plan):
         install_service(kube, config, plan, state, Path(args.bundle), Path(args.assets), owner, args.dependency_dir)
 
 
+def prepare_desktop_node():
+    """Bind one dedicated KVM worker to the scheduler and the original Node boot."""
+    _, _, kube, cluster = managed_k3s_admin()
+    host = k3s_preflight()
+    node = kube.get("node", host["node"])
+    name = node["metadata"]["name"]
+    uid = str(UUID(node["metadata"]["uid"]))
+    boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    require(node["status"]["nodeInfo"]["bootID"] == boot and Path("/dev/kvm").is_char_device(),
+            "The local KVM host must be the registered Kubernetes Node")
+    # Use the digest of the pause image in the verified, offline K3s distribution.
+    pause = "docker.io/rancher/mirrored-pause@sha256:f548e0e8e3dc1896ca956272154dde3314e8cc4fde0a57577ee9fa1c63f5baf4"
+    runtime = Runtime("k3s", K3S_SOCKET)
+    require(runtime.target(pause) == pause.partition("@")[2], "Missing pinned reservation image")
+    namespace = "goldenhoop-desktops"
+    state = ROOT / "desktop-scheduler"
+    marker = state / "owner.json"
+    if marker.exists():
+        protected(marker)
+        owner = read(marker)["owner"]
+        require(re.fullmatch("[0-9a-f]{16}", owner), "Invalid desktop pool owner")
+    else:
+        owner = uuid4().hex[:16]
+        require(not state.exists() and kube.get("namespace",namespace,optional=True) is None,
+                "Refusing to reuse an existing desktop namespace")
+    owned_directory(state, {"owner":owner, "node_uid":uid, "cluster_uid":cluster})
+    label = "goldenhoop.io.node-restriction.kubernetes.io/firecracker-pool"
+    pool = "gh-" + owner
+    existing = node["metadata"]["labels"].get(label)
+    require(existing is None or existing == pool, "KVM Node already belongs to another pool")
+    if existing is None:
+        kube.cmd("label","node",name,label+"="+pool,"--resource-version="+node["metadata"]["resourceVersion"])
+    target = resource("v1","Namespace",namespace,owner)
+    target["metadata"]["labels"] = {"pod-security.kubernetes.io/enforce":"restricted"}
+    ns = create(kube,target)["metadata"]["uid"]
+    create(kube,resource("networking.k8s.io/v1","NetworkPolicy","isolation",owner,namespace,
+                         spec={"podSelector":{}, "policyTypes":["Ingress","Egress"]}))
+    settings={"node":name,"scope":{"namespace":namespace,"namespaceUid":ns,"pool":pool,
+              "reservationImage":pause,"eligibleNodes":{name:uid}}}
+    rbac = "rbac.authorization.k8s.io"
+    for role, verbs in (("reader",["get"]), ("writer",["get","create","patch","delete"])):
+        account="gh-desktop-"+role+"-"+owner
+        create(kube, resource("v1","ServiceAccount",account,owner,namespace,automountServiceAccountToken=False))
+        rules=[{"apiGroups":[""],"resourceNames":[namespace],"resources":["namespaces"],"verbs":["get"]}]
+        if role=="reader":
+            rules.append({"apiGroups":[""],"resourceNames":[name],"resources":["nodes"],"verbs":["get"]})
+        for kind, scope, grants in (("ClusterRole",None,rules),
+                    ("Role",namespace,[{"apiGroups":[""],"resources":["pods"],"verbs":verbs}])):
+            create(kube,resource(rbac+"/v1",kind,account,owner,scope,rules=grants))
+            create(kube,resource(rbac+"/v1",kind+"Binding",account,owner,scope,
+                roleRef={"kind":kind,"name":account,"apiGroup":rbac},
+                subjects=[{"kind":"ServiceAccount","name":account,"namespace":namespace}]))
+        settings[role+"Kubeconfig"] = str(service_credentials(kube,state,owner,namespace,account))
+    keep(state / "placement.json", serial(settings) + b"\n")
+    print(state / "placement.json")
+
+
 def main():
+    if sys.argv[1:] == ["--prepare-desktop-node"]:
+        with lock("cluster-bootstrap.lock"):
+            return prepare_desktop_node()
     if sys.argv[1:] == ["--inventory"]:
         return recovery.inventory(sys.modules[__name__])
     if len(sys.argv) == 3 and sys.argv[1] == "--diagnose":
@@ -1819,6 +1892,7 @@ def main():
     parser.add_argument("--cri-socket", default="/run/containerd/containerd.sock")
     parser.add_argument("--storage-class", default="local-path")
     parser.add_argument("--external-storage")
+    parser.add_argument("--environment-catalog", type=Path, help="Root-owned JSON mapping approved environments to digest-pinned supervised images")
     parser.add_argument("--bundle", type=Path)
     parser.add_argument("--assets", type=Path)
     parser.add_argument("--dependency-dir", type=Path)

@@ -68,6 +68,25 @@ class Runtime:
                 "CRI 未读到固定摘要引用。")
         return alias
 
+    def import_environments(self, path, images):
+        """Only import manifests explicitly authorized by the reviewed plan."""
+        if not all(self.target(ref) == ref.partition("@")[2] for ref in images.values()):
+            require(path.resolve(strict=True)==path and path.is_file() and path.stat().st_uid==0
+                    and not path.stat().st_mode & 0o022, "Unsafe supervised image archive")
+            with tarfile.open(path, "r:") as bundle:
+                index = json.load(bundle.extractfile("index.json"))
+                descriptors = index["manifests"]
+                expected = {ref.partition("@")[2] for ref in images.values()}
+                require({item["digest"] for item in descriptors} == expected and all(
+                    item.get("annotations", {}).get("io.containerd.image.name") in images.values()
+                    for item in descriptors), "Unexpected image in supervised archive")
+            run([*self.ctr, "images", "import", "--platform", "linux/amd64", str(path)], timeout=900)
+        for ref in images.values():
+            manifest = ref.partition("@")[2]
+            require(self.target(ref) == manifest and
+                    json.loads(output([*self.cri, "inspecti", ref]))["status"]["id"] == self.config_digest(manifest),
+                    "CRI did not confirm supervised environment image")
+
     def import_storage(self, path, reference):
         if not self.target(reference):
             run([*self.ctr, "images", "import", "--platform", "linux/amd64", str(path)], timeout=240)

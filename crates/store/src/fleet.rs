@@ -104,6 +104,41 @@ impl Store {
     }
 }
 
+// The local Firecracker manager and Kubernetes do not share a transaction.
+// Persist the submission nonce before creating a Pod and bind its UID before
+// dispatch. A different API object cannot take over a live VM reservation.
+#[cfg(target_os = "linux")]
+impl Store {
+    /// Read or record one immutable scheduling identifier. Identical retries
+    /// receive the committed value, even across worker restarts.
+    pub async fn vm_schedule_id(
+        &self,
+        sandbox: Uuid,
+        pod: bool,
+        digest: &str,
+        candidate: Option<Uuid>,
+    ) -> Result<Option<Uuid>, ApiError> {
+        let scope = if pod {
+            "desktop:kube:pod:v1"
+        } else {
+            "desktop:kube:submission:v1"
+        };
+        let key = sandbox.to_string();
+        let Some(id) = candidate else {
+            return self.idempotent_resource(scope, &key, digest).await;
+        };
+        if sandbox.is_nil() || id.is_nil() {
+            return Err(internal());
+        }
+        let mut tx = self.begin_write().await?;
+        let writer = reserve(&mut tx, scope, &key, digest, id)
+            .await?
+            .unwrap_or(id);
+        tx.commit().await.map_err(db)?;
+        Ok(Some(writer))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

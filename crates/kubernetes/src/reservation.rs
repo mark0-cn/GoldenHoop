@@ -396,7 +396,10 @@ pub struct Scope {
     pub gvisor_nvidia: Option<crate::GvisorNvidia>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kata_detached: Option<KataDetached>,
-    /// Only this administrator-pinned image can run the guest supervisor.
+    /// Pre-approved supervised development images, indexed by the fixed catalog name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub environments: BTreeMap<String, String>,
+    /// The administrator-pinned default supervisor image.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_image: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -404,6 +407,10 @@ pub struct Scope {
 }
 
 impl Scope {
+    pub(crate) fn supervised_image(&self, image: &str) -> bool {
+        self.agent_image.as_deref() == Some(image) || self.environments.values().any(|v| v == image)
+    }
+
     pub(crate) fn validate(&self) -> Result<(), ReconcileError> {
         if self.namespace.len() > 63
             || self.namespace.contains('.')
@@ -436,6 +443,21 @@ impl Scope {
                 .agent_image
                 .as_ref()
                 .is_some_and(|image| self.gvisor_loopback.is_none() || !digest_pinned(image))
+            || self.environments.iter().any(|(name, image)| {
+                self.agent_image.is_none()
+                    || !digest_pinned(image)
+                    || !matches!(
+                        name.as_str(),
+                        "python"
+                            | "nodejs"
+                            | "rust"
+                            | "browser"
+                            | "office"
+                            | "ai-coding"
+                            | "data-analysis"
+                            | "vscode"
+                    )
+            })
             || self.gvisor_nvidia.as_ref().is_some_and(|gpu| {
                 !gpu.allows(1) || self.gvisor_loopback.is_none() || self.agent_image.is_none()
             })
@@ -938,7 +960,7 @@ impl Reconciler {
             || required_guard != spec.loopback_guard_image.as_deref()
             || (spec.supervised_agent
                 && spec.isolation == Isolation::Gvisor
-                && self.scope.agent_image.as_deref() != Some(&spec.image))
+                && !self.scope.supervised_image(&spec.image))
             || !spec.valid_guest_agent(&self.scope)
             || !spec.valid_gpu(&self.scope)
         {

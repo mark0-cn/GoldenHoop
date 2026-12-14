@@ -383,6 +383,7 @@ async fn real_postgres_fences_unopened_generation() {
                 guest_task_limit: 96,
             }),
         }),
+        environments: Default::default(),
         agent_image: Some(image.clone()),
         managed_volumes: None,
     };

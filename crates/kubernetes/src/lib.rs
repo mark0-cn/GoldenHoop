@@ -80,6 +80,13 @@ pub use node_route::{NodeInventory, NodeRoute, NodeRouter, NodeWorker, RouteErro
 #[cfg(all(
     target_os = "linux",
     target_arch = "x86_64",
+    feature = "runtime",
+    feature = "node-firecracker"
+))]
+pub use node_vm::native::desktop::DesktopPlacement;
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
     feature = "node-firecracker"
 ))]
 pub use node_vm::native::{

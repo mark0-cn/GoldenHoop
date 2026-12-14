@@ -18,6 +18,7 @@ fn scope(namespace_uid: String, class_uid: String) -> Scope {
         }),
         gvisor_nvidia: Some(GvisorNvidia { max_devices: 2 }),
         kata_detached: None,
+        environments: Default::default(),
         agent_image: Some(format!("example.invalid/agent@sha256:{}", "4c".repeat(32))),
         managed_volumes: None,
     }

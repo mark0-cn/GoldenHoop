@@ -35,7 +35,7 @@ use crate::{
     ReservationKey, ReservationRequest, RouteError,
 };
 
-mod config;
+pub(crate) mod config;
 #[cfg(all(target_arch = "x86_64", feature = "node-firecracker"))]
 mod firecracker;
 #[cfg(target_arch = "x86_64")]
@@ -292,7 +292,11 @@ impl KubernetesDriver {
                 ));
             }
         }
-        if request.image != self.image
+        let approved = request.image == self.image
+            || (self.isolation == AllocationIsolation::Gvisor
+                && request.gpu_count.is_none()
+                && self.journal.scope().supervised_image(&request.image));
+        if !approved
             || request.resources.pids != self.pid_limit
             || request.resources.cpu_millis < 50
             || request.resources.memory_bytes < 32 * MIB

@@ -22,6 +22,8 @@ use sha2::{Digest, Sha256};
 use super::*;
 
 mod controller;
+#[cfg(feature = "runtime")]
+pub(crate) mod desktop;
 mod journal;
 mod release;
 mod request;
