@@ -807,6 +807,52 @@ class K3sJoinTokens(unittest.TestCase):
 
 
 class InstallerAssembly(unittest.TestCase):
+    @unittest.skipUnless(BASH, "requires Bash")
+    def test_switch_language_and_keep_menu_and_source_settings(self):
+        rendered = render(ENTRY, "0.1.0-beta.5", {"fixture.tar.gz": "1"*64})
+        with tempfile.TemporaryDirectory() as folder:
+            entry = Path(folder) / "install.sh"
+            entry.write_bytes(rendered.replace(b"/var/lib/goldenhoop-installer", b"empty-host"))
+            def start(*args, keys=b""):
+                return subprocess.run([BASH, entry, *args], input=keys, cwd=folder, timeout=25,
+                                      capture_output=True, check=True)
+
+            english = start("--lang", "en", "--menu-v4", keys=b"3\n0\n5\n0\n0\n")
+            self.assertIn("3 Kubernetes cluster", english.stdout.decode())
+            self.assertIn("1 Install K3s and GoldenHoop", english.stdout.decode())
+            self.assertNotRegex((english.stdout + english.stderr).decode(), "[一-鿿]")
+            switched = start("--menu-v4", "--lang", "zh-CN", keys=b"L\n1\nL\n2\n0\n")
+            self.assertEqual(switched.stdout.count("1 单机沙箱".encode()), 2)
+            self.assertIn(b"1 Single-host sandbox", switched.stdout)
+            self.assertIn(b"Download sources", switched.stdout)
+            self.assertIn(b"Host checks:", start("--lang", "en", "--help").stdout)
+            with patch.dict(os.environ, {"GOLDENHOOP_LANG": "", "LC_ALL": "", "LANG": "en_GB.UTF-8", "LC_MESSAGES": ""}):
+                self.assertIn(b"Host checks:", start("--help").stdout)
+                self.assertIn("只读检查".encode(), start("--lang", "zh-CN", "--help").stdout)
+            self.assertIn(b"Single-host sandbox", start("--lang", "en", "--menu-v3", keys=b"0\n").stdout)
+            if sys.platform == "linux":
+                configured = start("--lang", "en", "--menu-v4", "--mirror", "https://one.example.test",
+                                   keys=b"N\n1\nhttps://two.example.test/cache\nL\n2\nN\n0\n0\n")
+                self.assertIn(b"https://one.example.test", configured.stdout)
+                self.assertIn(b"https://two.example.test/cache", configured.stdout)
+                health = start("--lang", "en", "--check")
+                self.assertNotRegex((health.stdout + health.stderr).decode(), "[一-鿿]")
+                self.assertIn(b"Single-host sandbox", health.stdout)
+
+    def test_localized_helpers_preserve_valid_python_and_parameters(self):
+        rendered = render(ENTRY, "0.1.0-beta.5", {"fixture.tar.gz": "1"*64})
+        for language in rendered.split(b"# END installer messages"):
+            helpers = re.findall(rb"""cat >"\$scratch/(\w+\.py)" <<'([A-Z_]+)'\n(.*?)\n\2\n""", language, re.S)
+            self.assertGreaterEqual(len(helpers), 7)
+            for name, _, program in helpers:
+                compile(program, name.decode(), "exec")
+        sources = {k: (REPO / p).read_bytes().replace(b"\r\n", b"\n")
+                   for k, p in release_installer.BOOTSTRAP_SOURCES.items()}
+        sources[release_installer.ENGLISH] = (REPO / release_installer.CATALOG).read_bytes().replace(
+            b"Missing $1. $2", b"Missing $1")
+        with self.assertRaisesRegex(ValueError, "translation changes parameters"):
+            render(ENTRY, "0.1.0-beta.5", {"fixture.tar.gz": "1"*64}, sources)
+
     def test_independent_storage_assets_are_byte_exact_and_unique(self):
         from installer_dependency_release import export_storage, STORAGE_ASSETS
         with tempfile.TemporaryDirectory() as directory:
@@ -831,10 +877,10 @@ class InstallerAssembly(unittest.TestCase):
         self.assertNotIn(b"@GOLDENHOOP_INSTALLER_", rendered)
         with tempfile.TemporaryDirectory() as directory:
             media = Path(directory)
-            for module in ("bootstrap", "cluster_bootstrap", "cluster_runtime", "cluster_storage", "cluster_recovery"):
+            for module in ("bootstrap", "cluster_bootstrap", "cluster_runtime", "cluster_storage", "cluster_recovery", "installer_download"):
                 marker = "GOLDENHOOP_" + module.upper()
                 header = f"cat >\"$scratch/{module}.py\" <<'{marker}'\n".encode()
-                self.assertEqual(rendered.count(header), 1)
+                self.assertEqual(rendered.count(header), 2)
                 body, footer, _ = rendered.split(header, 1)[1].partition(f"\n{marker}\n".encode())
                 self.assertTrue(footer)
                 source = (REPO / f"packaging/installer/{module}.py").read_bytes().replace(b"\r\n", b"\n")
@@ -912,6 +958,9 @@ class InstallerEntry(unittest.TestCase):
                 self.assertNotEqual(menu([3, 8, 2, plan, 0]).returncode, 0)
 
     def setUp(self):
+        language = patch.dict(os.environ, {"GOLDENHOOP_LANG": "zh-CN"})
+        language.start()
+        self.addCleanup(language.stop)
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
@@ -1080,7 +1129,7 @@ unused_refresh() {"""), encoding="utf-8", newline="\n")
         master, slave = pty.openpty()
         self.addCleanup(os.close, master)
         self.addCleanup(os.close, slave)
-        proc = subprocess.Popen([BASH, self.entry], cwd=self.root, env={**os.environ, "TERM": "xterm"},
+        proc = subprocess.Popen([BASH, self.entry], cwd=self.root, env={**os.environ, "TERM": "xterm", "GOLDENHOOP_LANG": "zh-CN"},
                                 stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
         seen = bytearray()
 
@@ -1157,9 +1206,9 @@ unused_refresh() {"""), encoding="utf-8", newline="\n")
     def routed(self, keys, *, env=None, current=False):
         """Drive the rendered menu, replacing host dependencies with recording doubles."""
         rendered = self.entry.read_text(encoding="utf-8")
-        functions, main = rendered.split("\ncase $# in\n", 1)
+        functions, main = rendered.split("\n# Installer entry\n", 1)
         # The plan must stay in the test directory even when running tests as root.
-        self.assertEqual(functions.count("prefix=/var/lib/goldenhoop-installer\n"), 1)
+        self.assertEqual(functions.count("prefix=/var/lib/goldenhoop-installer\n"), 2)
         functions = functions.replace("prefix=/var/lib/goldenhoop-installer\n", 'prefix="$PWD/plans"\n')
         fixture = r'''
 scratch="$PWD/inputs"
@@ -1201,7 +1250,7 @@ bash() {
 ask() { echo "ASK:$1" >&2; IFS= read -r REPLY || exit 0; [[ $REPLY != TEST_CONFIG ]] || REPLY="$PWD/config"; }
 '''
         driver = self.root / "menu-test.sh"
-        driver.write_bytes((functions + "\n" + fixture + "\ncase $# in\n" + main).encode())
+        driver.write_bytes((functions + "\n" + fixture + "\n# Installer entry\n" + main).encode())
         (self.root / "config").touch()
         # Preserve Unix menu newlines on Windows instead of feeding CR to read.
         cmd = [BASH, str(driver), "--menu-v4" if current else "--menu-v3"]
@@ -1364,12 +1413,12 @@ ask() { echo "ASK:$1" >&2; IFS= read -r REPLY || exit 0; [[ $REPLY != TEST_CONFI
         dest = self.root / "new-backup"
         digest = hashlib.sha256(candidate.read_bytes()).hexdigest()
         source = self.entry.read_text(encoding="utf-8")
-        before, main = source.split("\ncase $# in\n", 1)
+        before, main = source.split("\n# Installer entry\n", 1)
         # Exercise argument and confirmation routing with a fake candidate only;
         # the production Rust preparer owns the real filesystem and SQLite checks.
         fixture = "\nlinux_host() { :; }\nstat() { printf '0:700\\n'; }\npython3() { :; }\n"
         driver = self.root / "sqlite-menu.sh"
-        driver.write_text(before + fixture + "\ncase $# in\n" + main, encoding="utf-8")
+        driver.write_text(before + fixture + "\n# Installer entry\n" + main, encoding="utf-8")
         prefix = ["8", "6", str(candidate), digest, str(db),
                   "11111111-1111-4111-8111-111111111111", "33", str(dest)]
         for answer in ("0", "1"):

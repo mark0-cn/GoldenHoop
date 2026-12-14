@@ -4,7 +4,7 @@
 
 The desktop runs on a Linux server. From Windows, you can edit a document, run programs, hibernate the desktop and return to the same windows later.
 
-**Already have the desktop URL and a token?** [Connect now](#windows). To host it yourself, [start the installer](download.md) on a Linux x86-64 server and choose **可休眠桌面** (resumable desktop). The host needs read and write access to `/dev/kvm`, cgroup v2 and systemd 254 or later. The installer checks the host and prepares Firecracker and the desktop image. For a new installation, leave at least 3 GiB for `/opt` and 12 GiB for `/var/lib`.
+**Already have the desktop URL and a token?** [Connect now](#windows). To host it yourself, [start the installer](download.md) on a Linux x86-64 server and choose **2 Resumable desktop**. The host needs read and write access to `/dev/kvm`, cgroup v2 and systemd 254 or later. The installer checks the host and prepares Firecracker and the desktop image. For a new installation, leave at least 3 GiB for `/opt` and 12 GiB for `/var/lib`.
 
 <a name="windows"></a>
 
@@ -20,9 +20,9 @@ ssh -N -L 127.0.0.1:17892:127.0.0.1:17892 user@linux-host
 
 1. In Windows, open the [desktop page](http://127.0.0.1:17892/desktop/). A browser running directly on the server can use the same link without the tunnel.
 2. Enter the instance token. If you installed the service, the administrator can find it in `/etc/goldenhoop-desktop/token` on Linux. Keep the token in the input field and hide it in screenshots.
-3. Choose **创建桌面** (create desktop) and save the **workspace ID**. When the status reads **可连接** (available), choose **连接桌面** (connect) and open the one-time link below it. You should see a Linux desktop.
+3. Choose **Create desktop** and save the **workspace ID**. When the status reads **Ready to connect**, choose **Connect desktop** and open the one-time link below it. You should see a Linux desktop.
 
-If you lose the ID, look under **云电脑** (cloud desktops) in the [console](http://127.0.0.1:17892/console/). You can resume a saved workspace there.
+If you lose the ID, look under **Cloud desktops** in the [console](http://127.0.0.1:17892/console/). You can resume a saved workspace there.
 
 To shorten startup for a new desktop, an administrator can [preboot a fresh VM](sandbox-pools.md#desktop). Your display starts after claim and retains the original expiry. To continue a previous session, [resume the saved workspace](#resume).
 
@@ -38,20 +38,20 @@ Desktops start offline. Ask an administrator to [allow specific destinations](ag
 
 ## Hibernate and resume
 
-1. Close the tab showing the remote screen. On the control page, select **休眠** (hibernate). Wait for **已休眠** (hibernated) before disconnecting SSH. Closing the viewer alone can leave the desktop running.
-2. Next time, reconnect SSH and open the desktop page. Enter your token and saved workspace ID. Choose **查看状态** (check status), then **恢复** (resume) if hibernated.
-3. Wait for **可连接** and select **连接桌面** again. Check the editor and the text you left in it. The workspace ID stays the same. Each resume gives you a new sandbox ID and viewer link.
+1. Close the tab showing the remote screen. On the control page, select **Hibernate**. Wait for **Hibernated** before disconnecting SSH. Closing the viewer alone can leave the desktop running.
+2. Next time, reconnect SSH and open the desktop page. Enter your token and saved workspace ID. Choose **Check status**, then **Resume** if hibernated.
+3. Wait for **Ready to connect** and select **Connect desktop** again. Check the editor and the text you left in it. The workspace ID stays the same. Each resume gives you a new sandbox ID and viewer link.
 
-The default lifetime is 20 minutes per run. For automatic hibernation, choose an idle interval under **云电脑 → 创建云电脑** (cloud desktops → create). SDKs accept 30 to 1080 seconds, reserving 60 seconds each for startup and snapshot creation. A connected viewer, active foreground work or new input can interrupt the idle countdown. Hibernate manually as the deadline approaches.
+The default lifetime is 20 minutes per run. For automatic hibernation, choose an idle interval under **Cloud desktops → Create desktop**. SDKs accept 30 to 1080 seconds, reserving 60 seconds each for startup and snapshot creation. A connected viewer, active foreground work or new input can interrupt the idle countdown. Hibernate manually as the deadline approaches.
 
-Hibernation snapshots are kept by default. A configured retention deadline permanently deletes the saved desktop when it expires. To remove it yourself, find the hibernated workspace under **云电脑** and select **删除快照** (delete snapshot). Save any files you need first.
+Hibernation snapshots are kept by default. A configured retention deadline permanently deletes the saved desktop when it expires. To remove it yourself, find the hibernated workspace under **Cloud desktops** and select **Delete snapshot**. Save any files you need first.
 
 <a name="replay"></a>
 
 ## Record and replay
 
-Select **开始录像** (start recording) in the viewer. Before entering sensitive information, select **遮挡画面** to record a black screen. Stop and select **回放** (replay) to move along the timeline. Each recording is limited to about ten minutes or 128 MiB.
+Select **Start recording** in the viewer. Before entering sensitive information, select **Mask screen** to record a black screen. Stop and select **Replay** to move along the timeline. Each recording is limited to about ten minutes or 128 MiB.
 
-Choose **保存录像** to download the WebM video and **保存时间轴** for the JSON timeline. The page keeps recordings for 15 minutes and clears them when closed. You manage the downloaded files.
+Choose **Save recording** to download the WebM video and **Save timeline** for the JSON timeline. The page keeps recordings for 15 minutes and clears them when closed. You manage the downloaded files.
 
 For broken links or a stalled resume, [troubleshoot the desktop](troubleshooting.md#desktop). Before restarting or moving the host, follow the [desktop maintenance procedure](operations.md#desktop-maintenance).

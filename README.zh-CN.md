@@ -20,14 +20,18 @@
 
 <!-- snippet:include install-release -->
 ```bash
-release_tag=v0.1.0-beta.4
+release_tag=v0.1.0-beta.5
 (
-  set -o pipefail
+  set -euo pipefail
   base="https://github.com/mark0-cn/GoldenHoop/releases/download/$release_tag"
-  curl -fsSL --retry 3 --proto '=https' "$base/goldenhoop-install.sh" -o goldenhoop-install.sh &&
-  curl -fsSL --retry 3 --proto '=https' "$base/SHA256SUMS" |
-    awk '$2 == "goldenhoop-install.sh" {print; n++} END {exit n != 1}' |
-    sha256sum --strict -c - &&
+  sums=$(mktemp)
+  trap 'rm -f -- "$sums"' EXIT
+  fetch=(-q -fsSL --proto '=https' --proto-redir '=https' --http1.1
+         --connect-timeout 12 --speed-limit 1 --speed-time 45 --retry 5 --retry-all-errors)
+  curl "${fetch[@]}" "$base/goldenhoop-install.sh" -o goldenhoop-install.sh
+  curl "${fetch[@]}" "$base/SHA256SUMS" -o "$sums"
+  awk '$2 == "goldenhoop-install.sh" {print; n++} END {exit n != 1}' "$sums" |
+    sha256sum --strict -c -
   sudo bash goldenhoop-install.sh
 )
 ```

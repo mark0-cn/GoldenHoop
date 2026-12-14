@@ -41,10 +41,49 @@ BETA3_TASK = """(
 )"""
 
 
+def localize_legacy_menus(root):
+    """Give the Chinese-only beta.4 and beta.5 menus English names and stable numeric paths."""
+    labels = json.loads((REPO / "docs/site/legacy-menu.en.json").read_bytes())
+
+    def label(match):
+        text = match[1]
+        if not re.search("[一-鿿]", text):
+            return match[0]
+        path = " → ".join(labels[step] for step in text.split(" → "))
+        return f"**{path}**"
+
+    for page in (root / "docs").rglob("*.md"):
+        if page.name.endswith(".zh-CN.md"):
+            continue
+        source = page.read_text(encoding="utf-8")
+        if not re.search("[一-鿿]", source.replace("[简体中文]", "")):
+            continue
+        body = re.sub(r"\*\*([^*\n]+)\*\*(?: \([a-z][^()\n]*\))?", label, source)
+        for old, new in labels.items():
+            body = body.replace(f"[{old}]", f"[{new}]")
+            body = re.sub(r"(?m)^(\| )" + re.escape(old) + r"(?: — [^|\n]+)?( \|)", rf"\g<1>{new}\2", body)
+            body = re.sub(r"\[" + re.escape(old) + r" — [^]\n]+\]", f"[{new}]", body)
+        body = re.sub(r"(\]\(#[^)\n]+\)) \((?:Docker volumes|full backup|desktop snapshots)[^)]*\)", r"\1", body)
+        body = re.sub(r"(?m)^!\[.*?\]\(site/console-[^)]+\.png\)\n\n", "", body)
+        body = re.sub(r"(?m)^The screenshots use [^\n]+\n\n", "", body)
+        body = body.replace("The overview (**Overview**) confirms", "The **Overview** page confirms")
+        if page.name == "interactive-installation.md":
+            body = body.replace("## Start the installer online", "## Start the installer online\n\n"
+                                "This release shows the wizard in Chinese. Use the numbered choices below. "
+                                "For the bilingual wizard and resumable downloads, select Development (main) in the version menu.")
+        if body != source:
+            page.write_text(body, encoding="utf-8", newline="\n")
+
+
 def prepare(root, tag):
     """Pin examples in a private, disposable checkout. Never run code from that checkout."""
     import release_version
 
+    if tag in {"v0.1.0-beta.1", "v0.1.0-beta.2", "v0.1.0-beta.3"}:
+        index = root / "docs/README.md"
+        # The edition header already links to the translated guide.
+        text = re.sub(r" · \[[^\]\n]*[一-鿿][^\]\n]*\]\([^)]+\.zh-CN\.md\)", "", index.read_text(encoding="utf-8"))
+        index.write_text(text, encoding="utf-8", newline="\n")
     if tag == "v0.1.0-beta.1":
         for lang in ("", ".zh-CN"):
             path = root / f"docs/quickstart{lang}.md"
@@ -55,6 +94,17 @@ def prepare(root, tag):
     release_version.ROOT = root
     for file, content in release_version.guide_edits(tag[1:]).items():
         release_version.write(file, content)
+    if tag in {"v0.1.0-beta.4", "v0.1.0-beta.5"}:
+        localize_legacy_menus(root)
+        # Apply transport fixes to the instructions, retaining the verified release tag.
+        from sync_docs import source_blocks
+        original = source_blocks(root)["install-release"]
+        current = source_blocks(REPO)["install-release"]
+        pinned = re.sub(r"^release_tag=v[0-9a-z.-]+$", "release_tag=" + tag, current, flags=re.M)
+        for lang in ("", ".zh-CN"):
+            page = root / f"docs/download{lang}.md"
+            text = page.read_text(encoding="utf-8").replace(original, pinned)
+            page.write_text(text, encoding="utf-8", newline="\n")
     if tag == "v0.1.0-beta.4":
         # The tagged download page preserved two beta.3-only paragraphs
         # directly below the new installer and in the development section.

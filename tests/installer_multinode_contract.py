@@ -101,7 +101,7 @@ def installation_surface():
 
 
 def launch_wizard(assets, route, *, timeout=1350, archive=None):
-    command = ["bash", assets / "goldenhoop-install.sh", "--menu-v4"]
+    command = ["bash", assets / "goldenhoop-install.sh", "--menu-v4", "--lang", "zh-CN"]
     route = install_keys(route)
     if archive is None:
         command.extend(["--cached-release", assets])

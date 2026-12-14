@@ -131,7 +131,7 @@ select_endpoint() {
 connection() {
     local port=$1 token=$2 kind=$3 url="http://127.0.0.1:$1"
     say "$kind  $url/console/"
-    if [[ $kind == 可休眠桌面 ]]; then say "打开桌面  $url/desktop/"; fi
+    if [[ $kind == '可休眠桌面' ]]; then say "打开桌面  $url/desktop/"; fi
     say "令牌位置  $token（仅供获授权的管理员读取）"
     say '在 Windows PowerShell 中连接，替换登录名和服务器地址后保持窗口打开'
     say "  ssh -N -L 127.0.0.1:$port:127.0.0.1:$port user@linux-host"
@@ -162,7 +162,7 @@ desktop_name() {
 connections() {
     local port token
     if [[ -n $systemd_port ]]; then connection "$systemd_port" /etc/goldenhoop/bootstrap-token systemd; fi
-    if [[ $docker_ready == yes ]]; then connection 18080 "$docker_home/.env 中的 GOLDENHOOP_API_TOKEN" 单机沙箱; fi
+    if [[ $docker_ready == yes ]]; then connection 18080 "$docker_home/.env 中的 GOLDENHOOP_API_TOKEN" '单机沙箱'; fi
     if [[ $desktop_ready == yes ]]; then connection 17892 /etc/goldenhoop-desktop/token "$(desktop_name)"; fi
     while read -r port token; do
         connection "$port" "$token" Kubernetes
@@ -207,7 +207,7 @@ management_home() {
     if ((${#pending_rows[@]})); then actions+=('R 修复未完成的安装'); fi
     choose '要管理什么？' "${actions[@]}" \
         '6 备份与恢复' "$upgrade" '8 配置 Agent 工具' '9 添加或移除组件' \
-        'S 切换在线或离线安装' 'D 查看环境检查详情' '0 退出'
+        'S 切换在线或离线安装' 'N 下载源' 'L 语言 / Language' 'D 查看环境检查详情' '0 退出'
 }
 
 management_action_menu() {
@@ -219,6 +219,8 @@ management_action_menu() {
            if [[ $REPLY == 2 ]]; then remove_local; fi;;
         D) environment;;
         R) return 0;;
+        L) say '请在主菜单按 L 切换语言。';;
+        N) download_menu;;
         S) say '请在安装首页按 S 切换来源。';;
         *) management_action "$REPLY";;
     esac

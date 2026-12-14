@@ -1579,7 +1579,7 @@ def prepare_downloads(assets):
         try:
             download(url, assets / name, digest, algorithm)
         except Refused as error:
-            raise Refused(f"无法下载或校验 {name}。请检查 {urlsplit(url).hostname} 的访问，或选择离线安装。") from error
+            raise Refused(f"无法下载或校验 {name}。{error}") from error
 
 
 def read_plan(args):

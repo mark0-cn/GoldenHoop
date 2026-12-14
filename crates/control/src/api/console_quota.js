@@ -1,4 +1,4 @@
-import { element, group, table, field, bytes } from "./ui.js";
+import { element, group, field, bytes } from "./ui.js";
 
 // The same 1 CPU / 1 GiB / 256 PID shape used by the cluster overview.
 export function reservable({available}) {
@@ -26,9 +26,17 @@ export function quotaPanel(status, {button, form, openPanel, request, complete})
         await complete("配额已更新");
       }));
   }
-  return [
-    group("row",element("h2","资源配额"),button("调整配额",edit)),
-    table(["资源","已预留","剩余","上限"],dimensions.map(([title,name,key,format]) =>
-      [title, format(used[key]), format(available[key]), String(limits[name]) + (name==="memory_gib" ? " GiB" : "")]))
-  ];
+  const rows = dimensions.map(([title, name, key, format]) => {
+    const limit = String(limits[name]) + (name === "memory_gib" ? " GiB" : "");
+    const reserved = format(used[key]);
+    const meter = element("progress");
+    meter.max = used[key] + available[key] || 1;
+    meter.value = used[key];
+    meter.setAttribute("aria-label", title);
+    meter.setAttribute("aria-valuetext", "已预留 " + reserved + "，剩余 " + format(available[key]));
+    return group("quota-item", group("quota-label", element("span", title),
+      element("strong", reserved + " / " + limit)), meter, element("small", "剩余 " + format(available[key])));
+  });
+  return group("box capacity", group("section-title", element("h2", "资源配额"), button("调整配额", edit)),
+    group("quota-grid", ...rows));
 }

@@ -40,7 +40,7 @@ def install(args, route):
     keys = ["S", args.release, *install_keys(route)]
     assert all("\n" not in str(key) for key in keys)
     assert args.dependencies.is_file() and args.release.parent == args.dependencies.parent
-    result = subprocess.run(["bash", args.assets / "goldenhoop-install.sh", "--menu-v4"],
+    result = subprocess.run(["bash", args.assets / "goldenhoop-install.sh", "--menu-v4", "--lang", "en"],
                             input="".join(f"{key}\n" for key in keys), text=True, timeout=1500)
     assert result.returncode == 0, "offline installation did not finish"
 

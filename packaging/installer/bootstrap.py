@@ -167,10 +167,15 @@ def digest_file(path, algorithm="sha256"):
 
 
 def download(url, target, expected, algorithm="sha256"):
-    run(["curl", "-q", "--fail", "--silent", "--show-error", "--location", "--retry", "2",
-         "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "15", url, "-o", str(target)],
-        timeout=420)
-    require(digest_file(target, algorithm) == expected, f"{target.name} 的上游摘要不符。")
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import installer_download
+    try:
+        installer_download.download(url, target, expected, algorithm)
+    except KeyboardInterrupt:
+        print("下载已暂停，重新运行向导可继续。", file=sys.stderr)
+        sys.exit(130)
+    except (installer_download.DownloadError, ValueError) as error:
+        raise Refused(str(error)) from error
 
 
 def verify_gvisor(path):

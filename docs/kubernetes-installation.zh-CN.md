@@ -36,11 +36,11 @@
 
 ## 下载并校验发行包
 
-从[发布页](https://github.com/mark0-cn/GoldenHoop/releases/tag/v0.1.0-beta.4)选择 Kubernetes 压缩包。下面固定到预发布版本 `v0.1.0-beta.4`；部署其他版本时，换成你选定的 tag。命令会新建下载和解包目录，先验发布清单的签名，再核对归档、包内文件和对应的源码提交。
+从[发布页](https://github.com/mark0-cn/GoldenHoop/releases/tag/v0.1.0-beta.5)选择 Kubernetes 压缩包。下面固定到预发布版本 `v0.1.0-beta.5`；部署其他版本时，换成你选定的 tag。命令会新建下载和解包目录，先验发布清单的签名，再核对归档、包内文件和对应的源码提交。
 
 ```bash
 set -euo pipefail
-tag=v0.1.0-beta.4
+tag=v0.1.0-beta.5
 repo=mark0-cn/GoldenHoop
 archive=goldenhoop-kubernetes-linux-amd64.tar.gz
 work=$(mktemp -d)

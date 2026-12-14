@@ -8,7 +8,7 @@ Choose the CLI and SDK for your server version. The client can run on Windows. B
 
 ## Connect an MCP client
 
-In the installer, open **管理中心 → 配置 Agent 工具** (manage → configure agent tools). You can generate a configuration, check the connection, issue a 24-hour key for one sandbox or list local clients. On a fresh host, open **自定义安装 → Agent 工具** (custom installation → agent tools).
+In the installer, open **Management → 8 Configure agent tools**. You can generate a configuration, check the connection, issue a 24-hour key for one sandbox or list local clients. On a fresh host, open **5 Custom installation → 6 Agent tools**.
 
 The installer uses the static `bin/goldenhoop` executable from the Kubernetes archive. This CLI also runs on Ubuntu 22.04. The native service package requires glibc 2.35 or later starting with beta.5. For beta.4, use glibc 2.38 or later.
 
@@ -26,7 +26,7 @@ Call `profiles`, then use `sandbox_create`, `sandbox_exec`, `file_write`, `file_
 
 ## Prepare templates
 
-On the Linux Docker host choose the build option under **配置 Agent 工具**, or run the commands below. Each recipe checks its tools during the build.
+On the Linux Docker host choose the build option under **8 Configure agent tools**, or run the commands below. Each recipe checks its tools during the build.
 
 ```bash
 goldenhoop catalog list
@@ -34,15 +34,15 @@ goldenhoop catalog build python
 goldenhoop catalog export python python.tar
 ```
 
-The local gVisor catalog includes `python`, `nodejs`, `rust`, `browser`, `office`, `ai-coding`, `data-analysis` and `vscode`. The Playwright image uses the system Chromium at `/usr/bin/chromium`. Install the native Firecracker `desktop` with **可休眠桌面** (resumable desktop).
+The local gVisor catalog includes `python`, `nodejs`, `rust`, `browser`, `office`, `ai-coding`, `data-analysis` and `vscode`. The Playwright image uses the system Chromium at `/usr/bin/chromium`. Install the native Firecracker `desktop` with **2 Resumable desktop**.
 
-Transfer the export's SHA-256 and image ID through a trusted channel. On the destination choose the offline image import option under **配置 Agent 工具** or run `goldenhoop catalog import python python.tar "$ARCHIVE_SHA256" "$IMAGE_ID"`. To replace the local tag using your own Dockerfile, run `goldenhoop catalog build python --context ./custom`. Request the printed image ID to pin the exact content.
+Transfer the export's SHA-256 and image ID through a trusted channel. On the destination choose the offline image import option under **8 Configure agent tools** or run `goldenhoop catalog import python python.tar "$ARCHIVE_SHA256" "$IMAGE_ID"`. To replace the local tag using your own Dockerfile, run `goldenhoop catalog build python --context ./custom`. Request the printed image ID to pin the exact content.
 
 Select an environment in the console, or build the request with Python `CreateSandbox.from_template("python")`, Rust `goldenhoop_client::environment("python")?` or TypeScript `environment("python")`.
 
 ## Network and browser control
 
-Desktops start offline. On the host choose **配置 Agent 工具 → 调整桌面联网授权** (desktop network access), enter an active workspace ID and select offline, exact public destinations, private services or an upstream proxy. Bind each exact name to a fixed IPv4 address and port. Private mode accepts RFC 1918 addresses. HTTP proxies must support CONNECT. Set the certificate name for HTTPS proxies. Each update replaces that workspace's grant. Authorize the new generation after a restore.
+Desktops start offline. On the host choose **8 Configure agent tools → 7 Change desktop network access**, enter an active workspace ID and select offline, exact public destinations, private services or an upstream proxy. Bind each exact name to a fixed IPv4 address and port. Private mode accepts RFC 1918 addresses. HTTP proxies must support CONNECT. Set the certificate name for HTTPS proxies. Each update replaces that workspace's grant. Authorize the new generation after a restore.
 
 Start or resume the desktop first. On the server, set `WORKSPACE` to its workspace ID. Substitute the authorized service name, address and port below.
 
@@ -80,7 +80,7 @@ Rust and TypeScript expose the same operations asynchronously through `desktop.b
 
 ## Preview a website running inside a sandbox
 
-Start the web app in a local Docker sandbox. In the console, select **服务预览** (service preview). Alternatively, set `SANDBOX` on your computer to its sandbox ID and run `goldenhoop preview "$SANDBOX"`. The command lists ports owned by the workload user.
+Start the web app in a local Docker sandbox. In the console, select **More → Service preview**. Alternatively, set `SANDBOX` on your computer to its sandbox ID and run `goldenhoop preview "$SANDBOX"`. The command lists ports owned by the workload user.
 
 If the app listens on port 5173, run `goldenhoop preview "$SANDBOX" --port 5173 --seconds 600`. Open the temporary local address in Edge or Chrome on the same computer. Preview supports HTTP and WebSocket. Press Ctrl+C to revoke access. Expiration, sandbox termination or loss of permission also closes the connection.
 

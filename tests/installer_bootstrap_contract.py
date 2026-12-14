@@ -668,6 +668,8 @@ def cluster_contract(assets, *, timings=None):
 
 
 def main():
+    # These receipts check the original Chinese onboarding and recovery prompts.
+    os.environ["GOLDENHOOP_LANG"] = "zh-CN"
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("case", choices=("docker", "cluster"))
     p.add_argument("assets", type=Path)

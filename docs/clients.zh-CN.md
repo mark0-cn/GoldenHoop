@@ -53,12 +53,12 @@ printf 'Authorization: Bearer %s\n' "$GOLDENHOOP_API_TOKEN" |
 
 ## Rust
 
-服务版本是 `v0.1.0-beta.4` 时，用 Rust 1.99 或更高版本安装[对应的 crate](https://crates.io/crates/goldenhoop-client/0.1.0-beta.4)。其他版本请按服务端发行说明选 SDK。
+服务版本是 `v0.1.0-beta.5` 时，用 Rust 1.99 或更高版本安装[对应的 crate](https://crates.io/crates/goldenhoop-client/0.1.0-beta.5)。其他版本请按服务端发行说明选 SDK。
 
 ```bash
 cargo new --bin sandbox-probe
 cd sandbox-probe
-cargo add 'goldenhoop-client@=0.1.0-beta.4'
+cargo add 'goldenhoop-client@=0.1.0-beta.5'
 cargo add tokio@1.54 --features macros,rt
 ```
 
@@ -95,22 +95,22 @@ async fn main() -> Result<(), Box<dyn Error>> {
 }
 ```
 
-正常情况下，终端会显示 `ready`。示例先保存 `run` 的返回值，等 `lease.close().await` 释放沙箱后再检查执行结果。这样命令报错时仍能等到资源释放。直接丢弃 `lease` 时，后台清理还需要 Tokio 在运行。要继续验证文件读写，见 [Rust 快速开始](quickstart-rust.zh-CN.md#创建并使用沙箱)。查看方法签名请用 [Rust API 参考](https://docs.rs/goldenhoop-client/0.1.0-beta.4/goldenhoop_client/)。
+正常情况下，终端会显示 `ready`。示例先保存 `run` 的返回值，等 `lease.close().await` 释放沙箱后再检查执行结果。这样命令报错时仍能等到资源释放。直接丢弃 `lease` 时，后台清理还需要 Tokio 在运行。要继续验证文件读写，见 [Rust 快速开始](quickstart-rust.zh-CN.md#创建并使用沙箱)。查看方法签名请用 [Rust API 参考](https://docs.rs/goldenhoop-client/0.1.0-beta.5/goldenhoop_client/)。
 
 ## Python
 
-使用 Python 3.11 或更高版本，在虚拟环境里安装 [PyPI 上的 SDK](https://pypi.org/project/goldenhoop/0.1.0b4/)。服务版本 `0.1.0-beta.4` 在 PyPI 上的写法是 `0.1.0b4`。
+使用 Python 3.11 或更高版本，在虚拟环境里安装 [PyPI 上的 SDK](https://pypi.org/project/goldenhoop/0.1.0b5/)。服务版本 `0.1.0-beta.5` 在 PyPI 上的写法是 `0.1.0b5`。
 
 ```bash
 python3 -m venv .venv
-.venv/bin/python -m pip install 'goldenhoop==0.1.0b4'
+.venv/bin/python -m pip install 'goldenhoop==0.1.0b5'
 ```
 
 在 Windows PowerShell 中：
 
 ```powershell
 py -3 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install 'goldenhoop==0.1.0b4'
+.\.venv\Scripts\python.exe -m pip install 'goldenhoop==0.1.0b5'
 ```
 
 把下面的代码存为 `probe.py`。在设置了以上四个变量的终端运行 `.venv/bin/python probe.py`；Windows 用 `.\.venv\Scripts\python.exe probe.py`。
