@@ -10,12 +10,14 @@ The desktop runs on a Linux server. From Windows, you can edit a document, run p
 
 ## Connect from Windows
 
+**Running both a cluster and a desktop?** Open **Connection details** in the installer. Each instance has its own address and token. Forward the desktop port and sign in to the [desktop console](http://127.0.0.1:17892/console/#workspaces) with the desktop token.
+
 Open the HTTPS desktop link if your administrator provided one. By default the service listens on the server's loopback interface. To reach it from Windows, forward the port over SSH.
 
 In **Windows PowerShell**, replace `user@linux-host` with your Linux SSH login and hostname. Keep the terminal open once connected.
 
 ```powershell
-ssh -N -L 127.0.0.1:17892:127.0.0.1:17892 user@linux-host
+ssh -N -L 127.0.0.1:17892:127.0.0.1:17892 -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 user@linux-host
 ```
 
 1. In Windows, open the [desktop page](http://127.0.0.1:17892/desktop/). A browser running directly on the server can use the same link without the tunnel.

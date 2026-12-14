@@ -34,7 +34,7 @@ On the server itself, use the URL from the installation summary. If your adminis
 A server address starting with `127.0.0.1` points back to the server itself. To reach it from Windows, start a tunnel in **PowerShell on Windows**. Replace `user@linux-host` with your SSH login and hostname.
 
 ```powershell
-ssh -N -L 127.0.0.1:18080:127.0.0.1:18080 user@linux-host
+ssh -N -L 127.0.0.1:18080:127.0.0.1:18080 -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 user@linux-host
 ```
 
 Leave that window open after logging in. SSH waits quietly while the tunnel is active. On Windows, open [http://127.0.0.1:18080/console/](http://127.0.0.1:18080/console/).

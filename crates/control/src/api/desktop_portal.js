@@ -1,4 +1,4 @@
-import { binding, check, provision, state, until, uuid } from "./provision.js";
+import { binding, check, desktopTransitionMs, provision, state, until, uuid } from "./provision.js";
 const byId = id => document.getElementById(id);
 const workspace = byId("workspace"), token = byId("token"), viewer = byId("viewer"), status = byId("status");
 const root = new URL("../", location.href);
@@ -59,7 +59,7 @@ async function perform(action) {
     if (s.phase === next && (sleep || s.generation === before.generation+1)) return s;
     check(s.phase === transit, "操作没有完成：" + describe(s));
     status.textContent = describe(s);
-  }));
+  }, desktopTransitionMs));
 }
 const buttons = [...document.querySelectorAll("button")];
 for (const button of buttons) button.addEventListener("click", async () => {

@@ -193,9 +193,10 @@ impl NativeEngine {
 
     pub(super) async fn wait_ready(
         &self,
-        id: Uuid,
+        initial: &VmJournal,
         child: Option<tokio::process::Child>,
     ) -> Result<RuntimeHandle> {
+        let id = initial.owner.sandbox_id;
         if let Some(child) = child {
             let pid = child
                 .id()
@@ -217,7 +218,14 @@ impl NativeEngine {
                 },
             );
         }
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
+        // Restores additionally verify the sealed checkpoint before preparing
+        // a new disk. The original absolute sandbox expiry still takes priority.
+        let wait = if initial.restore.is_some() {
+            Duration::from_secs(240)
+        } else {
+            Duration::from_secs(120)
+        };
+        let deadline = tokio::time::Instant::now() + wait;
         loop {
             let record = self.load(id)?;
             if record.expired()? {

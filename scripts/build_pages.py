@@ -390,7 +390,7 @@ def desktop_access(chinese, page, target):
     platforms = []
     for system, language, app in (("Windows", "powershell", "PowerShell"), ("macOS", "bash", "Terminal"),
                                   ("Linux", "bash", "终端" if chinese else "Terminal")):
-        shell = "ssh -N -L 127.0.0.1:17892:127.0.0.1:17892 user@linux-host\n"
+        shell = "ssh -N -L 127.0.0.1:17892:127.0.0.1:17892 -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 user@linux-host\n"
         platforms.append((system, "os-" + system.lower(), code_block(shell, language, chinese, app)))
     guide = nav_link(page, target, "如何登录和恢复桌面" if chinese else "Sign in and resume", "windows")
     return (f'<section class="gh-section" id="remote-desktop"><h2>{title}</h2><p>{help_text}</p>'

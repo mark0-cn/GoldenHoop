@@ -37,7 +37,7 @@ $env:GOLDENHOOP_PROFILE = Read-Host 'Profile'
 $env:GOLDENHOOP_IMAGE = Read-Host 'Image'
 ```
 
-Use HTTPS for a remote endpoint. If the API only listens on the server's loopback interface, run `ssh -N -L 127.0.0.1:18080:127.0.0.1:18080 user@server` in a second terminal, replacing `user@server` with your SSH login. Keep it open and use `http://127.0.0.1:18080` as the endpoint. The SDKs accept plain HTTP only on loopback; they reject embedded URL credentials and do not follow redirects or pick up environment proxies.
+Use HTTPS for a remote endpoint. If the API only listens on the server's loopback interface, run `ssh -N -L 127.0.0.1:18080:127.0.0.1:18080 -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 user@server` in a second terminal, replacing `user@server` with your SSH login. Keep it open and use `http://127.0.0.1:18080` as the endpoint. The SDKs accept plain HTTP only on loopback; they reject embedded URL credentials and do not follow redirects or pick up environment proxies.
 
 The first request is read-only. Run `goldenhoop profiles` if you have the CLI, or use curl from Bash:
 

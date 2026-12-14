@@ -37,7 +37,7 @@ $env:GOLDENHOOP_PROFILE = Read-Host 'Profile'
 $env:GOLDENHOOP_IMAGE = Read-Host 'Image'
 ```
 
-远程地址请用 HTTPS。如果 API 只监听服务器的回环地址，在另一个终端运行 `ssh -N -L 127.0.0.1:18080:127.0.0.1:18080 user@server`（把 `user@server` 换成你的 SSH 登录地址），保持连接，再将客户端地址设为 `http://127.0.0.1:18080`。Python 和 Rust SDK 只允许本机地址使用明文 HTTP。连接时请使用没有用户名和密码的最终地址。它们会拒绝重定向，也不会自动读取系统代理设置。
+远程地址请用 HTTPS。如果 API 只监听服务器的回环地址，在另一个终端运行 `ssh -N -L 127.0.0.1:18080:127.0.0.1:18080 -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 user@server`（把 `user@server` 换成你的 SSH 登录地址），保持连接，再将客户端地址设为 `http://127.0.0.1:18080`。Python 和 Rust SDK 只允许本机地址使用明文 HTTP。连接时请使用没有用户名和密码的最终地址。它们会拒绝重定向，也不会自动读取系统代理设置。
 
 如果已经安装命令行工具（CLI），用 `goldenhoop profiles` 查看能用的运行环境。也可以在 Bash 里发同一个只读请求：
 

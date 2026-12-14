@@ -1,6 +1,6 @@
 //! Descriptor-bound, verified file transfer with bounded cache windows. A
 //! small userspace buffer alone does not bound cgroup-charged dirty/file cache.
-use sha2::{Digest, Sha256};
+use ring::digest::{Context, SHA256};
 use std::{
     fs::{File, OpenOptions},
     io::{self, Read, Seek, SeekFrom, Write},
@@ -35,6 +35,16 @@ fn discard(file: &File, offset: u64, length: u64) -> io::Result<()> {
     Ok(())
 }
 
+// Request only the next bounded window. Automatic readahead stays disabled
+// so a long scan cannot grow an uncontrolled cgroup-charged cache. This is
+// a hint only. The same descriptor is always read, hashed and length-checked.
+fn prefetch(input: &File, offset: u64, remaining: Option<u64>) {
+    let len = remaining.unwrap_or(WINDOW).min(WINDOW);
+    if len > 0 {
+        let _ = advise(input, offset, len, libc::POSIX_FADV_WILLNEED);
+    }
+}
+
 pub(crate) fn digest(input: File) -> io::Result<(String, u64)> {
     digest_inner(input, None, || Ok(()))
 }
@@ -60,8 +70,9 @@ fn digest_inner(
     // kernel hint; the actual memory boundary still needs the native gate.
     advise(&input, 0, 0, libc::POSIX_FADV_RANDOM)?;
     let start = input.stream_position()?;
+    prefetch(&input, start, expected_size);
     let mut window = 0u64;
-    let mut hash = Sha256::new();
+    let mut hash = Context::new(&SHA256);
     let mut count = 0u64;
     let mut buffer = [0u8; 65536];
     loop {
@@ -78,6 +89,11 @@ fn digest_inner(
         }
         hash.update(&buffer[..read]);
         if count - window >= WINDOW {
+            prefetch(
+                &input,
+                start + count,
+                expected_size.map(|length| length - count),
+            );
             discard(&input, start + window, count - window)?;
             window = count;
         }
@@ -87,7 +103,7 @@ fn digest_inner(
         return Err(invalid("file hash length differs"));
     }
     guard()?;
-    Ok((format!("{:x}", hash.finalize()), count))
+    Ok((hex::encode(hash.finish()), count))
 }
 
 pub(crate) fn copy(
@@ -185,9 +201,10 @@ pub(crate) fn copy_checked(
         return Ok((output, sha));
     }
     advise(&input, 0, 0, libc::POSIX_FADV_RANDOM)?;
-    let mut hash = Sha256::new();
+    let mut hash = Context::new(&SHA256);
     let mut count = 0u64;
     let mut window = 0u64;
+    prefetch(&input, 0, Some(expected_size));
     let mut dirty = false;
     let mut buffer = [0u8; 65536];
     loop {
@@ -212,6 +229,7 @@ pub(crate) fn copy_checked(
             dirty = true;
         }
         if count - window >= WINDOW {
+            prefetch(&input, count, Some(expected_size - count));
             if dirty {
                 output.sync_data()?;
                 discard(&output, window, count - window)?;
@@ -221,7 +239,7 @@ pub(crate) fn copy_checked(
             window = count;
         }
     }
-    let sha256 = format!("{:x}", hash.finalize());
+    let sha256 = hex::encode(hash.finish());
     if count != expected_size || expected_sha.is_some_and(|expected| expected != sha256) {
         return Err(invalid("artifact digest mismatch"));
     }
@@ -243,6 +261,20 @@ pub(crate) fn copy_checked(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sha2::{Digest, Sha256};
+
+    #[test]
+    fn verify_hashes_from_nonzero_offsets_across_cache_windows() {
+        for length in [0, 1, WINDOW - 1, WINDOW, WINDOW + 1, 2 * WINDOW + 7] {
+            let mut file = tempfile::tempfile().unwrap();
+            file.write_all(b"skip").unwrap();
+            let bytes = vec![0x59; length as usize];
+            file.write_all(&bytes).unwrap();
+            file.seek(SeekFrom::Start(4)).unwrap();
+            let expected = format!("{:x}", Sha256::digest(&bytes));
+            assert_eq!(digest_exact(file, length).unwrap(), (expected, length));
+        }
+    }
 
     #[test]
     fn clone_or_stream_keeps_distinct_inodes_and_obeys_source_and_cancellation_fences() {

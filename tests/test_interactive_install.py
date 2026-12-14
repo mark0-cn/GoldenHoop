@@ -1083,7 +1083,7 @@ unused_refresh() {"""), encoding="utf-8", newline="\n")
         self.assertIn("管理中心", existing)
         self.assertIn("单机沙箱", existing)
         self.assertIn("127.0.0.1:18080/console/", existing)
-        self.assertIn("ssh -N -L 127.0.0.1:18080:127.0.0.1:18080", existing)
+        self.assertIn("ssh -N -L 127.0.0.1:18080:127.0.0.1:18080 -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 user@linux-host", existing)
         self.assertNotIn("127.0.0.1:17892/desktop/", existing)
         self.assertEqual(record.read_bytes(), b"private-token")
 

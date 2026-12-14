@@ -12,6 +12,68 @@ from uuid import uuid4
 from playwright.sync_api import expect, sync_playwright
 
 
+def console_states(browser, assets, server_url, token):
+    """Exercise the same Cloud desktops route on cluster, starting and ready instances."""
+    from playwright.sync_api import expect
+    from urllib.parse import urlsplit
+
+    page = browser.new_page()
+    files = {"": "console.html", "app.js": "console.js", "app.css": "console.css",
+             "ui.js": "console_ui.js", "evaluation.js": "console_evaluation.js",
+             "quota.js": "console_quota.js", "provision.js": "desktop_provision.js"}
+    unexpected = []
+    requests = []
+    native = {"id": "local-firecracker", "availability": "available", "capabilities": ["memory_snapshot"]}
+    instance = str(uuid4())
+
+    def reply(route):
+        req = route.request
+        url = urlsplit(req.url)
+        if not req.url.startswith(server_url) or req.method != "GET":
+            unexpected.append((url.path, req.method))
+            return route.abort()
+        if url.path.startswith("/console/"):
+            path = assets / files[url.path[len("/console/"):]]
+            mime = {".js": "text/javascript", ".css": "text/css", ".html": "text/html"}[path.suffix]
+            return route.fulfill(path=path, content_type=mime + "; charset=utf-8")
+        if url.path == "/favicon.ico":
+            return route.fulfill(status=404)
+        assert req.headers.get("authorization") == "Bearer " + token
+        requests.append(url.path)
+        if url.path == "/healthz":
+            return route.fulfill(json={"version":"test", "installation_id":instance, "worker_ready":ready})
+        if url.path == "/v1/profiles":
+            return route.fulfill(json=profiles)
+        if url.path == "/v1/workspaces":
+            return route.fulfill(json={"items":[]})
+        if url.path == "/desktop/defaults.json":
+            return route.fulfill(json={"image":"sha256:" + "a" * 64})
+        unexpected.append((url.path, req.method))
+        return route.abort()
+
+    page.route("**/*", reply)
+    try:
+        for ready, profiles, expected in [
+            (True, [{"id":"kubernetes-gvisor", "availability":"available", "capabilities":[]}], "17892/desktop/"),
+            (False, [], "运行环境尚未就绪"),
+            (True, [dict(native, capabilities=["commands"])], "休眠检查未通过"),
+            (True, [native], "还没有云电脑"),
+        ]:
+            requests.clear()
+            page.goto(server_url + "console/#workspaces")
+            page.locator("#secret").fill(token)
+            page.locator("#authenticate button").click()
+            expect(page.locator("#content")).to_contain_text(expected)
+            can_create = profiles == [native] and ready
+            assert page.locator("#create").is_visible() == can_create
+            assert ("/desktop/defaults.json" in requests) == can_create
+            assert token not in page.locator("body").inner_text()
+            assert not unexpected
+            page.locator("#logout").click()
+    finally:
+        page.close()
+
+
 def exercise(channel):
     assets = Path(__file__).resolve().parents[1] / "crates/control/src/api"
     static = {"": ("html", "text/html; charset=utf-8"), "app.js": ("js", "application/javascript"),
@@ -95,6 +157,7 @@ def exercise(channel):
                 try:
                     page = browser.new_page()
                     url = f"http://127.0.0.1:{server.server_port}/desktop/"
+                    console_states(browser, assets, url.removesuffix("desktop/"), token)
                     page.goto(url)
                     status = page.locator("#status")
                     page.locator("#token").fill(token)
