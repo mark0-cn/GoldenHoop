@@ -272,6 +272,62 @@ button[aria-busy=true]::after { margin-inline-start:7px; }
 .elapsed { font-variant-numeric:tabular-nums; white-space:nowrap; border-left:1px solid #ffffff60; padding-left:12px; color:#ffdf8a; }
 .badge.in-progress { display:inline-flex; gap:6px; align-items:center; }
 .badge.in-progress::before { border-bottom-color:#e2ad35; }
+.key-layout {display:grid;align-items:start;grid-template-columns:minmax(260px, .85fr) minmax(0,1.55fr);gap:16px;}
+.key-layout > .box {min-width:0;}
+.key-list {display:grid;gap:14px;}
+.key-list .box.table {padding:0;}
+.key-list .workspace-history {margin-top:2px;}
+.key-list .workspace-history form {margin-top:12px;}
+.key-list td, .key-list th {padding:12px 10px;}
+.key-list small,.key-issue small {line-height:1.6;}
+@container (max-width:870px) {
+  .key-layout {grid-template-columns:minmax(0,1fr);}
+  .key-list {order:-1;}
+}
+.monitored-node, .pool-intro, .warm-pool, .skill-intro, .cluster-work, .overview-monitor { display:grid; align-content:start; gap:14px; min-width:0; }
+.monitored-node h3,.warm-pool .box-name { overflow-wrap:anywhere; }
+.node-meters,.launch-room,.skill-items { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:24px; }
+.node-meter { min-width:0; font-variant-numeric:tabular-nums; }
+.node-meter progress {display:block; width:100%; height:8px; margin:7px 0; appearance:none; border:0; background:#e7eeec; border-radius:8px; overflow:hidden; }
+.node-meter progress::-webkit-progress-bar { background:#e7eeec; }
+.node-meter progress::-webkit-progress-value { background:#217a65; border-radius:8px; }
+.node-meter progress::-moz-progress-bar { background:#217a65; }
+.node-meter progress.near-limit::-webkit-progress-value {background:#c25522;}
+.node-meter progress.near-limit::-moz-progress-bar {background:#c25522;}
+.node-meter strong { color:#183f38; }
+.node-facts { display:flex; flex-wrap:wrap; align-items:center; gap:8px 24px; padding-top:14px; border-top:1px solid var(--border); }
+.node-facts > * { font-size:14px; font-variant-numeric:tabular-nums; }
+.overview-monitor .node-meters { grid-template-columns:minmax(0,1fr); gap:12px; }
+.overview-monitor .node-meter { display:grid; gap:3px; }
+.overview-monitor .node-meter .quota-label { display:flex; flex-wrap:nowrap; }
+.overview-monitor progress { margin:2px 0; height:6px; }
+.overview-monitor small { font-size:12px; }
+.launch-room { grid-template-columns:repeat(2,minmax(0,1fr)); }
+.launch-room .fact strong { font-size:25px; line-height:1.25; color:#1a4e43; }
+.launch-room .fact + .fact { border-inline-start:1px solid var(--border); padding-inline-start:24px; }
+.skill-prompt { margin:0; padding:16px; background:#f3f7f6; color:#183f38; border:1px solid #dce7e4; border-radius:9px; overflow-wrap:anywhere; user-select:all; line-height:1.8; }
+.skill-link {color:#145c4f; font-size:14px; font-weight:600; text-decoration:none; justify-self:start;}
+.skill-link:hover {text-decoration:underline;}
+.skill-intro > .actions {gap:15px;}
+.skill-items {grid-template-columns:repeat(auto-fit,minmax(min(310px,100%),1fr));gap:14px;}
+.skill-item {display:flex;flex-direction:column;align-items:stretch;gap:6px;padding:18px;border-radius:12px;border:1px solid var(--border);background:white;}
+.skill-item h3 {font-size:16px;}
+.skill-item p {color:var(--muted);font-size:14px;line-height:1.65;margin-bottom:auto;padding-bottom:10px;}
+.skill-item .example {color:#1b5248;font-size:14px;}
+@container (max-width:740px) {
+  .node-meters {grid-template-columns:minmax(0,1fr); gap:12px;}
+  .node-meter .quota-label {display:flex;flex-wrap:nowrap;}
+  .launch-room {gap:14px;}
+  .launch-room .fact + .fact {padding-inline-start:14px;}
+  .node-facts {gap:8px 16px;}
+  .monitored-node .section-title {align-items:flex-start;}
+}
+@media (max-width:560px) {
+  .skill-intro .primary { width:100%; }
+  .node-facts {display:grid; grid-template-columns:1fr 1fr;}
+  .monitored-node .section-title .actions { flex:1 1 100%; }
+  .warm-pool .actions button { flex:1 1 auto; }
+}
 .cluster-profile, .observer-message { display:grid; gap:16px; }
 .cluster-profile .section-title { justify-content:flex-start; }
 .cluster-profile .section-title small { margin-left:auto; }

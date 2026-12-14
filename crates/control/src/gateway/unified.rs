@@ -1,6 +1,8 @@
 //! A single administrative view over independently authorized local services.
 //! Route creates by pinned runtime, and existing resources by their actual
 //! owner. A missing or ambiguous lookup must never trigger a second write.
+mod activity;
+mod keys;
 mod scheduling;
 use super::*;
 use goldenhoop_control::http::BearerAuth;
@@ -14,7 +16,7 @@ const MAX_JSON: usize = 16 * 1024 * 1024;
 const UNAVAILABLE: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
 type Sender = hyper::client::conn::http1::SendRequest<Body>;
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Unified {
     id: Uuid,
@@ -27,7 +29,7 @@ pub(super) struct Unified {
     pub(super) routing: Option<goldenhoop_store::Store>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Member {
     port: u16,
@@ -109,8 +111,28 @@ impl Member {
     }
 
     async fn get(&self, path: &str) -> Result<Value, StatusCode> {
+        self.exchange(Method::GET, path, None).await
+    }
+
+    async fn exchange<T: serde::de::DeserializeOwned>(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Vec<u8>>,
+    ) -> Result<T, StatusCode> {
         let mut sender = open(self.port).await?;
-        let mut req = self.request(Method::GET, path)?;
+        let mut req = self.request(method, path)?;
+        if let Some(bytes) = body {
+            *req.body_mut() = Body::from(bytes);
+            req.headers_mut().insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/json"),
+            );
+            req.headers_mut().insert(
+                "idempotency-key",
+                HeaderValue::from_str(&Uuid::new_v4().to_string()).map_err(|_| OFFLINE)?,
+            );
+        }
         self.authorize(&mut sender, req.headers_mut()).await?;
         let res = response(&mut sender, req).await?;
         if !res.status().is_success() {
@@ -124,7 +146,7 @@ impl Member {
             return Err(UNAVAILABLE);
         }
         if res.status() == StatusCode::NO_CONTENT {
-            return Ok(Value::Null);
+            return serde_json::from_value(Value::Null).map_err(|_| OFFLINE);
         }
         let body = timeout(
             START,
@@ -250,24 +272,30 @@ impl Unified {
     async fn read_all(&self, path: &str) -> Result<Vec<Value>, StatusCode> {
         futures_util::future::try_join_all(self.members.iter().map(|m| m.get(path)))
             .await
-            .map_err(|_| UNAVAILABLE)
-    }
-
-    pub(super) fn scheduled(&self) -> bool {
-        self.kubernetes_only
+            .map_err(|e| {
+                if e == FORBIDDEN {
+                    FORBIDDEN
+                } else {
+                    UNAVAILABLE
+                }
+            })
     }
 
     async fn inventory(&self, config: &Config) -> Result<Value, StatusCode> {
         let mut ready = false;
         let mut list = Vec::new();
+        let allowed: Vec<_> = config
+            .instances
+            .iter()
+            .filter(|i| self.member(i.port).is_some())
+            .collect();
         let health = futures_util::future::join_all(
-            config
-                .instances
+            allowed
                 .iter()
                 .map(async |i| self.member(i.port).ok_or(OFFLINE)?.get("/healthz").await),
         )
         .await;
-        for (instance, report) in config.instances.iter().zip(health) {
+        for (instance, report) in allowed.into_iter().zip(health) {
             let member = self.member(instance.port).ok_or(OFFLINE)?;
             let data = report.ok();
             let live = data.is_some();
@@ -285,7 +313,7 @@ impl Unified {
     pub(super) async fn route(
         &self,
         config: &Config,
-        mut req: Request<Body>,
+        req: Request<Body>,
         limit: Arc<Semaphore>,
     ) -> Result<Response, StatusCode> {
         let path = req.uri().path().to_owned();
@@ -326,12 +354,42 @@ impl Unified {
         if public_desktop && !req.headers().contains_key(header::AUTHORIZATION) {
             return forward(req, desktop()?, limit, None, false).await;
         }
-        if !self.authenticated(req.headers()) {
-            return Err(StatusCode::UNAUTHORIZED);
-        }
         if req.headers().contains_key(header::COOKIE) {
             return Err(FORBIDDEN);
         }
+        let admin = self.authenticated(req.headers());
+        if admin && matches!(parts.as_slice(), ["v1", "api-keys"] | ["v1", "api-keys", _]) {
+            return self.manage_keys(req).await;
+        }
+        if admin && get && path == "/v1/activity" {
+            return self.activity(req.uri()).await;
+        }
+        // A scoped request is served by a copy with *only* delegated
+        // credentials. None of the routes below can borrow an admin member.
+        if !admin {
+            let delegated = self.delegated(req.headers(), req.method(), &path).await?;
+            return delegated.route_member(config, req, limit).await;
+        }
+        self.route_member(config, req, limit).await
+    }
+
+    async fn route_member(
+        &self,
+        config: &Config,
+        mut req: Request<Body>,
+        limit: Arc<Semaphore>,
+    ) -> Result<Response, StatusCode> {
+        let path = req.uri().path().to_owned();
+        let get = req.method() == Method::GET;
+        let parts: Vec<_> = path.trim_start_matches('/').split('/').collect();
+        let instance = |kind| {
+            config
+                .instances
+                .iter()
+                .find(|i| i.kind == kind && self.member(i.port).is_some())
+                .ok_or(FORBIDDEN)
+        };
+        let desktop = || instance(Kind::Desktop);
         if get && path == "/healthz" {
             return Ok(Json(self.inventory(config).await?).into_response());
         }
@@ -435,7 +493,13 @@ impl Unified {
             ["v1", "workspaces", ..] | ["desktop", "defaults.json"] => desktop()?.port,
             ["v1", "nodes"] => {
                 instance(Kind::Cluster)
-                    .or_else(|_| config.instances.first().ok_or(OFFLINE))?
+                    .or_else(|_| {
+                        config
+                            .instances
+                            .iter()
+                            .find(|i| self.member(i.port).is_some())
+                            .ok_or(FORBIDDEN)
+                    })?
                     .port
             }
             ["v1", "sandboxes" | "sandbox-pools"] if req.method() == Method::POST => {

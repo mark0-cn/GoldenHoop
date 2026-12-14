@@ -4,6 +4,8 @@ use super::*;
 use crate::security::Principal;
 use axum::Extension;
 use serde_json::Value;
+mod monitor;
+use monitor::NodeMetrics;
 
 #[derive(Default, serde::Serialize, utoipa::ToSchema)]
 pub(crate) struct NodeList {
@@ -76,6 +78,13 @@ struct Node {
     capacity_tier: Option<String>,
     estimate: Option<CapacityEstimate>,
     pressure: Vec<String>,
+    /// All three kubelet pressure conditions are explicitly known.
+    #[schema(required = false)]
+    pressure_known: bool,
+    #[schema(required = false)]
+    monitor_state: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    metrics: Option<NodeMetrics>,
     ready: bool,
     cordoned: bool,
     cpu: Option<String>,
@@ -164,6 +173,15 @@ fn observation(entry: &Value) -> Result<Node, ApiError> {
     });
     // A cordon, taint or lost health signal can postdate a high-capacity
     // label. Unknown pressure is insufficient for speculative allocation.
+    let pressure_known = status["conditions"].as_array().is_some_and(|rows| {
+        ["MemoryPressure", "DiskPressure", "PIDPressure"]
+            .iter()
+            .all(|name| {
+                rows.iter().any(|c| {
+                    c["type"] == *name && matches!(c["status"].as_str(), Some("True" | "False"))
+                })
+            })
+    });
     let accepts_standby = status["conditions"].as_array().is_some_and(|rows| {
         ["MemoryPressure", "DiskPressure", "PIDPressure"]
             .iter()
@@ -181,27 +199,38 @@ fn observation(entry: &Value) -> Result<Node, ApiError> {
         .map(str::to_owned)
         .collect();
     let estimate = estimate(entry);
-    let usage =
-        entry["metadata"]["labels"]["goldenhoop.dev.node-restriction.kubernetes.io/capacity-usage"]
-            .as_str()
-            .and_then(|sample| {
-                let mut pieces = sample.split('.');
-                let at = pieces.next()?.parse::<i64>().ok()?;
-                let cpu = pieces.next()?.parse().ok()?;
-                let ram = pieces.next()?.parse().ok()?;
-                let cpu_limit = pieces.next()?.parse().ok()?;
-                let ram_limit = pieces.next()?.parse().ok()?;
-                (pieces.next().is_none() && cpu_limit > 0 && ram_limit > 0 && sample_is_fresh(at))
-                    .then_some(Usage {
-                        count: 1,
-                        cpu,
-                        ram,
-                        cpu_limit,
-                        ram_limit,
-                    })
-            });
+    let sample = &entry["metadata"]["labels"]["goldenhoop.dev.node-restriction.kubernetes.io/capacity-usage"];
+    let usage = sample.as_str().and_then(|sample| {
+        let mut pieces = sample.split('.');
+        let at = pieces.next()?.parse::<i64>().ok()?;
+        let cpu = pieces.next()?.parse().ok()?;
+        let ram = pieces.next()?.parse().ok()?;
+        let cpu_limit = pieces.next()?.parse().ok()?;
+        let ram_limit = pieces.next()?.parse().ok()?;
+        (pieces.next().is_none() && cpu_limit > 0 && ram_limit > 0 && sample_is_fresh(at))
+            .then_some((
+                at,
+                Usage {
+                    count: 1,
+                    cpu,
+                    ram,
+                    cpu_limit,
+                    ram_limit,
+                },
+            ))
+    });
+    let metrics = usage.and_then(|(at, usage)| NodeMetrics::reported(usage, at));
     Ok(Node {
-        usage,
+        pressure_known,
+        monitor_state: if metrics.is_some() {
+            "active"
+        } else if !sample.is_null() {
+            "unavailable"
+        } else {
+            "disabled"
+        },
+        metrics,
+        usage: usage.map(|(_, usage)| usage),
         accepts_standby,
         capacity_tier: estimate.as_ref().and_then(|_| {
             entry["metadata"]["labels"]["goldenhoop.dev.node-restriction.kubernetes.io/capacity"]
@@ -345,6 +374,10 @@ async fn inventory(details: bool) -> Result<Json<NodeList>, HttpError> {
         .build()
         .map_err(|_| unavailable())?;
     let url = base.join("api/v1/nodes").map_err(|_| unavailable())?;
+    let local = tokio::fs::read_to_string(dir.join("local-node-uid"))
+        .await
+        .ok()
+        .and_then(|s| s.trim().parse::<Uuid>().ok());
     let mut cursor = String::new();
     let mut items = Vec::new();
     for _ in 0..40 {
@@ -370,7 +403,11 @@ async fn inventory(details: bool) -> Result<Json<NodeList>, HttpError> {
             return Err(unavailable().into());
         }
         for item in page["items"].as_array().ok_or_else(unavailable)? {
-            items.push(observation(item)?);
+            let mut node = observation(item)?;
+            if let Some(uid) = local {
+                monitor::attach(&mut node, item, uid, details).await;
+            }
+            items.push(node);
         }
         let next = page["metadata"]["continue"].as_str().unwrap_or("");
         if next.is_empty() {

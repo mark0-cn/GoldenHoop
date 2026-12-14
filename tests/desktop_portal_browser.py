@@ -51,6 +51,8 @@ def panel_navigation(page, server_url, token):
                 capabilities=["commands"],max_ttl_seconds=3600,
                 max_resources=dict(cpu_millis=2000,memory_bytes=2**30,pids=256)),
                 dict(id="local-firecracker",availability="available",capabilities=["memory_snapshot"])])
+        if path=="/v1/nodes":
+            return route.fulfill(json={"enabled":False,"items":[]})
         if path=="/v1/overview":
             return route.fulfill(json={"quota":dict(status,aggregate=True),"pools":[status],"observations":[{}]})
         if path in ("/v1/sandboxes","/v1/templates","/desktop/defaults.json"):
@@ -123,12 +125,18 @@ def inventory_flows(page, server_url, token):
 
     source,target,current,used,sleeping=(str(uuid4()) for _ in range(5))
     phase='hibernating'
+    retired=dict(id=str(uuid4()),spec=dict(template=dict(profile="local-firecracker"),idle_replicas=2),
+                 claimed=1,ready=0,collecting=1,starting=0,created_at="2026-01-01T00:00:00Z",retired_at="2026-01-01T00:02:00Z")
     def snapshot(snapshot_id,sandbox):
         return dict(id=snapshot_id,source_sandbox_id=sandbox,kind="memory_and_disk",state="ready",
                     cleanup="pending",created_at="2026-01-01T00:00:00Z")
     observed={"enabled":True,"server_version":"v1.36.7+k3s1","namespace":"workloads",
               "items":[dict(name="worker-a",ready=True,cordoned=False,cpu="1500m",memory="1048576Ki",
-                            pod_limit="110",pressure=[],desktop_pool=True,handlers=["runsc-loopback"])]}
+                            pod_limit="110",pressure=[],pressure_known=True,desktop_pool=True,handlers=["runsc-loopback"],
+                            capacity_tier="medium",monitor_state="active",
+                            metrics=dict(cpu_millis=500,cpu_total_millis=2000,memory_used_bytes=2**30,
+                                         memory_total_bytes=2**31,disk_used_bytes=2**30,disk_total_bytes=4*2**30,
+                                         kvm_available=True,source="host",sampled_at="2026-01-01T00:00:00Z"))]}
     def serve(route):
         req=route.request
         path=urlsplit(req.url).path
@@ -136,6 +144,10 @@ def inventory_flows(page, server_url, token):
             return route.fallback()
         assert req.url.startswith(server_url) and req.headers.get("authorization")=="Bearer "+token
         assert req.method=="GET"
+        if path=="/v1/api-keys":
+            return route.fulfill(json={"items":[]})
+        if path=="/v1/activity":
+            return route.fulfill(json={"items":[dict(sequence=2,actor="api_key",action="read",phase="completed",timestamp="2026-01-01T00:00:00Z",http_status=200)],"next_before":None})
         if path=="/v1/snapshots":
             return route.fulfill(json={"items":[snapshot(used,source),snapshot(sleeping,current)]})
         if path=="/v1/workspaces":
@@ -148,7 +160,7 @@ def inventory_flows(page, server_url, token):
         if path=="/v1/nodes":
             return route.fulfill(json=observed)
         if path=="/v1/sandbox-pools":
-            return route.fulfill(json={"items":[]})
+            return route.fulfill(json={"items":[retired]})
         if path=="/i/17893/v1/quota":
             return route.fulfill(json={"available":dict(cpu_millis=2000,memory_bytes=2**31,pids=512,sandboxes=2)})
         return route.fallback()
@@ -191,15 +203,55 @@ def inventory_flows(page, server_url, token):
     expect(main).to_contain_text("1.5 核")
     expect(main).to_contain_text("1.0 GiB")
     expect(main).to_contain_text("worker-a")
+    expect(main).to_contain_text("资源压力 正常")
+    expect(main).to_contain_text("KVM 可用")
+    expect(main.locator(".node-meter progress")).to_have_count(3)
+    expect(main.locator(".node-meter").first).to_contain_text("25%")
+    expect(main).not_to_contain_text(retired['id'][:8])
     main.get_by_text("查看节点",exact=True).click()
     expect(page.locator("#dialogTitle")).to_contain_text("worker-a")
     page.keyboard.press("Escape")
     expect(page.locator("#panel")).to_be_hidden()
+    observed['items'][0].update(pressure_known=False,metrics=None,monitor_state="unavailable")
+    page.locator("#refresh").click()
+    expect(main).to_contain_text("资源压力 状态未知")
+    expect(main).to_contain_text("监控数据暂不可用")
+    expect(main).not_to_contain_text("KVM 可用")
     observed.update(enabled=False,items=[])
     page.locator("#refresh").click()
     expect(main).to_contain_text("尚未接入节点信息")
     expect(main).not_to_contain_text("worker-a")
     expect(main).to_contain_text("工作负载")
+    page.evaluate("location.hash='pools'")
+    expect(main.locator(".warm-pool")).to_contain_text("停用中")
+    expect(main.get_by_role("button",name="停用",exact=True)).to_have_count(0)
+    retired["collecting"]=0
+    expect(main.locator(".warm-pool")).to_have_count(0,timeout=8500)
+    expect(main.locator(".workspace-history summary")).to_contain_text("已停用")
+    main.locator(".workspace-history summary").click()
+    expect(main).to_contain_text("已释放")
+    expect(main).to_contain_text("1 次")
+    page.evaluate("location.hash='keys'")
+    expect(main).to_contain_text("已签发的密钥")
+    expect(main).not_to_contain_text("管理哪套服务的密钥")
+    expect(main.locator(".key-issue")).to_contain_text("全部资源")
+    page.evaluate("location.hash='audit'")
+    expect(main).to_contain_text("已完成")
+    expect(main).not_to_contain_text("查看哪套服务的记录")
+    page.evaluate("location.hash='skill'")
+    expect(main).to_contain_text("复制安装提示")
+    expect(main.locator(".skill-items")).to_contain_text("Python")
+    assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+    page.evaluate("Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async(text)=>window.copied=text}})")
+    main.get_by_text("复制安装提示",exact=True).click()
+    text=page.evaluate("window.copied")
+    assert server_url+"console/skills/goldenhoop/SKILL.md" in text and token not in text
+    page.evaluate("history.replaceState(null,'','/i/17893/console/?private=omit#skill')")
+    page.locator("#refresh").click()
+    expect(main.locator(".skill-prompt")).to_contain_text("/i/17893/console/skills/goldenhoop/SKILL.md")
+    main.get_by_text("复制安装提示",exact=True).click()
+    text=page.evaluate("window.copied")
+    assert "private" not in text and "#skill" not in text and token not in text
 
 
 def console_states(browser, assets, server_url, token):
@@ -209,7 +261,7 @@ def console_states(browser, assets, server_url, token):
 
     page = browser.new_page()
     files = {"": "console.html", "app.js": "console.js", "app.css": "console.css", "xterm.css":"vendor/xterm/xterm.css",
-             "ui.js": "console_ui.js", "panels.js": "console_panels.js", "inventory.js": "console_inventory.js", "evaluation.js": "console_evaluation.js",
+             "ui.js": "console_ui.js", "panels.js": "console_panels.js", "inventory.js": "console_inventory.js", "skill.js": "console_skill.js", "evaluation.js": "console_evaluation.js",
              "quota.js": "console_quota.js", "choices.js": "console_choices.js",
              "provision.js": "desktop_provision.js"}
     unexpected = []

@@ -114,9 +114,10 @@ def ports(addr, current):
     raise ValueError("HTTPS ports 443, 8443 and 9443 are occupied")
 
 
-def unit(folder):
+def unit(folder, *, legacy=False):
     state=""
-    if (folder/"access.json").is_file() and read_config(folder).get("unified",{}).get("kubernetes_only"):
+    group = read_config(folder).get("unified") if (folder/"access.json").is_file() else None
+    if group and (not legacy or group.get("kubernetes_only")):
         state=("StateDirectory=goldenhoop-console\nStateDirectoryMode=0700\n"
                "Environment=GOLDENHOOP_DATABASE=/var/lib/goldenhoop-console/routing.db\n")
     return f"""[Unit]
@@ -164,7 +165,7 @@ def state():
     folder = ROOT / saved["active"]
     protected(folder, folder=True)
     protected(UNIT)
-    need(UNIT.read_bytes() == unit(folder), "The installed unit differs from the managed unit")
+    need(UNIT.read_bytes() in (unit(folder),unit(folder,legacy=True)), "The installed unit differs from the managed unit")
     for file in ("access.json", "cert.pem", "key.pem", "goldenhoopd"):
         protected(folder / file)
         need(sha(folder / file) == saved["files"][file], f"Managed gateway file changed: {file}")

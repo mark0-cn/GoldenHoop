@@ -463,9 +463,7 @@ pub(super) async fn run(
     if check {
         return Ok(());
     }
-    if let Some(group) = config.unified.as_mut()
-        && group.scheduled()
-    {
+    if let Some(group) = config.unified.as_mut() {
         group.routing = Some(metadata.open_api().await?);
     }
     let listener = TcpListener::bind(config.bind).await?;

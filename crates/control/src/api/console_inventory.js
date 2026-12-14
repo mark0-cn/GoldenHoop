@@ -19,7 +19,94 @@ function facts(rows) {
     group("fact",element("small",label),typeof value==="string"?element("span",value):value)));
 }
 
-export function clusterInventory(nodes,{button,openPanel,copyButton,refresh}) {
+function meter(title,used,total,format,extra="") {
+  const row=group("node-meter");
+  const valid=Number.isFinite(used) && used>=0 && Number.isFinite(total) && total>0;
+  const percent=valid ? Math.round(used*1000/total)/10 : null;
+  row.append(group("quota-label",element("span",title),element("strong",valid?percent+"%":"暂无数据")));
+  if (valid) {
+    const bar=element("progress");
+    bar.max=total;bar.value=used;
+    bar.setAttribute("aria-label",title+" 使用率");
+    if (percent>=90) bar.className="near-limit";
+    row.append(bar,element("small",format(used)+" / "+format(total)+extra));
+  }
+  return row;
+}
+
+function schedulable(node) {
+  return node.ready && !node.cordoned && !node.requires_toleration &&
+    node.pressure_known===true && !node.pressure.length;
+}
+
+function desktopSlots(node,quotas) {
+  const m=node.metrics;
+  if (!m?.desktop_installation_id || !Number.isInteger(m.desktop_limit)) return;
+  const q=quotas?.find(i=>i.installation_id===m.desktop_installation_id);
+  if (!q?.available || !q.used) return;
+  const used=q.used.sandboxes;
+  const total=Math.min(m.desktop_limit,q.limits.max_sandboxes,Math.floor(q.limits.cpu_cores),
+    Math.floor(q.limits.memory_gib*2),Math.floor(q.limits.max_pids/256));
+  const available=m.kvm_available==null ? null :
+     !schedulable(node) || !m.kvm_available ? 0 :
+     Math.max(0,Math.min(total-used,q.available.sandboxes,Math.floor(q.available.cpu_millis/1000),
+        Math.floor(q.available.memory_bytes/(512*2**20)),Math.floor(q.available.pids/256),
+        Math.floor((m.cpu_total_millis-m.cpu_millis)/1000),Math.floor((m.memory_total_bytes-m.memory_used_bytes)/(768*2**20))));
+  return {used,total,available};
+}
+
+function pressure(node) {
+  if (node.pressure?.length) return node.pressure.map(p=>pressures[p]||p).join("、");
+  return node.pressure_known?"正常":"状态未知";
+}
+
+function device(node) {
+  const available=node.metrics?.kvm_available;
+  if (available===true) return "可用";
+  if (available===false) return "不可用";
+  return node.kvm!=null?"KubeVirt 配额 "+node.kvm:node.desktop_pool?"未能核实":"未检测";
+}
+
+function utilization(node) {
+  const m=node.metrics;
+  if (!m || node.monitor_state!=="active") {
+    return element("small",node.monitor_state==="unavailable"?"监控数据暂不可用，请稍后刷新。":"尚未启用节点资源采样。");
+  }
+  const cores=v=>number(v/1000)+" 核";
+  return group("node-meters",meter("CPU",m.cpu_millis,m.cpu_total_millis,cores),
+    meter("内存",m.memory_used_bytes,m.memory_total_bytes,bytes),
+    m.disk_total_bytes ? meter("系统盘",m.disk_used_bytes,m.disk_total_bytes,bytes):
+      element("small",m.source==="host"?"系统盘读数暂不可用":"远程采样未提供磁盘数据"));
+}
+
+export function liveCapacity(nodes,quotas,quotaLeft,desktopReady) {
+  const items=nodes?.items||[];
+  const estimate=n=>n.estimate?.cpu_millis===1000 && n.estimate?.memory_mib===1024 && n.capacity_tier!=="unknown";
+  const eligible=items.filter(n=>schedulable(n) && n.handlers?.includes("runsc-loopback"));
+  const report=eligible.filter(estimate);
+  const limit=report.length ? report.reduce((s,n)=>s+n.estimate.slots,0):null;
+  const commands=quotaLeft===0?0:limit!=null && quotaLeft!=null?Math.min(quotaLeft,limit):null;
+  const desktop=items.map(n=>desktopSlots(n,quotas)).find(Boolean);
+  const desktopSummary=desktop ? "名额已占用 "+desktop.used+" / "+desktop.total+"，含预热和回收中的实例" :
+    desktopReady?"暂时无法核实节点上限":"未启用云电脑";
+  const cell=(label,value,hint)=>group("fact",element("small",label),
+    element("strong",value==null?"暂无估算":String(value)),element("small",hint));
+  const area=group("box launch-room",cell("预计还能创建的命令沙箱",commands,quotaLeft==null?"配额暂不可用":"按 1 核、1 GiB 估算，配额剩余 "+quotaLeft),
+    cell("预计还能创建的云电脑",desktopReady?desktop?.available:null,desktopSummary));
+  area.dataset.live="true";
+  return area;
+}
+
+export function overviewMonitor(nodes) {
+  const local=nodes?.items?.find(n=>n.metrics?.source==="host");
+  if (!local) return null;
+  const link=element("a","查看节点 →","skill-link");
+  link.href="#cluster";
+  return group("box overview-monitor",group("section-title",element("h2","节点资源使用率"),link),
+    utilization(local),element("small",local.name+" · "+date(local.metrics.sampled_at)));
+}
+
+export function clusterInventory(nodes,{button,openPanel,copyButton,refresh,quotas}) {
   if (!nodes?.enabled) {
     const failed=nodes?.failed;
     return group("box observer-message",element("h2",failed?"暂时无法读取集群状态":"尚未接入节点信息"),
@@ -29,7 +116,7 @@ export function clusterInventory(nodes,{button,openPanel,copyButton,refresh}) {
   }
   const total=nodes.items.length;
   const ready=nodes.items.filter(n=>n.ready).length;
-  const accepting=nodes.items.filter(n=>n.ready && !n.cordoned && !n.requires_toleration && !n.pressure?.length).length;
+  const accepting=nodes.items.filter(schedulable).length;
   const version=nodes.server_version;
   const distribution=version?.includes("+k3s")?"K3s":"Kubernetes";
   const title=element("h2",distribution+" 集群");
@@ -47,24 +134,35 @@ export function clusterInventory(nodes,{button,openPanel,copyButton,refresh}) {
   const panel=group("box cluster-profile",heading,summary);
   if (identity) heading.append(identity);
   const rows=nodes.items.map(n=>{
-    const blocked=!n.ready?"未就绪":n.cordoned?"已暂停调度":n.requires_toleration?"需容忍污点":n.pressure?.length?"资源紧张":"就绪";
-    const flags=(n.pressure||[]).map(p=>pressures[p]||p);
-    const name=group("box-name",element("strong",n.name),element("small",
-      [n.control_plane?"控制平面":null,n.desktop_pool?"云电脑节点":null].filter(Boolean).join(" · ")||"工作节点"));
-    const state=group("box-state",element("span",blocked,"badge "+(!n.ready?"bad":blocked==="就绪"?"good":"waiting")),
-      flags.length?element("small",flags.join("，")):null);
-    const inspect=button("查看节点",()=>openPanel("节点详情 · "+n.name,
-      facts([["节点状态",blocked],["资源压力",flags.join("，")||"未报告异常"],["Kubelet 版本",n.kubelet_version],
+    const blocked=!n.ready?"未就绪":n.cordoned?"已暂停调度":n.requires_toleration?"调度受限":n.pressure?.length?"资源紧张":"就绪";
+    const tier=({high:"充足",medium:"适中",low:"偏低",blocked:"调度受限",full:"已满"})[n.capacity_tier] ||
+        (n.monitor_state==="disabled"?"未启用采样":"暂不可用");
+    const roles=[n.control_plane?"控制平面":null,n.desktop_pool?"云电脑节点":null].filter(Boolean).join(" · ")||"工作节点";
+    const info=button("查看节点",()=>openPanel("节点详情 · "+n.name,
+      facts([["节点状态",blocked],["资源压力",pressure(n)],["Kubelet 版本",n.kubelet_version],
         ["操作系统",n.os_image],["处理器架构",n.architecture],["容器运行时",n.container_runtime],
         ["可分配 CPU",cpu(n.cpu)],["可分配内存",memory(n.memory)],["Pod 数量上限",n.pod_limit],
-        ["云电脑节点池",n.desktop_pool?"已登记":null],["运行时处理器",n.handlers?.join("，")||"未上报"],
-        ["GPU 配额",n.gpus],["KVM 设备配额",n.kvm]]),
+        ["KVM 设备",device(n)],["运行时处理器",n.handlers?.join("，")||"未上报"],
+        ["GPU 配额",n.gpus],["KubeVirt 设备配额",n.kvm],
+        ["最近采样",n.metrics?date(n.metrics.sampled_at):null]]),
       group("actions",copyButton("复制节点名称",n.name))));
-    return [name,state,cpu(n.cpu),memory(n.memory),n.pod_limit||"—",inspect];
+    const header=group("section-title",group("actions",element("h3",n.name),
+        element("span",blocked,"badge "+(!n.ready?"bad":blocked==="就绪"?"good":"waiting")),element("small",roles)),info);
+    const vm=desktopSlots(n,quotas);
+    const factsRow=group("node-facts",
+      element("span","KVM "+device(n)),
+      vm?element("span","虚拟机名额已占 "+vm.used+" / "+vm.total):null,
+      element("span","空闲程度 "+tier),
+      element("span","资源压力 "+pressure(n)),
+      element("span","Pod 上限 "+(n.pod_limit??"未上报")));
+    return group("box monitored-node",header,utilization(n),factsRow,
+      element("small","Kubernetes 可分配 "+cpu(n.cpu)+" · "+memory(n.memory)+
+        (n.metrics?" · 采样于 "+date(n.metrics.sampled_at):"")));
   });
-  return group("catalog-section",panel,element("h2","节点与资源"),
-    table(["节点名称","状态","可分配 CPU","可分配内存","Pod 上限","操作"],rows,"集群已连接，暂未返回节点。"),
-    element("small","可分配资源是节点能提供给所有 Pod 的总量。正在运行的任务会占用其中一部分。"));
+  const view=group("catalog-section",panel,element("h2","节点与资源"),...rows);
+  if (!total) view.append(group("box empty","集群已连接，暂未返回节点。"));
+  view.dataset.live="true";
+  return view;
 }
 
 const kindNames={rootfs:"系统磁盘快照",volumes:"数据卷快照",memory_and_disk:"内存与磁盘快照"};

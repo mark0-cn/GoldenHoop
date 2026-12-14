@@ -7245,6 +7245,19 @@
               "null"
             ]
           },
+          "metrics": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/NodeMetrics"
+              }
+            ]
+          },
+          "monitor_state": {
+            "type": "string"
+          },
           "name": {
             "type": "string"
           },
@@ -7265,6 +7278,10 @@
             "items": {
               "type": "string"
             }
+          },
+          "pressure_known": {
+            "type": "boolean",
+            "description": "All three kubelet pressure conditions are explicitly known."
           },
           "ready": {
             "type": "boolean"
@@ -7317,6 +7334,86 @@
               "null"
             ],
             "description": "Reported by the API server. A missing discovery response does not invalidate the nodes."
+          }
+        }
+      },
+      "NodeMetrics": {
+        "type": "object",
+        "required": [
+          "source",
+          "sampled_at",
+          "cpu_millis",
+          "cpu_total_millis",
+          "memory_used_bytes",
+          "memory_total_bytes"
+        ],
+        "properties": {
+          "cpu_millis": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "cpu_total_millis": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "desktop_installation_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "desktop_limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Native upper bound for the default 1 core / 512 MiB desktop.",
+            "minimum": 0
+          },
+          "disk_total_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "disk_used_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Root filesystem only. No projection from ephemeral storage requests.",
+            "minimum": 0
+          },
+          "kvm_available": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Device access and API version, independent of KubeVirt resource counts."
+          },
+          "memory_total_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "memory_used_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "sampled_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "source": {
+            "type": "string"
           }
         }
       },

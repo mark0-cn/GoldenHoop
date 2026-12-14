@@ -1185,7 +1185,7 @@ def service_credentials(kube, state, owner, namespace, account):
     return p
 
 
-def install_node_observer(kube, state, owner, namespace, installation):
+def install_node_observer(kube, state, owner, namespace, installation, node):
     """Issue a separate, read-only node identity for the managed API."""
     folder = state / "node-observer"
     private_root(folder)
@@ -1205,6 +1205,13 @@ def install_node_observer(kube, state, owner, namespace, installation):
     scoped = Kube(kube.base[0], credentials, "goldenhoop")
     # This is the observer's identity, never the cluster-admin kubeconfig.
     scoped.cmd("get", "--raw", "/api/v1/nodes?limit=1")
+    # Only the managed K3s API runs directly on this node. Never attribute
+    # control host metrics to a remote cluster or a replacement with the same name.
+    here = kube.get("node", node["name"])
+    require(here["metadata"]["uid"] == node["uid"] and
+            here["status"]["nodeInfo"]["bootID"] == Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
+            "Cannot verify local K3s node for monitoring")
+    keep(folder/"local-node-uid", (str(UUID(node["uid"]))+"\n").encode())
     cluster = identity["clusters"][0]["cluster"]
     keep(folder/"ca.crt", base64.b64decode(cluster["certificate-authority-data"], validate=True))
     keep(folder/"token", (identity["users"][0]["user"]["token"]+"\n").encode())
@@ -1523,7 +1530,7 @@ def install_service(kube, config, plan, state, source, assets, owner, dependenci
     port = plan["ports"]["api"]
     private = {k: v for k, v in spec.items() if k != "journalUrlFile"}
     if plan["mode"] == "k3s" and (not service.exists() or "nodeObserverDir" in read(service)):
-        private.update(install_node_observer(kube, state, owner, n, instance))
+        private.update(install_node_observer(kube, state, owner, n, instance, node))
     keep(service, serial({**private, "bind": f"127.0.0.1:{port}", "tokenFile": str(token),
                           "workerConfig": str(worker)}) + b"\n")
     # Ensure the node is answering with the actual controller certificate before
