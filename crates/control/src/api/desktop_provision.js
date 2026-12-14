@@ -10,8 +10,8 @@ function binding(b, id) {
         && ((b.generation === 1) === (id === b.sandbox_id)), "服务返回的工作区身份不匹配。");
   return b;
 }
-async function until(observe) {
-  const end = performance.now() + 120000;
+async function until(observe, timeoutMs = 120000) {
+  const end = performance.now() + timeoutMs;
   do {
     const result = await observe();
     if (result) return result;
@@ -96,4 +96,6 @@ async function provision(request, { keyName, remember, progress, size = "1024x76
   return current;
 }
 
-export { binding, check, provision, state, until, uuid };
+// Full memory and disk verification can outlast an ordinary create.
+const desktopTransitionMs = 420000;
+export { binding, check, desktopTransitionMs, provision, state, until, uuid };

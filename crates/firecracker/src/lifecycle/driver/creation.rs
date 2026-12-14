@@ -452,10 +452,10 @@ impl NativeEngine {
                         input.take().map(|input| input.file)
                     };
                     let child = self.spawn_supervisor(&record, descriptor)?;
-                    return self.wait_ready(sandbox.id, Some(child)).await;
+                    return self.wait_ready(&record, Some(child)).await;
                 }
             }
-            return self.wait_ready(sandbox.id, None).await;
+            return self.wait_ready(&record, None).await;
         }
         if let Some(input) = &input {
             if request.image != input.info.reference.to_string() {
@@ -610,7 +610,7 @@ impl NativeEngine {
         .await;
         drop(admission);
         match launch {
-            Ok(child) => self.wait_ready(sandbox.id, Some(child)).await,
+            Ok(child) => self.wait_ready(&record, Some(child)).await,
             Err(error) => {
                 let _ = self.collect_dead(&record).await;
                 Err(error)

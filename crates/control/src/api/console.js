@@ -1,7 +1,7 @@
 import { badge, bytes, date, element, field, group, identifier, labels, select, short, table } from "./ui.js";
 import { evaluation } from "./evaluation.js";
 import { quotaPanel, reservable } from "./quota.js";
-import { check, provision, state, until as poll, uuid } from "./provision.js";
+import { check, desktopTransitionMs, provision, state, until as poll, uuid } from "./provision.js";
 
 const byId = id => document.getElementById(id);
 const root = new URL("../", location.href);
@@ -38,12 +38,12 @@ function notice(message, error = false) {
 }
 
 // Pending polls must never resume with the next operator's credentials.
-function until(observe) {
+function until(observe, timeoutMs) {
   const session = lifetime.signal;
   return poll(() => {
     session.throwIfAborted();
     return observe();
-  });
+  }, timeoutMs);
 }
 
 async function perform(button, callback) {
@@ -563,7 +563,7 @@ async function desktopAction(before, action) {
     check(item.generation === expected && !["failed","unavailable"].includes(item.phase),
       "桌面操作未完成 · " + item.phase);
     return item.phase === goal ? item : null;
-  });
+  }, desktopTransitionMs);
   await complete("工作区 " + short(id) + " · " + labels[result.phase]);
 }
 
