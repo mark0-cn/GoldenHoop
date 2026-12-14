@@ -490,6 +490,31 @@ async fn inventory(details: bool) -> Result<Json<NodeList>, HttpError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn capacity_is_bound_to_the_installed_route_and_selector() {
+        let id = Uuid::new_v4();
+        let selected =
+            serde_json::json!({"metadata":{"name":"a","uid":id,"labels":{"pool":"dev"}}});
+        let peer = serde_json::json!({"metadata":{"name":"b","uid":Uuid::new_v4(),"labels":{"pool":"dev"}}});
+        let routes: CommandRoutes =
+            serde_json::from_value(serde_json::json!({"a":{"uid":id,"selector":{"pool":"dev"}}}))
+                .unwrap();
+        assert_eq!(route_matches(&selected, Some(&routes), None), Some(true));
+        assert_eq!(route_matches(&peer, Some(&routes), None), Some(false));
+        assert_eq!(route_matches(&peer, None, Some(id)), Some(false));
+        let mut replacement = selected.clone();
+        replacement["metadata"]["uid"] = serde_json::json!(Uuid::new_v4());
+        assert_eq!(
+            route_matches(&replacement, Some(&routes), None),
+            Some(false)
+        );
+        replacement["metadata"]["uid"] = serde_json::json!(id);
+        replacement["metadata"]["labels"]["pool"] = serde_json::json!("other");
+        assert_eq!(
+            route_matches(&replacement, Some(&routes), None),
+            Some(false)
+        );
+    }
 
     #[test]
     fn warm_burst_respects_node_health_sample_expiry_and_template_shape() {

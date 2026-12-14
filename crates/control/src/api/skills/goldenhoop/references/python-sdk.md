@@ -18,3 +18,5 @@ with GoldenHoop.from_env() as gh:
 异步代码用 AsyncClient.from_env()，await client.create_environment(name, key)，await client.wait_operation(receipt["operation"]["id"]) 后检查 client.sandbox，再使用 await client.run(sid, Command([...]))。finally 里终止自建资源并确认回收。
 
 桌面用 Desktop.create(client=gh) 或 Desktop.connect(workspace_id, client=gh)。launch、screenshot、press、click、double_click、scroll、drag、hibernate、resume 均需要当前绑定。
+
+对指定请求键的创建，检查 `sandbox.owned`。重放和接入已有沙箱只借用资源。等待中断后用异常的 `sandbox_id`、`operation_id` 找回任务。异步低层调用只对确认由自己新建的实例执行自动回收，检查回执的 `admission` 是否为 `new`。

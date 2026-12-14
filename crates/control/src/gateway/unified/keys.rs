@@ -139,6 +139,7 @@ impl Unified {
                 .ok_or(FORBIDDEN)?
                 .clone();
             m.authorization = child_authorization(self.id, key.id, token, &b)?;
+            m.reads = Default::default();
             scoped.members.push(m);
         }
         Ok(scoped)

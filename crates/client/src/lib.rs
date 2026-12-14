@@ -796,7 +796,7 @@ impl Client {
     /// of a sandbox whose collection could not be confirmed.
     pub async fn lease(&self, request: &CreateSandbox) -> Result<SandboxLease> {
         let key = Uuid::new_v4().to_string();
-        self.lease_with_key(request, &key).await
+        self.lease_request(request, &key, true).await
     }
 
     /// Create a running sandbox with a caller-supplied idempotency key.
@@ -810,6 +810,15 @@ impl Client {
     ///
     /// Has the same setup and cleanup errors as [`Self::lease`].
     pub async fn lease_with_key(&self, request: &CreateSandbox, key: &str) -> Result<SandboxLease> {
+        self.lease_request(request, key, false).await
+    }
+
+    async fn lease_request(
+        &self,
+        request: &CreateSandbox,
+        key: &str,
+        private_key: bool,
+    ) -> Result<SandboxLease> {
         let (created, fresh) = match self.create_receipt(request, key).await {
             Ok(created) => created,
             Err(Error::Transport) => return Err(Error::UncertainRequest(key.to_owned())),
@@ -818,7 +827,8 @@ impl Client {
             }
             Err(error) => return Err(error),
         };
-        self.lease_created(created, fresh, key).await
+        // A generated key belongs to this single call, including a transport retry.
+        self.lease_created(created, private_key || fresh, key).await
     }
     async fn lease_created(
         &self,

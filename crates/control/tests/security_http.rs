@@ -331,6 +331,7 @@ async fn grants_cover_resource_ownership_collections_mutations_and_key_managemen
             StatusCode::FORBIDDEN,
         ),
         ("GET", "/v1/sandboxes".into(), StatusCode::FORBIDDEN),
+        ("GET", "/v1/sandbox-overview".into(), StatusCode::FORBIDDEN),
         (
             "GET",
             format!("/v1/sessions?sandbox_id={left}"),

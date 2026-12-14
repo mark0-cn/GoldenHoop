@@ -128,3 +128,63 @@ pub(super) async fn validate(root: &Path, member: Uuid, expected: &Receipt) -> C
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+
+    #[tokio::test]
+    async fn stopped_gateway_recovers_the_same_database_and_member_set() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let payload = root.join("payload");
+        let active = root.join("version-abcdefgh");
+        fs::create_dir(&payload).unwrap();
+        fs::create_dir(&active).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&active, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let gateway = Uuid::new_v4();
+        let member = Uuid::new_v4();
+        let db = root.join("routing.db");
+        let mut conn = SqliteConnection::connect_with(
+            &SqliteConnectOptions::new()
+                .filename(&db)
+                .create_if_missing(true),
+        )
+        .await
+        .unwrap();
+        sqlx::raw_sql("CREATE TABLE meta(key TEXT PRIMARY KEY,value TEXT); CREATE TABLE artifacts(id TEXT,state TEXT,payload TEXT); CREATE TABLE operations(id TEXT,state TEXT); CREATE TABLE sandboxes(id TEXT,cleanup TEXT); INSERT INTO meta VALUES('schema_version','33')").execute(&mut conn).await.unwrap();
+        sqlx::query("INSERT INTO meta VALUES('installation_id',$1)")
+            .bind(Uuid::new_v4().to_string())
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        conn.close().await.unwrap();
+        let config =
+            serde_json::json!({"unified":{"id":gateway,"members":[{"installation":member}]}});
+        files::write(
+            &active.join("access.json"),
+            &serde_json::to_vec(&config).unwrap(),
+        )
+        .unwrap();
+        files::write(&active.join("cert.pem"), b"fixture").unwrap();
+        files::write(&active.join("key.pem"), b"fixture").unwrap();
+        let hashes: BTreeMap<_, _> = FILES
+            .iter()
+            .map(|name| (name, files::digest(&active.join(name)).unwrap()))
+            .collect();
+        let record = serde_json::json!({"product":"goldenhoop-console-gateway-v1","active":"version-abcdefgh",
+            "files":hashes,"recovery":{"members":[member],"gateway":gateway,"sqlite":db}});
+        let owner = root.join("owner.json");
+        files::write(&owner, &serde_json::to_vec(&record).unwrap()).unwrap();
+        let receipt = capture(&owner, &payload, member).await.unwrap();
+        check_source(&owner, &receipt).await.unwrap();
+        assert!(validate(&payload, Uuid::new_v4(), &receipt).await.is_err());
+        fs::write(payload.join("gateway/routing.db"), b"changed").unwrap();
+        assert!(validate(&payload, member, &receipt).await.is_err());
+    }
+}

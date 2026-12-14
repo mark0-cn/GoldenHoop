@@ -155,6 +155,12 @@ s3:
   bucket: sandbox-artifacts
 ```
 
+### Include the unified gateway
+
+For a gateway configured by the updated installer, add `gateway_owner: /opt/goldenhoop-access/owner.json` at the top level of **each** member's plan. Stop the gateway as well as the member services for the entire capture. The installer records the gateway ID, member IDs and routing database path. Without this field a single-installation backup does not cover the gateway. Use a separate repository directory for each member. Keep the repository encrypted and private. The gateway payload includes access credentials and the TLS private key.
+
+Run the capture and drill below for each member before resuming traffic. Use `goldenhoop backup verify-set "$id" --config "$plan" --peer-config "$desktop_plan" --peer-id "$desktop_id"` for two members. Repeat both peer options for each additional member in the same order. Missing members, different gateway snapshots or changed files fail verification. Restore all members from that set and stage the matching `payload/gateway` files before reconnecting the gateway. Verify a previous request ID, resource ownership and a revoked key on the isolated recovery host.
+
 ### Pause writes, create and verify
 
 Drain and stop all writers, including both control replicas, workers, guests, storage jobs and external clients. Keep the database servers and object store available. Close SQLite cleanly after checkpointing. Any WAL, SHM or rollback journal blocks capture. Keep writes paused until create succeeds. The `--quiesced` flag confirms you have already paused those writes. The commands require `jq`. Wait for each one to succeed before proceeding.

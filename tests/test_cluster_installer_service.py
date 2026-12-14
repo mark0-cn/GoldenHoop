@@ -45,8 +45,12 @@ class ServiceChecks(unittest.TestCase):
         instance,cluster=str(uuid4()),str(uuid4())
         kube=Mock(base=["kubectl"])
         kube.identity.return_value={"cluster_uid":cluster}
-        view={"metadata":{"uid":target["uid"]},"status":{"nodeInfo":{"bootID":machine}}}
-        kube.get.return_value=view
+        labels={"kubernetes.io/hostname":target["name"]}
+        view={"metadata":{"uid":target["uid"],"labels":labels},"status":{"nodeInfo":{"bootID":machine}}}
+        class_uid=str(uuid4())
+        scope={"gvisorLoopback":{"runtimeClass":"managed"},"runtimeClasses":{"managed":class_uid}}
+        runtime={"metadata":{"uid":class_uid},"scheduling":{"nodeSelector":dict(labels)}}
+        kube.get.side_effect=lambda resource,name: runtime if resource=="runtimeclass" else view
         identity={"clusters":[{"cluster":{"certificate-authority-data":"Y2E="}}],
                   "users":[{"user":{"token":"scoped-observer"}}]}
         files={}
@@ -57,10 +61,11 @@ class ServiceChecks(unittest.TestCase):
             return bootstrap.install_node_observer(kube,folder,"owner","work",instance,target)
         with patch.object(bootstrap,"private_root"), patch.object(bootstrap,"service_credentials"), \
              patch.object(bootstrap,"create",side_effect=lambda k,obj:obj) as create, \
-             patch.object(bootstrap,"Kube") as scoped, patch.object(bootstrap,"read",return_value=identity), \
+             patch.object(bootstrap,"Kube") as scoped, patch.object(bootstrap,"read",side_effect=lambda path:scope if path==folder/"scope.json" else identity), \
              patch.object(bootstrap,"keep",side_effect=record), patch.object(Path,"read_text",return_value=machine):
             self.assertEqual(install(),{"nodeObserverDir":str(folder/"node-observer"),"clusterUid":cluster})
             self.assertEqual(files["local-node-uid"].decode().strip(),target["uid"])
+            self.assertEqual(json.loads(files["command-routes.json"]),{target["name"]:{"uid":target["uid"],"selector":labels}})
             self.assertEqual(files["ca.crt"],b"ca")
             self.assertEqual(files["token"],b"scoped-observer\n")
             role=next(x.args[1] for x in create.call_args_list if x.args[1]["kind"]=="ClusterRole")

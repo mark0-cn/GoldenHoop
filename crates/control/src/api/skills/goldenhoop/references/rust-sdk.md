@@ -13,3 +13,5 @@ assert_eq!(output.execution.exit_code, Some(0));
 ```
 
 upload_file、upload_resumable、resume_download 保留流式传输和校验。会话使用 create_session、session_control、wait_session_control 和 session_socket。桌面用 Desktop::connect 或 Desktop::connect_or_resume。
+
+用 `lease.is_owned()` 确认资源归属。幂等重放得到的句柄只借用沙箱，关闭句柄不会终止原任务。收到 `SandboxObservation` 时用原操作 ID 继续查询。读取统一配额用 `quota_report()`，单实例限额变更需带该成员的版本。

@@ -27,7 +27,7 @@ fn enabled(name: &str, report: &AgentCapabilities, transfer: bool) -> bool {
     let supported = |id: &str| {
         report
             .action(id)
-            .is_some_and(|a| a.authorized && !a.profiles.is_empty())
+            .is_some_and(|a| a.authorized && a.ready && !a.profiles.is_empty())
     };
     let global = report.global_access;
     let access = |permission| report.permissions.contains(&permission);
@@ -41,7 +41,7 @@ fn enabled(name: &str, report: &AgentCapabilities, transfer: bool) -> bool {
         "profiles" | "capabilities" | "operation_get" | "sandbox_get" | "execution_get" => true,
         "nodes" | "quota" | "sandbox_list" | "batch_get" => global,
         "sandbox_diagnostics" => has(Capability::Diagnostics),
-        "sandbox_destroy" => access(KeyPermission::Write),
+        "sandbox_destroy" => supported("sandbox_terminate"),
         "sandbox_pause" | "sandbox_resume" => {
             has(Capability::Pause) && access(KeyPermission::Write)
         }
@@ -51,7 +51,7 @@ fn enabled(name: &str, report: &AgentCapabilities, transfer: bool) -> bool {
         "file_list" => supported("file_read"),
         "desktop_list" => global && has(Capability::MemorySnapshot),
         "desktop_state" => has(Capability::MemorySnapshot),
-        "desktop_claim" => supported("desktop_create") && supported("pool_claim"),
+        "desktop_claim" => supported("desktop_control") && supported("pool_claim"),
         "desktop_create" | "desktop_hibernate" | "desktop_resume" => supported(name),
         "snapshot_get" | "snapshot_list" => {
             global
@@ -63,7 +63,8 @@ fn enabled(name: &str, report: &AgentCapabilities, transfer: bool) -> bool {
         "snapshot_create" => supported("snapshot"),
         "template_list" => supported("template_publish"),
         "template_allocate" => supported("template_use"),
-        "batch_create" | "batch_terminate" => supported("batch"),
+        "batch_create" => supported("batch"),
+        "batch_terminate" => global && supported("sandbox_terminate"),
         "environment_batch" => supported("batch") && supported("environment_create"),
         "environment_pool" => supported("pool_claim") && supported("environment_create"),
         "pool_retire" => supported("pool_claim"),
@@ -89,10 +90,15 @@ pub(crate) fn allowed(report: &AgentCapabilities) -> Vec<Value> {
 pub(super) async fn discover(client: &Client) -> Vec<Value> {
     match tokio::time::timeout(Duration::from_secs(8), client.capabilities()).await {
         Ok(Ok(report)) => allowed(&report),
-        _ => tools()
-            .into_iter()
-            .filter(|t| matches!(t["name"].as_str(), Some("profiles" | "capabilities")))
-            .collect(),
+        _ => {
+            eprintln!(
+                "GoldenHoop capability discovery unavailable. Check the endpoint, grant and service health."
+            );
+            tools()
+                .into_iter()
+                .filter(|t| matches!(t["name"].as_str(), Some("profiles" | "capabilities")))
+                .collect()
+        }
     }
 }
 
@@ -384,6 +390,20 @@ mod tests {
         assert!(!enabled("desktop_create", &report, true));
         assert!(!enabled("file_upload", &report, false));
         assert!(enabled("file_upload", &report, true));
+        let mut exhausted = report.clone();
+        for action in &mut exhausted.actions {
+            if matches!(
+                action.id.as_str(),
+                "batch" | "environment_create" | "sandbox_create"
+            ) {
+                action.ready = false;
+                action.reason = Some("quota_full".into());
+            }
+        }
+        assert!(!enabled("environment_create", &exhausted, false));
+        assert!(!enabled("batch_create", &exhausted, false));
+        assert!(enabled("batch_terminate", &exhausted, false));
+        assert!(enabled("sandbox_destroy", &exhausted, false));
         let tools = tools();
         let mut names = std::collections::HashSet::new();
         for item in &tools {

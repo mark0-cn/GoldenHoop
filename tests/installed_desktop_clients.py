@@ -64,6 +64,27 @@ def run(out):
                 complete(client.terminate(sid,'installed-test-terminate-'+sid))
                 r = client.sandbox(sid)
                 assert (r['state'],r['cleanup']) == ('terminated','complete')
+            def verify_cleanup(states):
+                for sid in sids:
+                    r = client.sandbox(sid)
+                    assert r['state'] in states and r['cleanup'] == 'complete'
+                for cap in caps:
+                    r = client.snapshot(cap)
+                    assert (r['state'],r['cleanup']) == ('collected','complete')
+                proof['public_cleanup'] = 'complete'
+                for sid in sids:
+                    r = record(sid)
+                    assert r['phase'] == 'collected' and r['owner']['installation_id'] == i
+                    obs = native.observe(r)
+                    assert not any(obs['paths'].values())
+                    assert not any(p.get('identity_start_matches') for p in obs['processes'].values())
+                for cap in caps:
+                    checkpoint = data_root/'checkpoints'
+                    r = json.loads((checkpoint/f'capture-{cap}.json').read_bytes())
+                    assert r['intent']['source']['capture'] == cap and r['phase'] == 'collected'
+                    assert not any(os.path.lexists(checkpoint/f'capture-{cap}-{role}.bin')
+                                   for role in ('state','memory','disk'))
+                proof['native_cleanup'] = 'complete'
             try:
                 exercise(client, ENDPOINT, token, cfg, complete, terminate, record, native,
                          report, sids, caps, database=DATABASE, installed_sdk=True)
@@ -80,29 +101,11 @@ def run(out):
                         recover(terminate,sid)
                     for cap in caps:
                         recover(lambda c:complete(client.delete_snapshot(c, 'installed-test-collect-'+c)),cap)
+                    recover(verify_cleanup, ("terminated", "failed"))
                 proof['failure_cleanup_errors'] = cleanup_errors
                 raise
             assert len(set(sids)) == 3 and len(set(caps)) == 2
-            for sid in sids:
-                r = client.sandbox(sid)
-                assert (r['state'],r['cleanup']) == ('terminated','complete')
-            for cap in caps:
-                r = client.snapshot(cap)
-                assert (r['state'],r['cleanup']) == ('collected','complete')
-            proof['public_cleanup'] = 'complete'
-            for sid in sids:
-                r = record(sid)
-                assert r['phase'] == 'collected' and r['owner']['installation_id'] == i
-                obs = native.observe(r)
-                assert not any(obs['paths'].values())
-                assert not any(p.get('identity_start_matches') for p in obs['processes'].values())
-            for cap in caps:
-                checkpoint = data_root/'checkpoints'
-                r = json.loads((checkpoint/f'capture-{cap}.json').read_bytes())
-                assert r['intent']['source']['capture'] == cap and r['phase'] == 'collected'
-                assert not any(os.path.lexists(checkpoint/f'capture-{cap}-{role}.bin')
-                               for role in ('state','memory','disk'))
-            proof['native_cleanup'] = 'complete'
+            verify_cleanup(("terminated",))
             d = report['observations']['desktop']
             entries = d['generations']
             assert d['completed_kvm_cycles'] == 2 and [t['binding']['generation'] for t in entries] == [1,2,3]

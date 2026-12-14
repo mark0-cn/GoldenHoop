@@ -374,3 +374,32 @@ async fn dashboard_hides_standby_and_pool_page_matches_individual_statistics() {
     assert_eq!(dashboard["active"], 1);
     assert_eq!(dashboard["items"][0]["id"], idle.to_string());
 }
+
+#[tokio::test]
+async fn dashboard_window_is_bounded_after_ten_thousand_archived_rows() {
+    let db = Store::memory().await.unwrap();
+    let profile = runtime(Placement::Local);
+    let spec = template(&profile).template;
+    let (first, fresh) = db.admit_sandbox(&profile, &spec, "window").await.unwrap();
+    assert!(fresh);
+    let (replay, fresh) = db.admit_sandbox(&profile, &spec, "window").await.unwrap();
+    assert!(!fresh);
+    assert_eq!(first.sandbox.id, replay.sandbox.id);
+    // A history row would fail to decode if fetched by the live-set query.
+    sqlx::raw_sql("WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<10000)
+       INSERT INTO sandboxes(id,desired,state,cleanup,payload,request,cpu_millis,memory_bytes,pids,create_operation)
+          SELECT 'archived-'||n,'terminated','terminated','complete','{}','{}',1,1,1,'done-'||n FROM seq;
+       INSERT INTO sandbox_scopes(sandbox_id,root_id,depth,envelope_cpu,envelope_memory,envelope_pids)
+          SELECT id,id,0,1,1,1 FROM sandboxes WHERE cleanup='complete';").execute(&db.pool).await.unwrap();
+    let overview = db.sandbox_overview().await.unwrap();
+    assert_eq!(overview.active, 1);
+    assert_eq!(overview.items[0].sandbox.id, first.sandbox.id);
+    for i in 0..10 {
+        db.create_sandbox(&profile, &spec, &format!("new-{i}"))
+            .await
+            .unwrap();
+    }
+    let overview = db.sandbox_overview().await.unwrap();
+    assert_eq!(overview.active, 11);
+    assert_eq!(overview.items.len(), 8);
+}

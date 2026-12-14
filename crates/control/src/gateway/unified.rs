@@ -15,6 +15,7 @@ const INSTALLATION: &str = "x-goldenhoop-installation";
 const MAX_JSON: usize = 16 * 1024 * 1024;
 const UNAVAILABLE: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
 type Sender = hyper::client::conn::http1::SendRequest<Body>;
+type IdleReads = Arc<std::sync::Mutex<Vec<(std::time::Instant, Sender)>>>;
 
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -45,6 +46,8 @@ pub(super) struct Member {
     scheduled: bool,
     #[serde(deserialize_with = "credential")]
     authorization: HeaderValue,
+    #[serde(skip)]
+    reads: IdleReads,
 }
 
 fn login<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BearerAuth, D::Error> {
@@ -117,6 +120,16 @@ impl Member {
         Ok(())
     }
 
+    fn take_read(&self) -> Option<Sender> {
+        let mut pool = self.reads.lock().ok()?;
+        while let Some((since, sender)) = pool.pop() {
+            if since.elapsed() < Duration::from_secs(20) && !sender.is_closed() {
+                return Some(sender);
+            }
+        }
+        None
+    }
+
     async fn get(&self, path: &str) -> Result<Value, StatusCode> {
         self.exchange(Method::GET, path, None).await
     }
@@ -137,7 +150,7 @@ impl Member {
         body: Option<Vec<u8>>,
         grant: Option<Uuid>,
     ) -> Result<T, StatusCode> {
-        let mut sender = open(self.port).await?;
+        let reusable = method == Method::GET && body.is_none() && grant.is_none();
         let mut req = self.request(method, path)?;
         if let Some(id) = grant {
             req.headers_mut().insert(
@@ -157,7 +170,20 @@ impl Member {
                     .map_err(|_| OFFLINE)?,
             );
         }
-        self.authorize(&mut sender, req.headers_mut()).await?;
+        // A sender cannot reconnect. Only the same installation-verified TCP stream
+        // can skip the extra identity probe. Authentication still runs on each call.
+        let cached = if reusable { self.take_read() } else { None };
+        let mut sender = if let Some(mut existing) = cached
+            && matches!(timeout(START, existing.ready()).await, Ok(Ok(())))
+        {
+            req.headers_mut()
+                .insert(header::AUTHORIZATION, self.authorization.clone());
+            existing
+        } else {
+            let mut fresh = open(self.port).await?;
+            self.authorize(&mut fresh, req.headers_mut()).await?;
+            fresh
+        };
         let res = response(&mut sender, req).await?;
         if !res.status().is_success() {
             return Err(res.status());
@@ -179,7 +205,15 @@ impl Member {
         .await
         .map_err(|_| UNAVAILABLE)?
         .map_err(|_| UNAVAILABLE)?;
-        serde_json::from_slice(&body).map_err(|_| OFFLINE)
+        let decoded = serde_json::from_slice(&body).map_err(|_| OFFLINE)?;
+        if reusable
+            && !sender.is_closed()
+            && let Ok(mut pool) = self.reads.lock()
+            && pool.len() < 4
+        {
+            pool.push((std::time::Instant::now(), sender));
+        }
+        Ok(decoded)
     }
 }
 
@@ -414,12 +448,20 @@ impl Unified {
             (m, profiles, quota)
         }))
         .await;
+        let mut unavailable_profiles = HashSet::new();
+        let mut unknown_quota = HashSet::new();
         for (member, profiles, quota) in rows {
             let profiles = match profiles {
                 Ok(p) => p,
                 Err(StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) => return Err(FORBIDDEN),
-                Err(_) => continue,
+                Err(_) => {
+                    unavailable_profiles.extend(member.profiles.iter().cloned());
+                    continue;
+                }
             };
+            if global && quota.is_none() {
+                unknown_quota.extend(member.profiles.iter().cloned());
+            }
             for p in profiles {
                 if self.pick(&p.id) != Ok(member.port) {
                     continue;
@@ -438,11 +480,37 @@ impl Unified {
             .instances
             .iter()
             .any(|i| i.kind == Kind::Desktop && self.member(i.port).is_some());
-        Ok((
-            [(header::CACHE_CONTROL, "no-store")],
-            Json(report.finish(desktop)),
-        )
-            .into_response())
+        let mut report = report.finish(desktop);
+        for a in &mut report.actions {
+            if !a.authorized {
+                continue;
+            }
+            let admission = matches!(
+                a.id.as_str(),
+                "desktop_create"
+                    | "desktop_resume"
+                    | "sandbox_create"
+                    | "environment_create"
+                    | "batch"
+                    | "template_use"
+            );
+            if admission && a.ready && a.profiles.iter().all(|p| unknown_quota.contains(p)) {
+                a.ready = false;
+                a.reason = Some("unverified".into());
+            }
+            let lost = if a.id.starts_with("desktop_") {
+                unavailable_profiles.contains("local-firecracker")
+            } else if a.id == "environment_create" {
+                unavailable_profiles.contains(self.catalog_profile())
+            } else {
+                false
+            };
+            if lost {
+                a.ready = false;
+                a.reason = Some("service_unavailable".into());
+            }
+        }
+        Ok(([(header::CACHE_CONTROL, "no-store")], Json(report)).into_response())
     }
 
     pub(super) async fn route(
@@ -590,7 +658,11 @@ impl Unified {
             for m in &self.members {
                 let data = match m.get(&path).await {
                     Ok(r) => r,
-                    Err(StatusCode::SERVICE_UNAVAILABLE) => continue,
+                    Err(
+                        StatusCode::SERVICE_UNAVAILABLE
+                        | StatusCode::BAD_GATEWAY
+                        | StatusCode::GATEWAY_TIMEOUT,
+                    ) => continue,
                     Err(e) => return Err(e),
                 };
                 for row in data.as_array().ok_or(OFFLINE)? {
@@ -729,6 +801,42 @@ impl Unified {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn repeated_dashboard_reads_use_one_fenced_stream_and_authenticate_each_get() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let count = Arc::new(AtomicUsize::new(0));
+        let seen = count.clone();
+        let id = Uuid::new_v4();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let member:Member=serde_json::from_value(json!({"installation":id,"port":port,"profiles":["kubernetes-gvisor"],"authorization":"b".repeat(42)})).unwrap();
+        let router = Router::new().fallback(move |req: Request<Body>| {
+            let seen = seen.clone();
+            async move {
+                assert_eq!(req.headers()[INSTALLATION], id.to_string());
+                let status = if req.method() == Method::HEAD {
+                    assert!(!req.headers().contains_key(header::AUTHORIZATION));
+                    seen.fetch_add(1, Ordering::Relaxed);
+                    StatusCode::UNAUTHORIZED
+                } else {
+                    assert!(req.headers().contains_key(header::AUTHORIZATION));
+                    StatusCode::OK
+                };
+                (
+                    status,
+                    [(INSTALLATION, id.to_string())],
+                    Json(json!({"ok":true})),
+                )
+            }
+        });
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        for _ in 0..3 {
+            assert_eq!(member.get("/v1/quota").await.unwrap()["ok"], true);
+        }
+        assert_eq!(count.load(Ordering::Relaxed), 1);
+        server.abort();
+    }
+
     #[test]
     fn merge_preserves_interpreter_and_session_cursors() {
         let id = Uuid::new_v4();

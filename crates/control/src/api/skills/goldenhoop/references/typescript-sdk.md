@@ -13,3 +13,5 @@ await client.withEnvironment("nodejs", async box => {
 ```
 
 需要保留环境时调用 createEnvironment(name, key)。检查状态后使用 uploadResumable、downloadFile、createSession、sessionControl、sessionEvents。新任务需要独立幂等键。原有目标使用 sandbox(id) 或 connect(workspaceId)，不要当作临时资源销毁。
+
+`withEnvironment` 为本次临时任务生成独立请求键，等待启动失败时也会尝试确认回收。需要保留实例时用 `createEnvironment`，遇到 `SandboxObservationError` 后使用 `sandboxId`、`operationId` 和原键查询。清理未确认时检查 `AggregateError.errors`。

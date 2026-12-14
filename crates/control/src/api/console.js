@@ -1894,8 +1894,9 @@ async function refresh(quiet=false) {
     byId("version").textContent = "v" + identity.version;
     const placement = health.instances ? "统一控制台" : profiles.some(p => p.placement === "kubernetes") ? "集群实例" :
       profile("local-firecracker")?.capabilities.includes("memory_snapshot") ? "桌面实例" : "当前实例";
-    byId("identity").textContent = placement + " · " + location.host + " · " + (health.worker_ready ? "已连接" : "等待执行服务");
-    byId("identity").classList.toggle("online", health.worker_ready);
+    const partial=health.instances?.some(i=>i.online===false || i.worker_ready===false);
+    byId("identity").textContent = placement + " · " + location.host + " · " + (health.worker_ready ? (partial?"部分服务不可用":"已连接") : "等待执行服务");
+    byId("identity").classList.toggle("online", health.worker_ready && !partial);
     const nodes = await views[name]();
     if (view === activeView && !(quiet && skipUpdate())) {
       const open=quiet?[...content.querySelectorAll("details")].map(d=>d.open):[];

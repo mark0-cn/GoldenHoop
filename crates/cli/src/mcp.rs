@@ -569,6 +569,9 @@ pub(super) async fn serve(client: &Client) -> CliResult<()> {
     let mut _registration = None;
     let mut initialized = false;
     let mut listed: Option<Vec<Value>> = None;
+    // One connection owns exactly one client and grant. Reuse discovery only for an
+    // immediate burst of calls. All operations are still authorized by the server.
+    let mut observed = None::<tokio::time::Instant>;
     let mut interval = tokio::time::interval(Duration::from_secs(30));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     interval.tick().await;
@@ -579,6 +582,7 @@ pub(super) async fn serve(client: &Client) -> CliResult<()> {
             result=bounded.read_until(b'\n',&mut line)=>result?,
             _=interval.tick(),if listed.is_some()=>{
                 let next=workflows::discover(client).await;
+                observed=Some(tokio::time::Instant::now());
                 if listed.as_ref()!=Some(&next) {
                     listed=Some(next);
                     println!("{}",json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed"}));
@@ -624,6 +628,7 @@ pub(super) async fn serve(client: &Client) -> CliResult<()> {
             }
             "tools/list" => {
                 listed = Some(workflows::discover(client).await);
+                observed = Some(tokio::time::Instant::now());
                 json!({"tools":listed})
             }
             "tools/call" => {
@@ -632,7 +637,22 @@ pub(super) async fn serve(client: &Client) -> CliResult<()> {
                     .get("arguments")
                     .cloned()
                     .unwrap_or_else(|| json!({}));
-                let list = workflows::discover(client).await;
+                if observed.is_none_or(|at| at.elapsed() >= Duration::from_secs(2))
+                    || !listed
+                        .as_ref()
+                        .is_some_and(|list| list.iter().any(|t| t["name"] == name))
+                {
+                    let current = workflows::discover(client).await;
+                    if listed.as_ref().is_some_and(|previous| previous != &current) {
+                        println!(
+                            "{}",
+                            json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed"})
+                        );
+                    }
+                    listed = Some(current);
+                    observed = Some(tokio::time::Instant::now());
+                }
+                let list = listed.as_deref().unwrap_or_default();
                 if !list.iter().any(|t| {
                     t["name"] == name
                         && args.as_object().is_some_and(|values| {
@@ -646,6 +666,21 @@ pub(super) async fn serve(client: &Client) -> CliResult<()> {
                         error(id, -32602, "Unknown tool or unexpected arguments")
                     );
                     continue;
+                }
+                if !matches!(
+                    name,
+                    "profiles"
+                        | "capabilities"
+                        | "sandbox_list"
+                        | "sandbox_get"
+                        | "operation_get"
+                        | "execution_get"
+                        | "desktop_state"
+                        | "quota"
+                        | "nodes"
+                        | "file_list"
+                ) {
+                    observed = None;
                 }
                 match call(client, name, &args).await {
                     Ok(data) => data,
