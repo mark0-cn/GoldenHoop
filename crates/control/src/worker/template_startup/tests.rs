@@ -410,7 +410,8 @@ where
         goldenhoop_artifacts::BlobStore::local(&root.join("blobs"), store.installation_id())
             .unwrap();
     let w = worker(store, backend.clone(), blobs);
-    let outcome = AssertUnwindSafe(test(w.clone(), backend, path, pools.clone()))
+    // Keep nested worker futures out of the default Windows test thread stack.
+    let outcome = AssertUnwindSafe(Box::pin(test(w.clone(), backend, path, pools.clone())))
         .catch_unwind()
         .await;
     let opened = std::mem::take(&mut *pools.lock().unwrap());
@@ -570,7 +571,7 @@ async fn lost_start_reply_reopens_same_execution_and_ordinary_command_finishes_b
     checked(|w, backend, path, pools| async move {
         let (version, id, startup, _) = target(&w, &backend).await;
         backend.lose_start.store(true, Ordering::SeqCst);
-        w.reconcile(id).await.unwrap();
+        Box::pin(w.reconcile(id)).await.unwrap();
         assert_eq!(backend.starts.load(Ordering::SeqCst), 1);
         assert_eq!(
             w.store.sandbox(id).await.unwrap().sandbox.state,
@@ -580,7 +581,7 @@ async fn lost_start_reply_reopens_same_execution_and_ordinary_command_finishes_b
         let reopened = Store::open(&path).await.unwrap();
         pools.lock().unwrap().push(reopened.clone());
         let recovered = worker(reopened, backend.clone(), w.artifacts.clone());
-        recovered.reconcile(id).await.unwrap();
+        Box::pin(recovered.reconcile(id)).await.unwrap();
         assert_eq!(backend.starts.load(Ordering::SeqCst), 1);
         assert_eq!(
             recovered.store.sandbox(id).await.unwrap().sandbox.state,
@@ -602,9 +603,9 @@ async fn lost_start_reply_reopens_same_execution_and_ordinary_command_finishes_b
             .create_execution(id, &CommandSpec::new(["ordinary"]), "ordinary")
             .await
             .unwrap();
-        recovered.reconcile(id).await.unwrap();
+        Box::pin(recovered.reconcile(id)).await.unwrap();
         backend.complete(ordinary.id, ExecutionState::Succeeded);
-        recovered.reconcile(id).await.unwrap();
+        Box::pin(recovered.reconcile(id)).await.unwrap();
         assert_eq!(
             recovered
                 .store
@@ -633,7 +634,7 @@ async fn lost_start_reply_reopens_same_execution_and_ordinary_command_finishes_b
 async fn execution_batch_rotates_past_a_full_page_of_live_jobs_without_replay() {
     checked(|w, backend, _, _| async move {
         let (_, id, _, _) = target(&w, &backend).await;
-        w.reconcile(id).await.unwrap();
+        Box::pin(w.reconcile(id)).await.unwrap();
         let spec = CommandSpec::new(["long"]);
         for index in 0..36 {
             w.store
@@ -644,7 +645,7 @@ async fn execution_batch_rotates_past_a_full_page_of_live_jobs_without_replay() 
         // The resident startup stays running throughout. A repeated LIMIT 16
         // at offset zero could otherwise starve all the remaining commands.
         for expected_starts in [16, 32, 37, 37] {
-            w.reconcile(id).await.unwrap();
+            Box::pin(w.reconcile(id)).await.unwrap();
             assert_eq!(backend.starts.load(Ordering::SeqCst), expected_starts);
         }
         assert_eq!(w.store.execution_work(id).await.unwrap().len(), 37);
@@ -657,7 +658,7 @@ async fn started_event_and_exact_guest_start_time_are_published_in_the_same_sync
     for lose_readback in [false, true] {
         checked(|w, backend, _, _| async move {
             let (_, id, _, handle) = target(&w, &backend).await;
-            w.reconcile(id).await.unwrap();
+            Box::pin(w.reconcile(id)).await.unwrap();
             let command = w
                 .store
                 .create_execution(id, &CommandSpec::new(["long"]), "long")
@@ -705,7 +706,7 @@ async fn pending_launch_is_not_activation_and_finite_success_keeps_its_actual_co
     checked(|w, backend, _, _| async move {
         let (_, id, startup, _) = target(&w, &backend).await;
         backend.pending.store(true, Ordering::SeqCst);
-        w.reconcile(id).await.unwrap();
+        Box::pin(w.reconcile(id)).await.unwrap();
         assert_eq!(
             w.store.sandbox(id).await.unwrap().sandbox.state,
             SandboxState::Starting
@@ -723,13 +724,13 @@ async fn pending_launch_is_not_activation_and_finite_success_keeps_its_actual_co
             OperationState::Running
         );
         backend.launch_pending(startup);
-        w.reconcile(id).await.unwrap();
+        Box::pin(w.reconcile(id)).await.unwrap();
         assert_eq!(
             w.store.sandbox(id).await.unwrap().sandbox.state,
             SandboxState::Running
         );
         backend.complete(startup, ExecutionState::Succeeded);
-        w.reconcile(id).await.unwrap();
+        Box::pin(w.reconcile(id)).await.unwrap();
         assert_eq!(
             w.store.execution(startup).await.unwrap().execution.state,
             ExecutionState::Succeeded
@@ -752,7 +753,7 @@ async fn spent_pre_rpc_dispatch_and_version_only_old_agent_never_receive_start()
             } else {
                 assert!(w.store.begin_template_startup(id, &handle).await.unwrap());
             }
-            w.reconcile(id).await.unwrap();
+            Box::pin(w.reconcile(id)).await.unwrap();
             assert_eq!(backend.starts.load(Ordering::SeqCst), 0);
             let state = w.store.sandbox(id).await.unwrap().sandbox;
             assert_eq!(state.state, SandboxState::Failed);
@@ -769,7 +770,7 @@ async fn failed_startup_retains_unconfirmed_collection_and_next_reconcile_retrie
         let (_, id, startup, _) = target(&w, &backend).await;
         backend.failed.store(true, Ordering::SeqCst);
         backend.lose_close.store(true, Ordering::SeqCst);
-        w.reconcile(id).await.unwrap();
+        Box::pin(w.reconcile(id)).await.unwrap();
         let state = w.store.sandbox(id).await.unwrap().sandbox;
         assert_eq!(state.state, SandboxState::Failed);
         assert_ne!(state.cleanup, CleanupState::Complete);
@@ -785,7 +786,7 @@ async fn failed_startup_retains_unconfirmed_collection_and_next_reconcile_retrie
                 .unwrap()
                 .collected
         );
-        w.reconcile(id).await.unwrap();
+        Box::pin(w.reconcile(id)).await.unwrap();
         let state = w.store.sandbox(id).await.unwrap().sandbox;
         assert_eq!(state.state, SandboxState::Failed);
         assert_eq!(state.cleanup, CleanupState::Complete);

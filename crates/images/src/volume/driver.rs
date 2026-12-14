@@ -108,7 +108,11 @@ impl VolumeFormatter {
         {
             return Err(invalid("volume formatter provider or runtimes differ"));
         }
-        let actual = bounded(self.docker.inspect_image(image)).await?;
+        let actual = bounded(self.docker.inspect_image(
+            image,
+            None::<bollard::query_parameters::InspectImageOptions>,
+        ))
+        .await?;
         if actual.id.as_deref() != Some(image.as_str())
             || actual.os.as_deref() != Some("linux")
             || actual.architecture.as_deref() != Some("amd64")

@@ -87,7 +87,11 @@ impl RootfsInspector {
         {
             return Err(invalid("rootfs inspector provider or runtimes differ"));
         }
-        let actual = bounded(self.docker.inspect_image(image)).await?;
+        let actual = bounded(self.docker.inspect_image(
+            image,
+            None::<bollard::query_parameters::InspectImageOptions>,
+        ))
+        .await?;
         if actual.id.as_deref() != Some(image) {
             return Err(invalid("rootfs inspector pinned image is absent"));
         }

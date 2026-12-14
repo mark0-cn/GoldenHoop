@@ -163,8 +163,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let docker = bollard::Docker::connect_with_socket_defaults()?;
     let evidence = json!({"suite":"driver-code-context-probe","timestamp":chrono::Utc::now(),"installation_id":config.installation_id,"runtime":config.profile.id(),
         "result":if failure.is_none(){"passed"}else{"failed"},"cleanup":if clean{"complete"}else{"unknown"},"error":failure,"cases":cases,
-        "source_files_sha256":source,"docker":docker.version().await.ok(),"agent_image_id":docker.inspect_image(&agent).await.ok().and_then(|image|image.id),
-        "kernel_image_id":docker.inspect_image(&kernel).await.ok().and_then(|image|image.id)});
+        "source_files_sha256":source,"docker":docker.version().await.ok(),"agent_image_id":docker.inspect_image(&agent, None::<bollard::query_parameters::InspectImageOptions>).await.ok().and_then(|image|image.id),
+        "kernel_image_id":docker.inspect_image(&kernel, None::<bollard::query_parameters::InspectImageOptions>).await.ok().and_then(|image|image.id)});
     if let Ok(path) = std::env::var("GOLDENHOOP_EVIDENCE") {
         let path = Path::new(&path);
         if let Some(parent) = path.parent() {

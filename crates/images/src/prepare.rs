@@ -492,7 +492,11 @@ impl ImagePreparer {
                 "the requested isolated builder runtime is unavailable",
             ));
         }
-        let image = bounded(self.docker.inspect_image(&request.builder_image)).await?;
+        let image = bounded(self.docker.inspect_image(
+            &request.builder_image,
+            None::<bollard::query_parameters::InspectImageOptions>,
+        ))
+        .await?;
         let config = image.config.as_ref().ok_or_else(conflict)?;
         if image.id.as_deref() != Some(&request.builder_image)
             || image.os.as_deref() != Some("linux")
