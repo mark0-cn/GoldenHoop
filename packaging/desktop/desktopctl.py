@@ -681,7 +681,9 @@ def quiet_database():
     # The API must be stopped before the final query so a new sandbox cannot race retirement.
     with closing(sqlite3.connect(DATABASE.as_uri()+"?mode=ro", uri=True)) as db:
         for table, predicate in (
-            ("sandboxes", "state='terminated' AND cleanup='complete'"),
+            # A rejected create can be terminal without ever acquiring a VM.
+            # Both successful termination and failed admission require physical cleanup.
+            ("sandboxes", "state IN ('terminated','failed') AND cleanup='complete' AND handle IS NULL"),
             ("snapshots", "state IN ('collected','failed') AND json_extract(payload,'$.cleanup')='complete'"),
             ("artifacts", "state IN ('deleted','failed') AND cleanup='complete'"),
         ):
