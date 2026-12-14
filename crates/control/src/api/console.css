@@ -87,8 +87,44 @@ tbody tr:hover { background: #fcfcfa; }
 .waiting { color: #935c12; background: #fff2d4; }
 dialog { padding: 24px; width: min(690px, 94vw); max-height: 89vh; border: 1px solid var(--border); color: inherit; border-radius: 16px; box-shadow: 0 26px 80px #0d22273b; }
 dialog::backdrop { background: #11212677; }
-dialog header { padding-bottom: 14px; border-bottom: 1px solid var(--border); }
-#close { border: 0; font-size: 23px; padding: 0 10px; }
+body:has(dialog[open]) { overflow:hidden; }
+#panel { overscroll-behavior:contain; --pad:24px; }
+#panel header {
+  display:flex; flex-wrap:nowrap; align-items:center; gap:14px; position:sticky; z-index:2; top:calc(-1 * var(--pad));
+  padding:16px var(--pad); margin:calc(-1 * var(--pad)) calc(-1 * var(--pad)) 20px;
+  background:white; border-bottom:1px solid var(--border);
+}
+#dialogTitle { flex:1; min-width:0; overflow-wrap:anywhere; line-height:1.45; outline:0; }
+#panelBack { display:inline-flex; gap:6px; align-items:center; color:#15574b; border-color:#d4e3df; padding:6px 11px; }
+#panelBack span { font-size:18px; line-height:1; }
+#panelBack[hidden], .form-cancel { display:none; }
+#dialogBody .form-cancel { display:inline-block; }
+.form-actions { display:grid; }
+#dialogBody .form-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:10px; border-top:1px solid var(--border); padding-top:16px; }
+#dialogBody .form-actions button { min-width:88px; min-height:40px; }
+#dialogBody .form-actions .primary { min-width:120px; }
+#dialogBody .form-actions .form-cancel:disabled { cursor:progress; }
+#dialogBody .quota-slot { min-width:0; }
+.quota-fields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:18px 20px; }
+.quota-field { display:grid; gap:5px; }
+.quota-field small { font-size:12px; }
+#panel.terminal-panel { --pad:18px; }
+.return-to-list { justify-self:start; padding:5px 0; color:#15574b; text-decoration:none; font-weight:600; }
+.return-to-list:hover { text-decoration:underline; }
+#dialogBody > .actions code { overflow-wrap:anywhere; }
+@media(max-width:560px) {
+  #panel { --pad:14px; }
+  #panel.terminal-panel { --pad:10px; }
+  #panel header { gap:8px; padding-block:12px; margin-bottom:15px; }
+  #dialogTitle { font-size:16px; }
+  #panelBack { font-size:13px; gap:4px; padding:6px 9px; }
+  #dialogBody .form-actions { position:sticky; bottom:-14px; z-index:1; background:white; flex-wrap:nowrap; padding-block:12px; }
+  #dialogBody .form-actions .primary { flex:1; min-width:0; white-space:normal; }
+  #dialogBody .form-actions .form-cancel { min-width:70px; }
+  .quota-fields { gap:14px 12px; }
+  .quota-field small { overflow-wrap:anywhere; }
+}
+#close { border:0; font-size:23px; padding:0 10px; align-self:center; }
 #dialogError { margin-top: 12px; overflow-wrap: anywhere; }
 pre { margin: 0; white-space: pre-wrap; max-height: 46vh; padding: 17px; background: #122426; color: #d6efe6; overflow: auto; border-radius: 8px; }
 .terminal { min-height: 240px; }

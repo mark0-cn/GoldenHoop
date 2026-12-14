@@ -12,6 +12,111 @@ from uuid import uuid4
 from playwright.sync_api import expect, sync_playwright
 
 
+def panel_navigation(page, server_url, token):
+    """Walk the unified quota and creation flows using a disposable quota."""
+    from urllib.parse import urlsplit
+
+    deployment = str(uuid4())
+    member = str(uuid4())
+    image = "registry.test/python@sha256:"+"d"*64
+    status = {"limits":dict(max_sandboxes=8,cpu_cores=8,memory_gib=16,max_pids=2048),
+              "used":dict(sandboxes=0,cpu_millis=0,memory_bytes=0,pids=0),
+              "available":dict(sandboxes=8,cpu_millis=8000,memory_bytes=16*2**30,pids=2048),
+              "revision":1, "installation_id":member}
+    saved = []
+    def serve(route):
+        req = route.request
+        path = urlsplit(req.url).path
+        if path.startswith("/console/") or path == "/favicon.ico":
+            return route.fallback()
+        assert req.url.startswith(server_url) and req.headers.get("authorization")=="Bearer "+token
+        if path=="/v1/quota" and req.method=="PUT":
+            spec=req.post_data_json
+            assert spec["installation_id"]==member and spec["expected_revision"]==status["revision"]
+            saved.append(spec)
+            if len(saved)==1:
+                return route.fulfill(status=409,json={"message":"quota revision changed"})
+            status["limits"]=spec["limits"]
+            status["revision"]+=1
+            return route.fulfill(json=status)
+        assert req.method=="GET"
+        if path=="/healthz":
+            return route.fulfill(json={"version":"test","installation_id":deployment,
+                "worker_ready":True,"kubernetes_only":True,
+                "instances":[dict(kind="cluster",installation_id=member,port=17893,
+                                  profiles=["kubernetes-gvisor"],catalog={"python":image},
+                                  images={"kubernetes-gvisor":"registry.test/base@sha256:"+"a"*64})]})
+        if path=="/v1/profiles":
+            return route.fulfill(json=[dict(id="kubernetes-gvisor",availability="available",
+                capabilities=["commands"],max_ttl_seconds=3600,
+                max_resources=dict(cpu_millis=2000,memory_bytes=2**30,pids=256)),
+                dict(id="local-firecracker",availability="available",capabilities=["memory_snapshot"])])
+        if path=="/v1/overview":
+            return route.fulfill(json={"quota":dict(status,aggregate=True),"pools":[status],"observations":[{}]})
+        if path in ("/v1/sandboxes","/v1/templates","/desktop/defaults.json"):
+            return route.fulfill(json={"items":[]})
+        raise AssertionError(path)
+    page.route("**/*",serve)
+    page.goto(server_url+"console/#overview")
+    page.locator("#secret").fill(token)
+    page.locator("#authenticate button").click()
+    page.locator(".capacity button").click()
+    heading=page.locator("#dialogTitle")
+    back=page.locator("#panelBack")
+    cancel=page.locator("#dialogBody .form-cancel")
+    edit=page.locator("#dialogBody .capacity button")
+    value=page.locator("#dialogBody input").first
+    for exit_edit in (back.click, cancel.click, lambda:page.keyboard.press("Escape"), page.go_back):
+        edit.click()
+        expect(value).to_have_value("8")
+        value.fill("7")
+        assert token not in page.evaluate("JSON.stringify(history.state)")
+        assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+        exit_edit()
+        expect(heading).to_have_text("管理配额")
+        expect(edit).to_be_focused()
+        expect(back).to_be_hidden()
+    assert not saved
+    edit.click()
+    value.fill("7")
+    page.locator("#dialogBody .primary").click()
+    expect(page.locator("#dialogError")).to_contain_text("配额已变更")
+    expect(value).to_have_value("7")
+    back.click()
+    edit.click()
+    value.fill("6")
+    page.locator("#dialogBody .primary").click()
+    expect(heading).to_have_text("管理配额")
+    expect(edit).to_be_focused()
+    edit.click()
+    expect(value).to_have_value("6")
+    assert len(saved)==2
+    page.locator("#close").click()
+    expect(page.locator("#panel")).to_be_hidden()
+    page.locator(".all-sandboxes").click()
+    page.locator(".return-to-list").click()
+    expect(page.locator("#heading")).to_have_text("运行概览")
+    page.evaluate("location.hash='templates'")
+    details=page.locator('[data-recipe="python"] button').first
+    details.click()
+    page.get_by_text("自定义资源",exact=True).click()
+    env=page.locator("#dialogBody select").first
+    expect(env).to_have_value("python")
+    env.select_option("desktop")
+    page.locator("#dialogBody .primary").click()
+    expect(heading).to_have_text("创建云电脑")
+    page.go_back()
+    expect(heading).to_have_text("创建沙箱")
+    expect(env).to_have_value("desktop")
+    cancel.click()
+    expect(heading).to_contain_text("Python")
+    page.keyboard.press("Escape")
+    expect(details).to_be_focused()
+    page.go_back()
+    expect(page.locator("#heading")).to_have_text("运行概览")
+    assert len(saved)==2
+
+
 def console_states(browser, assets, server_url, token):
     """Exercise the same Cloud desktops route on cluster, starting and ready instances."""
     from playwright.sync_api import expect
@@ -19,7 +124,7 @@ def console_states(browser, assets, server_url, token):
 
     page = browser.new_page()
     files = {"": "console.html", "app.js": "console.js", "app.css": "console.css", "xterm.css":"vendor/xterm/xterm.css",
-             "ui.js": "console_ui.js", "evaluation.js": "console_evaluation.js",
+             "ui.js": "console_ui.js", "panels.js": "console_panels.js", "evaluation.js": "console_evaluation.js",
              "quota.js": "console_quota.js", "choices.js": "console_choices.js",
              "provision.js": "desktop_provision.js"}
     unexpected = []
@@ -122,6 +227,17 @@ def console_states(browser, assets, server_url, token):
         page.keyboard.press("Escape")
         expect(page.locator(".activity")).to_contain_text("已取消")
         expect(page.locator("#panel")).to_be_visible()
+        page.locator("#dialogBody .danger").click()
+        page.go_back()
+        expect(page.locator(".confirmation")).to_have_count(0)
+        expect(page.locator("#dialogTitle")).to_contain_text("沙箱操作")
+        page.locator("#dialogBody").get_by_text("详情",exact=True).click()
+        page.locator("#panelBack").click()
+        expect(page.locator("#dialogTitle")).to_contain_text("沙箱操作")
+        page.locator("#close").click()
+        expect(page.locator("#panel")).to_be_hidden()
+        page.locator("#logout").click()
+        panel_navigation(page,server_url,token)
         assert not unexpected
     finally:
         page.close()

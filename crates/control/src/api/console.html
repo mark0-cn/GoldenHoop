@@ -50,7 +50,11 @@
   </main>
 </div>
 <dialog id="panel" aria-labelledby="dialogTitle">
-  <header><h2 id="dialogTitle"></h2><button id="close" aria-label="关闭">×</button></header>
+  <header>
+    <button id="panelBack" type="button" hidden><span aria-hidden="true">←</span> 返回</button>
+    <h2 id="dialogTitle" tabindex="-1"></h2>
+    <button type="button" id="close" aria-label="关闭">×</button>
+  </header>
   <div id="dialogBody"></div>
   <p id="dialogError" role="alert"></p>
 </dialog>
