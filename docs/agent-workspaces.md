@@ -169,7 +169,7 @@ Start the web app in a supported local container, Kubernetes gVisor or Kata sand
 
 If the app listens on port 5173, run `goldenhoop preview "$SANDBOX" --port 5173 --seconds 600`. Open the temporary local address in Edge or Chrome on the same computer. Preview supports HTTP and WebSocket. Press Ctrl+C to revoke access. Expiration, sandbox termination or loss of permission also closes the connection.
 
-See [record and replay](desktop.md#replay) to save a desktop video. The console task timeline displays audit records and requires audit access.
+See [record and replay](desktop.md#replay) to save a desktop video. The task timeline replays retained execution output and shows the last 128 file API changes, desktop lifecycle requests and operator handoffs. It does not track filesystem activity inside a command. Full audit history requires administrator access.
 
 <a name="fork"></a>
 

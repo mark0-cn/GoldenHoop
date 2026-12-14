@@ -199,6 +199,7 @@ pub fn router_with_desktop_mode(
             "/v1/sandboxes/{id}/handoff",
             get(jobs::handoff).post(jobs::change_handoff),
         )
+        .route("/v1/sandboxes/{id}/timeline", get(jobs::timeline))
         .route("/v1/jobs", get(jobs::all))
         .route(
             "/v1/sandboxes/{id}/jobs",
@@ -433,6 +434,7 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
         projects::list,
         projects::register,
         projects::open,
+        jobs::timeline,
         jobs::all,
         jobs::list,
         jobs::submit,
@@ -1235,13 +1237,16 @@ async fn write_file(
         &app,
         id,
         AgentRequest::WriteFile {
-            path: file.path,
+            path: file.path.clone(),
             data_base64: file.data_base64,
         },
     )
     .await?
     {
-        AgentResponse::Ok => Ok(StatusCode::NO_CONTENT),
+        AgentResponse::Ok => {
+            jobs::ack(&app.store, id, ActivityKind::FileWritten, Some(file.path)).await;
+            Ok(StatusCode::NO_CONTENT)
+        }
         _ => Err(ApiError::new(ErrorCode::Internal, "unexpected file response").into()),
     }
 }
@@ -1293,8 +1298,19 @@ async fn remove_file(
     ApiPath(id): ApiPath<Uuid>,
     ApiQuery(query): ApiQuery<PathQuery>,
 ) -> Result<StatusCode, HttpError> {
-    match file_call(&app, id, AgentRequest::RemoveFile { path: query.path }).await? {
-        AgentResponse::Ok => Ok(StatusCode::NO_CONTENT),
+    match file_call(
+        &app,
+        id,
+        AgentRequest::RemoveFile {
+            path: query.path.clone(),
+        },
+    )
+    .await?
+    {
+        AgentResponse::Ok => {
+            jobs::ack(&app.store, id, ActivityKind::FileDeleted, Some(query.path)).await;
+            Ok(StatusCode::NO_CONTENT)
+        }
         _ => Err(ApiError::new(ErrorCode::Internal, "unexpected file response").into()),
     }
 }

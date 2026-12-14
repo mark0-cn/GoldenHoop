@@ -547,6 +547,36 @@ async function previewServices(box) {
 
 async function timeline(sandbox, profileId = "local-firecracker") {
   const stillHere=panels.guard();
+  const data=await request(boxPath(sandbox)+"/timeline");
+  if(!stillHere())return;
+  check(data.sandbox_id===sandbox,"时间轴对应的工作区已变化。");
+  const names={file_written:"写入文件",file_deleted:"删除文件",desktop_hibernate:"请求休眠",desktop_resume:"请求恢复",
+    desktop_discard:"请求删除休眠快照",human_control:"人工接管",agent_control:"交还 Agent"};
+  const events=[...data.activity.map(a=>({at:a.timestamp,title:names[a.kind]||a.kind,content:a.path||"服务已确认"})),
+    ...data.executions.map(e=>({at:e.created_at,title:"执行命令",content:(labels[e.state]||e.state)+(e.exit_code==null?"":" · 退出码 "+e.exit_code),execution:e}))];
+  events.sort((a,b)=>Date.parse(b.at)-Date.parse(a.at));
+  function replay(e){
+    const output=element("pre","","terminal");
+    const controller=new AbortController();
+    openPanel("输出回放 · "+short(e.id),output);
+    panels.onClose(()=>controller.abort());
+    return streamEvents(e.id,output,controller.signal);
+  }
+  const save=button("导出记录",()=>{
+    const link=element("a");
+    link.download="timeline-"+sandbox+".json";
+    link.href=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:"application/json"}));
+    link.click();setTimeout(()=>URL.revokeObjectURL(link.href),15000);
+  });
+  openPanel("任务时间轴 · "+short(sandbox),
+    group("actions",save,button("查看完整审计记录",()=>auditTimeline(sandbox,profileId))),
+    element("small","记录命令、文件接口及桌面控制操作。程序内部修改的文件不在此列。"+(data.omitted?"已省略较早的 "+data.omitted+" 项操作。":"")),
+    table(["时间","操作","结果 / 路径","操作详情"],events.map(e=>[date(e.at),e.title,e.content,
+      e.execution?button("回放输出",()=>replay(e.execution)):"—"]),"还没有操作记录。"));
+}
+
+async function auditTimeline(sandbox, profileId = "local-firecracker") {
+  const stillHere=panels.guard();
   const member = ownerFor(profileId);
   const items = [];
   let after = 0, through;

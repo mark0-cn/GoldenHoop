@@ -169,7 +169,7 @@ Rust 的 `desktop.browser()` 和 TypeScript 的 `desktop.browser()` 提供相同
 
 假设服务在 5173 端口运行，执行 `goldenhoop preview "$SANDBOX" --port 5173 --seconds 600`。在同一台电脑上，用 Edge 或 Chrome 打开命令返回的临时地址。预览支持 HTTP 和 WebSocket。按 Ctrl+C 可提前结束。沙箱终止、权限失效或链接到期时，预览也会结束。
 
-要录下操作过程，请看[桌面录像和回放](desktop.zh-CN.md#replay)。控制台的「任务时间轴」显示审计记录，需要相应权限。
+要录下操作过程，请看[桌面录像和回放](desktop.zh-CN.md#replay)。控制台的「任务时间轴」可以回放已保存的命令输出，汇总最近 128 条文件接口写入、删除、桌面休眠和人工接管等操作。它不会监控程序内部的文件系统调用。完整审计记录需要管理员权限。
 
 <a name="fork"></a>
 

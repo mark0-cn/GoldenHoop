@@ -7,6 +7,8 @@ export const DESKTOP_SERVICE_SECONDS = 1140;
 export const DESKTOP_SNAPSHOT_RESERVE_SECONDS = 60;
 export const DESKTOP_TTL_SECONDS = 1200;
 
+export type ActivityKind = "file_written" | "file_deleted" | "desktop_hibernate" | "desktop_resume" | "desktop_discard" | "human_control" | "agent_control";
+
 export type AgentAction = {
   authorized: boolean;
   id: string;
@@ -324,6 +326,12 @@ export type VolumeState = "pending" | "provisioning" | "ready" | "unknown" | "de
 export type WriteFile = {
   data_base64: string;
   path: string;
+};
+
+export type ActivityRecord = {
+  kind: ActivityKind;
+  path?: string | null;
+  timestamp: string;
 };
 
 export type AgentRuntime = {
@@ -725,6 +733,13 @@ export type DesktopPage = {
 export type RestoredExecution = {
   execution: Execution;
   source_execution_id: string;
+};
+
+export type SandboxTimeline = {
+  activity: Array<ActivityRecord>;
+  executions: Array<Execution>;
+  omitted: number;
+  sandbox_id: string;
 };
 
 export type Job = {

@@ -640,6 +640,73 @@ impl Store {
     }
 }
 
+#[derive(Default, Serialize, Deserialize)]
+struct ActivityWindow {
+    items: Vec<ActivityRecord>,
+    omitted: u64,
+}
+
+impl Store {
+    /// Persist a bounded operator timeline independently of the full audit trail.
+    pub async fn record_activity(
+        &self,
+        id: Uuid,
+        kind: ActivityKind,
+        path: Option<String>,
+    ) -> Result<(), ApiError> {
+        let mut tx = self.begin_write().await?;
+        let key = format!("activity-v1.{id}");
+        let raw: Option<String> = sqlx::query_scalar("SELECT value FROM meta WHERE key=$1")
+            .bind(&key)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db)?;
+        let mut window: ActivityWindow =
+            raw.as_deref().map(decode).transpose()?.unwrap_or_default();
+        if window.items.len() >= 128 {
+            window.items.remove(0);
+            window.omitted = window.omitted.saturating_add(1);
+        }
+        window.items.push(ActivityRecord {
+            timestamp: Utc::now(),
+            kind,
+            path: path.map(|v| v.chars().take(256).filter(|c| !c.is_control()).collect()),
+        });
+        put(&mut tx, key, &encode(&window)?).await?;
+        tx.commit().await.map_err(db)
+    }
+
+    /// Return execution identities and results, excluding private template startup commands.
+    pub async fn sandbox_timeline(&self, id: Uuid) -> Result<SandboxTimeline, ApiError> {
+        self.require_public_sandbox(id).await?;
+        self.sandbox(id).await?;
+        let rows:Vec<String>=sqlx::query_scalar("SELECT e.payload FROM executions e WHERE e.sandbox_id=$1 AND NOT EXISTS (SELECT 1 FROM sandbox_startups t WHERE t.execution_id=e.id) ORDER BY e.id LIMIT 256")
+           .bind(id.to_string()).fetch_all(&self.pool).await.map_err(db)?;
+        let mut executions = Vec::new();
+        for raw in rows {
+            let mut e: Execution = decode(&raw)?;
+            if e.sandbox_id != id {
+                return Err(internal());
+            }
+            e.reason = None;
+            executions.push(e);
+        }
+        executions.sort_by_key(|e| e.created_at);
+        let raw: Option<String> = sqlx::query_scalar("SELECT value FROM meta WHERE key=$1")
+            .bind(format!("activity-v1.{id}"))
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(db)?;
+        let window: ActivityWindow = raw.as_deref().map(decode).transpose()?.unwrap_or_default();
+        Ok(SandboxTimeline {
+            sandbox_id: id,
+            executions,
+            activity: window.items,
+            omitted: window.omitted,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -679,6 +746,32 @@ mod tests {
     async fn record(db: &Store, id: Uuid) -> Job {
         let mut tx = db.pool.begin().await.unwrap();
         read(&mut tx, id).await.unwrap().job
+    }
+    #[tokio::test]
+    async fn timeline_is_bounded_and_omits_command_arguments() {
+        let db = Store::memory().await.unwrap();
+        let sid = ready(&db).await;
+        db.create_execution(sid, &CommandSpec::new(["echo", "private-argument"]), "cmd")
+            .await
+            .unwrap();
+        for i in 0..130 {
+            db.record_activity(
+                sid,
+                ActivityKind::FileWritten,
+                Some(format!("result-{i}.txt")),
+            )
+            .await
+            .unwrap();
+        }
+        let timeline = db.sandbox_timeline(sid).await.unwrap();
+        assert_eq!(timeline.omitted, 2);
+        assert_eq!(timeline.activity.len(), 128);
+        assert_eq!(timeline.executions.len(), 1);
+        assert!(
+            !serde_json::to_string(&timeline)
+                .unwrap()
+                .contains("private-argument")
+        );
     }
     #[tokio::test]
     async fn opted_in_jobs_yield_only_after_terminal_acknowledgement() {

@@ -4249,6 +4249,47 @@
         }
       }
     },
+    "/v1/sandboxes/{id}/timeline": {
+      "get": {
+        "tags": [
+          "optional"
+        ],
+        "operationId": "sandboxTimeline",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Command outcomes and recent file and desktop operations",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SandboxTimeline"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/sessions": {
       "get": {
         "tags": [
@@ -6061,6 +6102,41 @@
   },
   "components": {
     "schemas": {
+      "ActivityKind": {
+        "type": "string",
+        "enum": [
+          "file_written",
+          "file_deleted",
+          "desktop_hibernate",
+          "desktop_resume",
+          "desktop_discard",
+          "human_control",
+          "agent_control"
+        ]
+      },
+      "ActivityRecord": {
+        "type": "object",
+        "description": "A lifecycle or file API acknowledgement. No command payload, credential or file body.",
+        "required": [
+          "timestamp",
+          "kind"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/ActivityKind"
+          },
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "timestamp": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
       "AgentAction": {
         "type": "object",
         "required": [
@@ -9881,6 +9957,38 @@
           "failed",
           "unknown"
         ]
+      },
+      "SandboxTimeline": {
+        "type": "object",
+        "required": [
+          "sandbox_id",
+          "executions",
+          "activity",
+          "omitted"
+        ],
+        "properties": {
+          "activity": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ActivityRecord"
+            }
+          },
+          "executions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Execution"
+            }
+          },
+          "omitted": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "sandbox_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
       },
       "Scheme": {
         "type": "string",

@@ -8,6 +8,8 @@ DESKTOP_SERVICE_SECONDS = 1140
 DESKTOP_SNAPSHOT_RESERVE_SECONDS = 60
 DESKTOP_TTL_SECONDS = 1200
 
+ActivityKind: TypeAlias = Literal["file_written", "file_deleted", "desktop_hibernate", "desktop_resume", "desktop_discard", "human_control", "agent_control"]
+
 
 class AgentAction(TypedDict):
     authorized: bool
@@ -364,6 +366,12 @@ VolumeState: TypeAlias = Literal["pending", "provisioning", "ready", "unknown", 
 class WriteFile(TypedDict):
     data_base64: str
     path: str
+
+
+class ActivityRecord(TypedDict):
+    kind: ActivityKind
+    path: NotRequired[str | None]
+    timestamp: str
 
 
 class AgentRuntime(TypedDict):
@@ -771,6 +779,13 @@ class DesktopPage(TypedDict):
 class RestoredExecution(TypedDict):
     execution: Execution
     source_execution_id: str
+
+
+class SandboxTimeline(TypedDict):
+    activity: list[ActivityRecord]
+    executions: list[Execution]
+    omitted: int
+    sandbox_id: str
 
 
 class Job(TypedDict):

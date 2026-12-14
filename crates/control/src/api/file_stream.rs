@@ -191,7 +191,9 @@ pub(super) async fn upload(
     let mut transfer = Transfer::new(app, sandbox)?;
     if !matches!(
         transfer
-            .control(FileTransfer::Upload { path: query.path })
+            .control(FileTransfer::Upload {
+                path: query.path.clone()
+            })
             .await?,
         AgentResponse::Ok
     ) {
@@ -246,6 +248,13 @@ pub(super) async fn upload(
         return Err(invalid_reply().into());
     }
     transfer.active = false;
+    super::jobs::ack(
+        &transfer.app.store,
+        sandbox,
+        goldenhoop_protocol::ActivityKind::FileWritten,
+        Some(query.path),
+    )
+    .await;
     Ok((StatusCode::NO_CONTENT, result))
 }
 

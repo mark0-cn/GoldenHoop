@@ -129,9 +129,36 @@ pub(super) async fn change_handoff(
         )
         .into());
     }
-    Ok(Json(
-        app.store
-            .change_handoff(id, &change, idempotency_key(&headers)?)
-            .await?,
-    ))
+    let value = app
+        .store
+        .change_handoff(id, &change, idempotency_key(&headers)?)
+        .await?;
+    ack(
+        &app.store,
+        id,
+        if value.active {
+            ActivityKind::HumanControl
+        } else {
+            ActivityKind::AgentControl
+        },
+        None,
+    )
+    .await;
+    Ok(Json(value))
+}
+
+// Never encourage repeating a completed filesystem mutation if its display record failed.
+pub(super) async fn ack(store: &Store, id: Uuid, kind: ActivityKind, path: Option<String>) {
+    if store.record_activity(id, kind, path).await.is_err() {
+        eprintln!("sandbox timeline update unavailable");
+    }
+}
+#[utoipa::path(get,path="/v1/sandboxes/{id}/timeline",operation_id="sandboxTimeline",tag="optional",
+    params(("id"=Uuid,Path)),responses((status=200,description="Command outcomes and recent file and desktop operations",body=SandboxTimeline),
+        (status="default",description="Unavailable",body=ApiError)))]
+pub(super) async fn timeline(
+    State(app): State<AppState>,
+    ApiPath(id): ApiPath<Uuid>,
+) -> Result<Json<SandboxTimeline>, HttpError> {
+    Ok(Json(app.store.sandbox_timeline(id).await?))
 }

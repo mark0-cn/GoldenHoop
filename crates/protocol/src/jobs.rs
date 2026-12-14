@@ -170,3 +170,31 @@ pub struct PreviewAccess {
     pub port: u16,
     pub expires_at: DateTime<Utc>,
 }
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ActivityKind {
+    FileWritten,
+    FileDeleted,
+    DesktopHibernate,
+    DesktopResume,
+    DesktopDiscard,
+    HumanControl,
+    AgentControl,
+}
+
+/// A lifecycle or file API acknowledgement. No command payload, credential or file body.
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct ActivityRecord {
+    pub timestamp: DateTime<Utc>,
+    pub kind: ActivityKind,
+    pub path: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct SandboxTimeline {
+    pub sandbox_id: Uuid,
+    pub executions: Vec<crate::Execution>,
+    pub activity: Vec<ActivityRecord>,
+    pub omitted: u64,
+}
