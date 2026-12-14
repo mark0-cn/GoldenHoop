@@ -147,7 +147,12 @@ async fn contract(
             .iter()
             .any(|value| value.starts_with("LD_PRELOAD=") && value != "LD_PRELOAD=")
     );
-    let image = engine.inspect_image(workload_image).await?;
+    let image = engine
+        .inspect_image(
+            workload_image,
+            None::<bollard::query_parameters::InspectImageOptions>,
+        )
+        .await?;
     if image.config.and_then(|config| config.healthcheck).is_some() {
         tokio::time::sleep(Duration::from_secs(2)).await;
         assert_eq!(
@@ -324,10 +329,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     evidence["source_files_sha256"] = serde_json::json!(hashes);
     let docker = bollard::Docker::connect_with_socket_defaults()?;
     evidence["docker"] = serde_json::to_value(docker.version().await?)?;
-    evidence["agent_image_id"] =
-        serde_json::json!(docker.inspect_image(&config.agent_image).await?.id);
-    evidence["workload_image_id"] =
-        serde_json::json!(docker.inspect_image(&workload_image).await?.id);
+    evidence["agent_image_id"] = serde_json::json!(
+        docker
+            .inspect_image(
+                &config.agent_image,
+                None::<bollard::query_parameters::InspectImageOptions>
+            )
+            .await?
+            .id
+    );
+    evidence["workload_image_id"] = serde_json::json!(
+        docker
+            .inspect_image(
+                &workload_image,
+                None::<bollard::query_parameters::InspectImageOptions>
+            )
+            .await?
+            .id
+    );
     evidence["workload_image"] = serde_json::json!(workload_image);
     evidence["installation_id"] = serde_json::json!(config.installation_id);
     evidence["timestamp"] = serde_json::json!(Utc::now());

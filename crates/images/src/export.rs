@@ -389,7 +389,7 @@ impl SourceExporter {
         }
         value.producer = Some(Producer::current()?);
         let admission=async {
-            let image = bounded(self.docker.inspect_image(&request.source_image)).await?;
+            let image = bounded(self.docker.inspect_image(&request.source_image, None::<bollard::query_parameters::InspectImageOptions>)).await?;
             if image.id.as_deref() != Some(&request.source_image) || image.os.as_deref() != Some("linux")
                 || image.architecture.as_deref() != Some("amd64")
                 || image.config.as_ref().is_none_or(|v|v.volumes.as_ref().is_some_and(|v|!v.is_empty())) {

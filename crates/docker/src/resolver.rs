@@ -38,7 +38,10 @@ impl DockerDriver {
         }
         let image = self
             .docker
-            .inspect_image(&self.config.agent_image)
+            .inspect_image(
+                &self.config.agent_image,
+                None::<bollard::query_parameters::InspectImageOptions>,
+            )
             .await
             .map_err(backend)?;
         let image_id = image

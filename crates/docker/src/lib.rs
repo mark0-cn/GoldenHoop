@@ -239,7 +239,10 @@ impl DockerDriver {
         }
         let image = self
             .docker
-            .inspect_image(&self.config.agent_image)
+            .inspect_image(
+                &self.config.agent_image,
+                None::<bollard::query_parameters::InspectImageOptions>,
+            )
             .await
             .map_err(backend)?;
         let image_id = image
@@ -443,7 +446,10 @@ impl DockerDriver {
         let volume = self.ensure_bundle().await?;
         let image = self
             .docker
-            .inspect_image(&request.image)
+            .inspect_image(
+                &request.image,
+                None::<bollard::query_parameters::InspectImageOptions>,
+            )
             .await
             .map_err(backend)?;
         if request.image.starts_with("sha256:")
