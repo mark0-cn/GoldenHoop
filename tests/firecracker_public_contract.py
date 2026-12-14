@@ -171,7 +171,8 @@ def suite(control, cli, native, boot, fixture, manager_recovery=False, memory_co
         if memory_enabled:
             expected.add('memory_snapshot')
         if desktop_contract:
-            expected.add('warm_pool')
+            # The desktop contract requires both interactive probes to pass.
+            expected.update({'warm_pool', 'shell_sessions', 'pty'})
         if rootfs_contract:
             expected.add('rootfs_snapshot')
             expected.add('template_startup')
