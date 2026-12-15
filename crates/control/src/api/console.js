@@ -132,7 +132,7 @@ function notice(message, error=false, pending=false) {
 function userMessage(error) {
   if (error.status===401) return "登录已失效，请重新连接控制台。";
   if (error.status===403) return "当前令牌没有此操作的权限。请核对授权范围。";
-  if (error.status===409 && /snapshot.*retained|restore a hibernated desktop/i.test(error.message)) return "当前快照仍由云电脑或沙箱使用，请在原工作区操作。";
+  if (error.status===409 && /snapshot.*retained|restore a hibernated desktop/i.test(error.message)) return "快照仍被占用，请先查看来源沙箱和恢复点。";
   if (error.status===409 && /desktop sandbox|workspace generation/.test(error.message)) {
     return "桌面实例已停止或发生变化，请回到沙箱列表核对最新状态。";
   }
@@ -304,7 +304,7 @@ async function operation(op, timeoutMs) {
     const current = await request("v1/operations/" + id);
     check(current.id === id && current.resource_id === op.resource_id, "操作记录已变化。");
     if (current.state === "succeeded") return current;
-    if (current.error?.message?.includes("capacity is reserved")) throw new Error("运行环境容量已占用。请检查运行中的沙箱、云电脑和预热池。");
+    if (current.error?.message?.includes("capacity is reserved")) throw new Error("可用容量不足，请检查运行中的沙箱和预热池。");
     check(["pending","running"].includes(current.state), current.error?.message || "操作失败 · " + id);
     return null;
   },timeoutMs);
@@ -348,6 +348,7 @@ function commandProfile() {
   return health?.kubernetes_only?"kubernetes-gvisor":"local-gvisor";
 }
 function environmentLabel(id) {
+  if (health?.shared_control) return id==="local-firecracker"?"可休眠桌面沙箱":id==="kubernetes-gvisor"?"常规沙箱":runtimeName(id);
   if (!health?.kubernetes_only) return runtimeName(id);
   return id==="local-firecracker"?"云电脑":"命令沙箱";
 }
@@ -1317,7 +1318,7 @@ function memoryCopies(snapshot) {
   const progress=element("small");
   progress.setAttribute("role","status");
   openPanel("从内存快照创建副本",form([count,
-    element("p","副本会从休眠时的程序状态继续运行。每台有独立的可写磁盘和 10 分钟有效期，原云电脑仍可恢复。"),
+    element("p","副本会从休眠时的程序状态继续运行。每台有独立的可写磁盘和 10 分钟有效期，原桌面仍可唤醒。"),
     element("small","副本也会继承内存里的登录状态、密钥和待执行任务。请只复制可信且允许重复执行的工作。"),progress],
     "确认并创建副本",async()=>{
       const total=count.input.valueAsNumber, origin=panels.current();
@@ -1354,7 +1355,7 @@ async function removeSnapshot(s,title) {
     await operation(await remove("v1/snapshots/"+uuid(s.id)));
     await complete("快照已删除，存储空间已释放");
   } catch (error) {
-    if (error.status===409) throw new Error("这份快照仍被云电脑、沙箱或模板使用。请先查看相关任务的状态。");
+    if (error.status===409) throw new Error("这份快照仍被沙箱或模板使用。请先查看相关任务的状态。");
     throw error;
   }
 }
@@ -1362,6 +1363,12 @@ async function removeSnapshot(s,title) {
 async function snapshots() {
   const desktop=profile("local-firecracker")?.capabilities.includes("memory_snapshot");
   const hasRoots=profiles.some(p=>p.capabilities.includes("rootfs_snapshot"));
+  if(health.shared_control){
+    const [items,targets]=await Promise.all([collection("v1/snapshots"),workbench.recovery()]);
+    const roots=hasRoots?targets.boxes.filter(b=>b.state==="running"&&capable(b,"rootfs_snapshot")):[];
+    return snapshotView(items,targets.workspaces,{button,openPanel,copyButton,request,desktopAction:targets.action,clone,
+      branches,memoryCopies,removeSnapshot,capture,sources:{desktop,roots},rights:targets.rights});
+  }
   const [items,workspaces,boxes]=await Promise.all([
     collection("v1/snapshots"),
     desktop?collection("v1/workspaces").catch(error=>{
@@ -1679,7 +1686,7 @@ function newPool(sources) {
     const desktop = p.id === "local-firecracker";
     const source = image.value();
     check(usableImage(p,source,true),"请选择预热镜像，或填写该运行环境要求的完整摘要。");
-    check(!desktop || source === sources.desktop?.image,"桌面默认镜像不可用。请检查云电脑实例。");
+    check(!desktop || source === sources.desktop?.image,"默认桌面镜像不可用。请检查桌面服务。");
     const template = {profile:p.id,image:source,ttl_seconds:desktop ? 1200 : 900, metadata:{},
       resources:desktop ? {cpu_millis:1000,memory_bytes:536870912,pids:256} :
         {cpu_millis:Number(size.input.value),memory_bytes:size.input.value==="250"?402653184:Number(size.input.value)/1000*2**30,pids:p.id === "kubernetes-gvisor" ? p.max_resources.pids : 256},
@@ -1744,7 +1751,7 @@ async function warmPools() {
   for (const pool of pools) {
     const path = "v1/sandbox-pools/" + uuid(pool.id);
     const desktop=pool.spec.template.profile==="local-firecracker";
-    const title=desktop?"云电脑 · XFCE":environmentLabel(pool.spec.template.profile);
+    const title=desktop?"可休眠桌面 · XFCE":environmentLabel(pool.spec.template.profile);
     const retired=Boolean(pool.retired_at);
     const gone=retired && !(pool.ready || pool.starting || pool.collecting);
     const phase=gone?"已停用":retired?"停用中":pool.ready?"可领取":pool.refill_error?"补充失败":
@@ -1764,14 +1771,19 @@ async function warmPools() {
     const actions=group("actions");
     const keyName = "goldenhoop.console.pool." + health.installation_id + "." + pool.id;
     if (!retired && desktop && (pool.ready || sessionStorage.getItem(keyName))) {
-      actions.append(button("领取并打开云电脑",async () => {
+      actions.append(button(health.shared_control?"领取并打开桌面":"领取并打开云电脑",async () => {
         const session = lifetime.signal;
         const send = (...args) => { session.throwIfAborted(); return request(...args); };
         const result = await provision(send,{keyName,poolId:pool.id,
           remember:id => notice("工作区 " + id),progress:message => notice(message)});
         session.throwIfAborted();
-        location.hash = "workspaces";
-        notice("请连接云电脑 " + result.workspace_id);
+        if(health.shared_control){
+          location.hash="sandbox/"+uuid(result.workspace_id)+"/desktop";
+          notice("桌面沙箱已就绪");
+        }else{
+          location.hash="workspaces";
+          notice("请连接云电脑 " + result.workspace_id);
+        }
       }));
     }
     if (!retired && !desktop && (pool.ready || sessionStorage.getItem(keyName))) {
@@ -1808,7 +1820,7 @@ async function warmPools() {
         element("span","准备中 "+pool.starting),element("span","回收中 "+pool.collecting),
         element("span","累计领取 "+pool.claimed+" 次")),element("small",reason)));
   }
-  const intro=group("box pool-intro",group("section-title",element("h2","提前准备沙箱和云电脑"),
+  const intro=group("box pool-intro",group("section-title",element("h2","提前准备常用沙箱"),
     enabled?button("新建预热池",async()=>newPool(await imageSources({pools})),"primary"):null),
     element("p","预热池会提前启动空闲实例，领取时可以少等一会儿。未领取的实例也占用名额。"),
     group("node-facts",element("strong","可领取 "+available),element("span","准备中 "+preparing),
@@ -1817,7 +1829,7 @@ async function warmPools() {
   if (preparing || collecting) intro.dataset.pending="true";
   const result=[intro,...current];
   if (!current.length) result.push(group("box empty",element("strong","没有正在使用的预热池"),
-    element("p",enabled?"按需创建沙箱或云电脑时，无需设置预热池。":"当前没有可预热的环境。")));
+    element("p",enabled?"按需创建沙箱时，无需设置预热池。":"当前没有可预热的环境。")));
   if (past.length) {
     const history=element("details","","workspace-history");
     history.append(element("summary","已停用 · "+past.length),table(["预热池","停用时间","累计领取","空闲实例","操作"],past));
@@ -1839,7 +1851,7 @@ async function keys() {
   const live = boxes.filter(b => b.cleanup !== "complete" && !["terminated","failed","stopping"].includes(b.state));
   const target = optionList("授权范围",[
     ...live.map(b => ({value:b.id,label:short(b.id)+" · "+environmentLabel(b.profile),note:"只授权所选资源 · "+b.id})),
-    {value:"all",label:unified?"全部资源（沙箱和云电脑）":"全部资源",note:"覆盖当前和未来创建的资源。仅授权单个任务时，请选择具体资源。"}
+    {value:"all",label:unified?"全部资源（包含所有沙箱）":"全部资源",note:"覆盖当前和未来创建的资源。仅授权单个任务时，请选择具体资源。"}
   ],{manual:"指定其他沙箱 ID",search:"搜索沙箱、镜像或运行环境"});
   const hours = quantity("有效期","小时",[[1,"1 小时"],[8,"8 小时"],[24,"1 天"],[168,"7 天"],[720,"30 天"]],24);
   hours.limits(720);
@@ -1855,7 +1867,7 @@ async function keys() {
   const create = form([grant,target,hours],"签发密钥", async () => {
     const scope = target.value();
     const resources = scope === "all" && target.input.value === "all" ? "all" : {sandboxes:[uuid(scope)]};
-    if (resources === "all" && !await confirmAction(unified?"授权范围包括当前和以后创建的沙箱和云电脑。":"该权限将覆盖当前和以后创建的所有沙箱。","授权全部资源")) return;
+    if (resources === "all" && !await confirmAction(unified?"授权范围包括当前和以后创建的所有沙箱及其桌面。":"该权限将覆盖当前和以后创建的所有沙箱。","授权全部资源")) return;
     const expires_at = new Date(Date.now() + hours.value() * 3600000).toISOString();
     const issued = await request("v1/api-keys",{method:"POST",body:{
       permissions:grant.input.value.split(","),resources,expires_at}});
@@ -1901,7 +1913,7 @@ async function keys() {
   const find=element("details","","workspace-history");
   find.append(element("summary","通过密钥 ID 查询，包括旧密钥"),inspect);
   const list=group("box key-list",group("section-title",element("h2","已签发的密钥"),skillLink()),
-    element("small","同一把密钥按授权范围访问沙箱和云电脑。旧密钥的权限保持不变。"),
+    element("small","密钥按授权范围访问沙箱及其桌面。仅授权当前运行实例时，重开或唤醒后需重新授权。"),
     table(["密钥","权限与范围","状态","操作"],records.map(k=>[
       group("box-name",identifier(k.id),element("small","到期 "+date(k.expires_at))),
       group("box-name",element("span",perms(k)),element("small",scope(k))),
@@ -2056,8 +2068,8 @@ const views = {
   archives:()=>workbench.archives(),volumes:()=>workbench.volumes(),images:()=>workbench.images(),
   network:()=>workbench.network(),connections:()=>workbench.connections(),client:()=>workbench.preferences(),sandbox:()=>workbench.detail(),
   jobs:jobs.view,
-  overview, sandboxes:()=>workbench.list(),
-  workspaces:()=>health.shared_control?workbench.list("desktop"):desktops(),
+  overview, sandboxes:()=>workbench.list(location.hash==="#workspaces"?"desktop":undefined),
+  workspaces:desktops,
   snapshots, templates:()=>workbench.templates(), cluster, pools:warmPools,
   skill:async()=>workbench.integrations(await skillView({health,profiles,request,copyButton,environmentNames})), evaluation: () => evaluation({button,form,openPanel}), keys, audit, settings
 };

@@ -44,7 +44,9 @@ Desktops start offline. Ask an administrator to [allow specific destinations](ag
 
 ## Hibernate and resume
 
-**In the unified console**, close the viewer tab, then choose **Snapshots → Hibernate and save**. Select your desktop and confirm. Wait for **Ready to resume** before leaving. When you return, choose **Resume desktop** on the same page and connect once it is running. Each hibernation snapshot works once. Used snapshots move to **History**. Hibernate again before your next break.
+**In the unified console**, close every viewer. Under **Storage → Recovery points → Hibernate and save**, select a sandbox that supports hibernation and confirm. Wait for **Ready to resume** before leaving. You can also select **Hibernate** in the sandbox. Choose **Wake sandbox** to continue in the same windows with the same logical sandbox ID. A graphical development sandbox can save project files and caches but does not capture running programs.
+
+Each desktop snapshot supports a single wake. The **Used snapshots** section lists snapshots that still occupy storage. To keep your current windows, hibernate again first. After the resumed instance has been collected, select **Clean up used snapshot**, check the time and ID, and confirm only if you no longer need it. A snapshot still in use cannot be collected.
 
 **If you use SSH forwarding and the standalone desktop page**, follow these steps.
 
@@ -52,9 +54,9 @@ Desktops start offline. Ask an administrator to [allow specific destinations](ag
 2. Next time, reconnect SSH and open the desktop page. Enter your token and saved workspace ID. Choose **Check status**, then **Resume** if hibernated.
 3. Wait for **Ready to connect** and select **Connect desktop** again. Check the editor and the text you left in it. The workspace ID stays the same. Each resume gives you a new sandbox ID and viewer link.
 
-The default lifetime is 20 minutes per run. For automatic hibernation, choose an idle interval under **Cloud desktops → Create desktop**. SDKs accept 30 to 1080 seconds, reserving 60 seconds each for startup and snapshot creation. A connected viewer, active foreground work or new input can interrupt the idle countdown. Hibernate manually as the deadline approaches.
+The default lifetime is 20 minutes per run. For automatic hibernation, choose an idle interval under **Sandboxes → New sandbox → Graphical desktop**. SDKs accept 30 to 1080 seconds, reserving 60 seconds each for startup and snapshot creation. A connected viewer, active foreground work or new input can interrupt the idle countdown. Hibernate manually as the deadline approaches.
 
-Hibernation snapshots are kept by default. A configured retention deadline permanently deletes the saved desktop when it expires. To remove it yourself, find the hibernated workspace under **Cloud desktops** and select **Delete snapshot**. Save any files you need first.
+Hibernation snapshots are kept by default. A configured retention deadline permanently deletes the saved desktop when it expires. To remove it yourself, find the resumable snapshot under **Storage → Recovery points** and select **Delete**. Save any files you need first.
 
 <a name="replay"></a>
 

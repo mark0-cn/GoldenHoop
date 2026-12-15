@@ -215,6 +215,8 @@ To **rehearse rollback**, choose **7 Switch to candidate with writes paused**. C
 
 ## Restart or hand off a desktop host
 
+In the unified console, review **Storage → Recovery points → Used snapshots** before a supervisor upgrade or host restart. Save current work, wait for each resumed instance to finish collection, then remove only used snapshots you have verified by ID and no longer need. Keep snapshots you plan to resume. If you see `unsettled or unbound checkpoint at desktop handoff`, pause the upgrade, verify the source and snapshot, and restore the original service before continuing. Never remove backing files manually or edit collection records.
+
 [Hibernate desktops](desktop.md#resume) and wait for other tasks to release their resources. Choose **3 Start, stop or restart → 2 Resumable desktop → 2 Drain and stop the desktop service before a reboot**. Wait for `drained` before restarting the server. Choose **1 Start or repair** when it comes back, then resume the workspace from the console.
 
 For a dedicated desktop choose **6 Backup and recovery → 3 Desktop snapshots, archives and handoff**. A compatible target needs exclusive transfer of the original storage, retaining device identity, file identity and paths. You can archive checkpoints to S3-compatible storage and fetch missing objects using the retained local manifest. See [handoff requirements](firecracker-installation.md#plan-a-dedicated-desktop-restart-or-handoff).

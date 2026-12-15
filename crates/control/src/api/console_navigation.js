@@ -48,7 +48,7 @@ export function navigation(route,capabilities,health) {
   const isAdmin=capabilities?.administrator===true;
   const main=route.split("/")[0];
   const old=!health.shared_control;
-  const name=main in titles&&Object.hasOwn(titles,main) ? (main==="projects"&&!old?"sandboxes":main):"sandboxes";
+  const name=main in titles&&Object.hasOwn(titles,main) ? (!old&&["projects","workspaces"].includes(main)?"sandboxes":main):"sandboxes";
   const groups=[
     ["sandboxes",["sandboxes","sandbox","workspaces"]],
     ["jobs",["jobs","evaluation"]],

@@ -217,6 +217,8 @@ sudo systemctl enable --now goldenhoop-backup-drill.timer
 
 ## 重启或移交桌面服务器
 
+统一控制台的 **存储 → 恢复点** 会单独列出已用快照。升级桌面程序或重启前，先保存当前工作，等对应运行实例回收完成，按编号核对并清理不再需要的已用快照。保留下次需要唤醒的快照。若出现 `unsettled or unbound checkpoint at desktop handoff`，请停止升级，检查快照和来源实例，恢复原服务后再处理。不要手工删除底层文件或改写回收记录。
+
 先[休眠桌面](desktop.zh-CN.md#resume)，等其他任务释放。选 **启停与重启 → 可休眠桌面 → 准备重启**。等结果显示 `drained` 后，再重启服务器。回来后选 **启动或修复**，再从控制台恢复工作区。
 
 移交独立桌面时，选 **备份与恢复 → 独立桌面的快照、归档与移交**。目标机需要兼容，原存储必须独占移交，保留设备、文件身份和路径。可以将快照归档到兼容 S3 的存储，也可以用保留的本地清单取回缺失的对象。详见[移交要求](firecracker-installation.zh-CN.md#plan-a-dedicated-desktop-restart-or-handoff)。
