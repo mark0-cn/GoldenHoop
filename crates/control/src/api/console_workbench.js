@@ -116,6 +116,25 @@ export function workspaceUI(source){
     rows.sort((a,b)=>order(a)-order(b)||(Date.parse(b.box?.created_at||b.work?.saved_at)||0)-(Date.parse(a.box?.created_at||a.work?.saved_at)||0));
     return {rows,quota,limited:!boxes||!grant(),used:logical?.archive_bytes,archiveLimit:logical?.archive_limit_bytes};
   }
+  // Recovery points belong to the same sandbox as its terminal and desktop.
+  // Only native memory sessions can hibernate, even when other rows have a viewer.
+  async function recovery(){
+    const {rows}=await inventory();
+    const targets=new Map(rows.filter(r=>r.mode==="memory"&&r.desktop).map(r=>[r.desktop.workspace_id,r]));
+    const workspaces=[...targets.values()].map(r=>({...r.desktop,name:r.name,logical:r.id}));
+    async function action(workspace,verb){
+      const row=targets.get(workspace.workspace_id);
+      check(row?.desktop?.generation===workspace.generation&&row.desktop.sandbox_id===workspace.sandbox_id,
+        "桌面已更新，请刷新恢复点。");
+      if(verb==="connect")return go(row.id,"desktop");
+      if(!row.binding)return ctx.desktopAction(row.desktop,verb);
+      check(row.binding.generation===workspace.generation&&row.binding.sandbox_id===workspace.sandbox_id,
+        "运行实例有变化，请刷新后重试。");
+      return act(row,verb);
+    }
+    return {workspaces,boxes:rows.map(r=>r.box).filter(Boolean),action,
+      rights:{write:grant()&&can("write"),launch:eligible(),view:can("execute"),fork:admin()}};
+  }
   const taskName={open:"启动",save:"保存版本",close:"保存并停止",abandon:"放弃修改",terminate:"终止",hibernate:"休眠",resume:"唤醒",discard:"删除休眠快照",delete:"永久删除",display:"启用桌面"};
   async function act(r,action){
     const before=location.hash;
@@ -123,7 +142,9 @@ export function workspaceUI(source){
     const destructive=["abandon","terminate","discard","delete"].includes(action);
     if(destructive){
       const desc={abandon:"将丢弃最近一次保存后的所有修改。",terminate:"当前程序和临时文件会被清除。",discard:"已保存的程序状态和窗口无法恢复。",delete:"此沙箱和全部保存版本将被永久删除。"}[action];
-      if(!await confirmAction(r.name+" · "+desc,label))return;
+      const retained=r.mode==="memory"&&["terminate","delete"].includes(action)&&r.desktop?.generation>1?
+        " 已用过的快照会单独保留，可在「存储 → 恢复点」清理。":"";
+      if(!await confirmAction(r.name+" · "+desc+retained,label))return;
     }
     if(panels.current())await panels.close();
     if(active?.id===r.id && action!=="save" && !await active.prepareLeave())return;
@@ -499,5 +520,5 @@ export function workspaceUI(source){
   unload=e=>{if(active?.dirty()){e.preventDefault();e.returnValue=true}};
   window.addEventListener("beforeunload",unload);
   Object.assign(ctx,{go,toList,can,admin,exec,refreshIfHome,config,act,connect,devTools,versions,vars,hasViewer,inventory,launch,optional});
-  return {list,inventory,storage,archives,volumes,templates,images,network:()=>networkPage(ctx),connections:()=>connectionPage(ctx),preferences,account,integrations,detail,create:launch,approveNavigation,leaveUnless,mounted,dispose};
+  return {list,inventory,recovery,storage,archives,volumes,templates,images,network:()=>networkPage(ctx),connections:()=>connectionPage(ctx),preferences,account,integrations,detail,create:launch,approveNavigation,leaveUnless,mounted,dispose};
 }

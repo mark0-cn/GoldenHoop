@@ -16,6 +16,7 @@ def workbench_flows(browser, assets, origin, token):
     issues=[]
     page.on("pageerror", lambda error: issues.append(str(error)))
     flags={"admin":True,"state":"running"}
+    saved_id,anchor,resumed,previous,current=(str(uuid4()) for _ in range(5))
     varmap={"NODE_ENV":"development"}
     settings={"name":"订单服务","environment":"python","variables":varmap,"network":"offline",
               "working_directory":"/workspace/project","memory_mib":2048,"cpu_millis":1000}
@@ -79,6 +80,27 @@ def workbench_flows(browser, assets, origin, token):
             "/v1/jobs":{"items":[]},
             "/v1/artifacts":{"items":[]}
         }
+        if flags.get("snapshots"):
+            runtime="local-firecracker"
+            responses["/v1/profiles"].append(dict(id=runtime,availability="available",capabilities=["memory_snapshot"],max_resources=res))
+            responses["/v1/sandbox-inventory"]["items"].append(dict(item,binding=dict(binding,id=saved_id,
+                desktop_workspace_id=anchor,name="桌面测试",sandbox_id=resumed,persistence="memory",environment="base",
+                generation=2,state="hibernated",desktop=True)))
+            # The ordinary graphical development sandbox must not be offered for hibernation.
+            responses["/v1/workspaces"]["items"]=[
+                dict(workspace_id=physical,sandbox_id=physical,phase="active",generation=1),
+                dict(workspace_id=anchor,sandbox_id=resumed,phase="hibernated",generation=2)]
+            responses["/v1/snapshots"]=dict(items=[
+                dict(id=key,kind="memory_and_disk",source_sandbox_id=source,state="ready",cleanup="pending",created_at=expires)
+                for key,source in [(previous,anchor),(current,resumed)]])
+            responses["/v1/sandboxes/"+resumed+"/restoration"]=dict(snapshot_id=previous,operation=dict(state="succeeded"),
+                sandbox=dict(id=resumed,cleanup="complete" if flags.get("collected") else "pending"))
+            if req.method=="POST" and path=="/v1/sandboxes/"+saved_id+"/lifecycle":
+                flags["action"]=req.post_data_json
+                return route.fulfill(status=409,json={"message":"Sandbox generation changed. Refresh before acting"})
+            if req.method not in ("GET","HEAD"):
+                issues.append("unexpected snapshot change "+path)
+                return route.abort()
         if req.method=="PUT" and path=="/v1/sandboxes/"+logical+"/variables":
             change=req.post_data_json
             assert change["sandbox_id"]==physical and change["expected_revision"]==0
@@ -143,7 +165,6 @@ def workbench_flows(browser, assets, origin, token):
         assert capacity[0]==["2","1","0","0","暂无估算","暂无估算"],capacity[0]
         assert "共享配额按默认规格估算还可申请 6 个沙箱" in capacity[1]
         assert "云电脑配额剩余" not in capacity[1] and "命令沙箱配额剩余" not in capacity[1]
-        fits()
         expect(page.locator("#navigation a:visible")).to_have_count(6)
         fits()
         if os.getenv("GOLDENHOOP_WORKBENCH_SHOTS"):
@@ -204,6 +225,28 @@ def workbench_flows(browser, assets, origin, token):
         btn("保存并停止").click()
         expect(page.locator("#content")).to_contain_text("已停止")
         expect(page.locator(".sandbox-name")).to_have_count(1)
+        flags["snapshots"]=True
+        page.evaluate("location.hash='snapshots'")
+        main=page.locator("#content")
+        expect(main).to_contain_text("已用快照")
+        expect(main).not_to_contain_text("云电脑")
+        expect(main).to_contain_text("桌面测试")
+        expect(btn("唤醒沙箱")).to_have_count(1)
+        expect(btn("休眠并保存")).to_have_count(0)
+        expect(btn("清理已用快照")).to_have_count(0)
+        expect(main.locator(".snapshot-help a")).to_have_attribute("href","#sandboxes")
+        flags["collected"]=True
+        page.locator("#refresh").click()
+        expect(btn("清理已用快照")).to_be_visible()
+        fits()
+        btn("清理已用快照").click()
+        expect(page.locator(".confirmation")).to_contain_text(previous[:8])
+        page.keyboard.press("Escape")
+        expect(page.locator(".confirmation")).to_have_count(0)
+        btn("唤醒沙箱").click()
+        expect(page.locator(".activity")).to_contain_text("当前运行实例或设置已变化，请刷新后再操作。")
+        assert flags.get("action")==dict(action="resume",generation=2,sandbox_id=resumed,discard_unsaved=False)
+        flags["snapshots"]=False
         page.locator("#logout").click()
         flags["admin"]=False
         connect()
@@ -213,6 +256,11 @@ def workbench_flows(browser, assets, origin, token):
         expect(page.locator(".job-results")).to_contain_text("当前授权范围内还没有任务")
         expect(btn("＋ 新建任务")).to_have_count(0)
         expect(btn("批量执行")).to_have_count(0)
+        flags["snapshots"]=True
+        page.evaluate("location.hash='snapshots'")
+        expect(page.locator("#content")).to_contain_text("已用快照")
+        for name in ("唤醒沙箱","删除","清理已用快照","创建内存副本","休眠并保存"):
+            expect(btn(name)).to_have_count(0)
         assert token not in page.evaluate("JSON.stringify(history.state)+JSON.stringify(localStorage)+JSON.stringify(sessionStorage)")
         assert not issues, issues
     finally:

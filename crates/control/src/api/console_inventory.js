@@ -178,8 +178,8 @@ export function clusterInventory(nodes,{button,openPanel,copyButton,refresh,quot
 }
 
 const kindNames={rootfs:"系统磁盘快照",volumes:"数据卷快照",memory_and_disk:"内存与磁盘快照"};
-function snapshotName(item,linked) {
-  return linked?"云电脑休眠快照":kindNames[item.kind]||"其他快照";
+function snapshotName(item,linked,shared) {
+  return linked?(shared?"桌面休眠快照":"云电脑休眠快照"):kindNames[item.kind]||"其他快照";
 }
 
 // One hibernation request belongs to a single workspace generation. Walk
@@ -218,7 +218,7 @@ async function workspaceLinks(items,workspaces,request) {
   return links;
 }
 
-function describe(s,link) {
+function describe(s,link,shared) {
   if (s.cleanup==="complete" || s.state==="collected") return ["已回收","快照数据已删除，仅保留操作记录。",""];
   if (s.state==="failed") return ["保存失败",s.error?.message||"保存未完成，请检查来源状态。","bad"];
   if (s.state==="unknown") return ["待确认","尚未确认保存结果，请稍后刷新。","waiting"];
@@ -231,6 +231,9 @@ function describe(s,link) {
     return ["保存中","正在保存桌面，完成后可恢复。","busy"];
   }
   if (s.state!=="ready") return ["保存中","请等待快照保存完成。","busy"];
+  if(link&&shared)return link.cleanup==="complete"?
+    ["已使用","恢复出的实例已经结束。此快照只能使用一次，清理后可释放空间。",""]:
+    ["已使用","已从这里唤醒。恢复出的实例仍占用此快照，结束并完成回收后才能清理。",""];
   if (link) return ["已恢复",link.cleanup==="complete"?"这份快照已用过，恢复出的桌面已结束。不能再次恢复。":
     "这份快照已用过。请到「云电脑」查看当前桌面。",""];
   if (s.kind==="rootfs") return ["可克隆","从保存的系统磁盘创建新沙箱，程序需要重新启动。","good"];
@@ -238,7 +241,9 @@ function describe(s,link) {
   return ["已保存","已保存内存与磁盘，尚未确认可恢复的工作区。请查看来源和详情。",""];
 }
 
-export async function snapshotView(items,workspaces,{button,openPanel,copyButton,request,desktopAction,clone,branches,memoryCopies,removeSnapshot,capture,sources}) {
+export async function snapshotView(items,workspaces,{button,openPanel,copyButton,request,desktopAction,clone,branches,memoryCopies,removeSnapshot,capture,sources,rights}) {
+  const shared=Boolean(rights);
+  const {write,launch,view,fork}=rights||{write:true,launch:true,view:true,fork:true};
   const links=await workspaceLinks(items,workspaces,request);
   const cloud=workspaces.length>0 || sources.desktop;
   const go = (text,route,style="")=>{
@@ -248,54 +253,57 @@ export async function snapshotView(items,workspaces,{button,openPanel,copyButton
   };
   const help=group("box snapshot-help",
     group("",element("h2",cloud?"下次从这里继续工作":"保存可重复使用的环境"),
-      element("p",cloud?"在「云电脑」点「休眠」，保存打开的窗口、程序和文件。需要多台时，先点「创建内存副本」。原云电脑仍可恢复一次。":
+      element("p",cloud&&shared?"在「沙箱」里为可休眠的桌面选择「休眠」。唤醒后仍是同一个沙箱。普通开发环境可在「项目归档」找回已保存的文件。":cloud?"在「云电脑」点「休眠」，保存打开的窗口、程序和文件。需要多台时，先点「创建内存副本」。原云电脑仍可恢复一次。":
         "在支持磁盘快照的运行中沙箱点「更多 → 拍快照」。保存后，可从同一份磁盘创建多个独立沙箱。")),
-    group("actions",go(cloud?"前往云电脑":"前往沙箱",cloud?"workspaces":"sandboxes","primary")));
+    group("actions",go(cloud&&!shared?"前往云电脑":"前往沙箱",cloud&&!shared?"workspaces":"sandboxes","primary")));
   const running=workspaces.filter(d=>d.phase==="active");
-  if (running.length) {
-    const choose=button("休眠并保存",()=>openPanel("选择要休眠的云电脑",
-      element("p","休眠会暂停这台云电脑并保存当前工作。请先关闭正在查看桌面的标签页。"),
-      ...running.map(d=>group("row",element("strong","云电脑 "+short(d.workspace_id)),
+  if (running.length&&launch&&sources.desktop) {
+    const choose=button("休眠并保存",()=>openPanel(shared?"选择要休眠的沙箱":"选择要休眠的云电脑",
+      element("p","休眠会暂停桌面并保存当前工作。请先关闭正在查看桌面的标签页。"),
+      ...running.map(d=>group("row",element("strong",shared?d.name+" · "+short(d.logical):"云电脑 "+short(d.workspace_id)),
         button("确认休眠",()=>desktopAction(d,"hibernate"),"primary")))));
     help.lastElementChild.prepend(choose);
   }
-  if (sources.roots.length) help.lastElementChild.append(button("保存系统磁盘",()=>openPanel("选择要保存的沙箱",
+  if (write&&sources.roots.length) help.lastElementChild.append(button("保存系统磁盘",()=>openPanel("选择要保存的沙箱",
     ...sources.roots.map(b=>group("row",identifier(b.id),button("拍快照",()=>capture(b)))))));
-  const live=[],past=[];
+  const live=[],past=[],spent=[];
   let restored=false;
   for (const s of [...items].sort((a,b)=>Date.parse(b.created_at)-Date.parse(a.created_at))) {
     const link=links.get(s.id), w=link?.workspace;
-    const [status,reason,tone]=describe(s,link);
-    const title=snapshotName(s,link);
+    const [status,reason,tone]=describe(s,link,shared);
+    const title=snapshotName(s,link,shared);
+    const used=shared&&link&&!link.current&&s.state==="ready"&&s.cleanup!=="complete";
     const tag=element("span",status,"badge "+(tone==="busy"?"waiting in-progress":tone));
     const actions=group("actions");
     const canResume=link?.current && w.phase==="hibernated" && s.state==="ready" && s.cleanup!=="complete";
-    if (s.state==="ready" && s.kind==="memory_and_disk" && s.cleanup!=="complete" && (!link||canResume)) {
+    if (fork && s.state==="ready" && s.kind==="memory_and_disk" && s.cleanup!=="complete" && (!link||canResume)) {
       actions.append(button("创建内存副本",()=>memoryCopies(s)));
     }
-    if (canResume) actions.append(button("恢复云电脑",()=>desktopAction(w,"resume"),"terminal-action"));
-    if (s.state==="ready" && s.kind==="rootfs" && s.cleanup!=="complete") {
+    if (canResume&&launch) actions.append(button(shared?"唤醒沙箱":"恢复云电脑",()=>desktopAction(w,"resume"),"terminal-action"));
+    if (launch&&s.state==="ready" && s.kind==="rootfs" && s.cleanup!=="complete") {
       actions.append(button("克隆沙箱",()=>clone(s),"terminal-action"),button("创建多个副本",()=>branches(s)));
     }
-    if (link && !link.current && w.phase==="active") actions.append(button("连接当前桌面",()=>desktopAction(w,"connect"),"terminal-action"));
+    if (view&&link && !link.current && w.phase==="active") actions.append(button("连接当前桌面",()=>desktopAction(w,"connect"),"terminal-action"));
     const inspect=button("详情",()=>{
       const raw=element("details","","reference");
       raw.append(element("summary","技术信息"),element("pre",JSON.stringify(s,null,2)));
       const view=facts([["类型",title],["当前状态",status],["创建时间",date(s.created_at)],
-        [w?"云电脑 ID":"来源沙箱 ID",element("code",w?.workspace_id||s.source_sandbox_id)],
+        [w?(shared?"沙箱 ID":"云电脑 ID"):"来源沙箱 ID",element("code",w?.logical||w?.workspace_id||s.source_sandbox_id)],
+        ...(shared&&w?[["原运行实例",element("code",s.source_sandbox_id)]]:[]),
         ["快照 ID",element("code",s.id)],["恢复后的沙箱",link?.target?element("code",link.target):null]]);
       openPanel("快照详情",element("p",reason),view,group("actions",copyButton("复制快照 ID",s.id),
         copyButton("复制来源 ID",s.source_sandbox_id)),raw);
     });
     actions.append(inspect);
-    if (canResume) actions.append(button("删除",()=>desktopAction(w,"discard"),"danger"));
-    else if (s.state==="ready" && s.cleanup!=="complete" && !link?.current &&
+    if (canResume&&launch) actions.append(button("删除",()=>desktopAction(w,"discard"),"danger"));
+    else if (write&&s.state==="ready" && s.cleanup!=="complete" && !link?.current &&
         (!link || link.cleanup==="complete")) {
-      actions.append(button("删除",()=>removeSnapshot(s,title),"danger"));
+      actions.append(button(used?"清理已用快照":"删除",()=>removeSnapshot(s,title),"danger"));
     }
     const row=[group("snapshot-title",element("strong",title),
-      element("small",(w?"云电脑 ":"来源沙箱 ")+short(w?.workspace_id||s.source_sandbox_id))),
+      element("small",w&&shared?w.name+" · "+short(w.logical):(w?"云电脑 ":"来源沙箱 ")+short(w?.workspace_id||s.source_sandbox_id))),
       date(s.created_at),group("snapshot-state",tag,element("small",reason)),actions];
+    if(used){spent.push(row);continue}
     if (link && !link.current && s.state==="ready" && s.cleanup!=="complete") restored=true;
     if (s.cleanup==="complete" || s.state==="collected" || (link && !link.current)) past.push(row);
     else live.push(row);
@@ -303,8 +311,12 @@ export async function snapshotView(items,workspaces,{button,openPanel,copyButton
   const list=rows=>table(["快照与来源","保存时间","状态与用途","操作"],rows);
   const result=[help];
   if (live.length) result.push(group("catalog-section",element("h2","当前快照 · "+live.length),list(live)));
-  else result.push(group("box empty snapshot-empty",element("strong",past.length?"当前没有可恢复或克隆的快照":"还没有快照"),
+  else if(!spent.length)result.push(group("box empty snapshot-empty",element("strong",past.length?"当前没有可恢复或克隆的快照":"还没有快照"),
        element("p",cloud?"需要保留桌面时，请在到期前休眠。关闭浏览器不会自动保存工作。":"保存快照后，它会出现在此处。")));
+  if(spent.length){
+    result.push(group("catalog-section",element("h2","已用快照 · 仍占用存储 "+spent.length+" 份"),
+      element("small",write?"已用快照不能再次唤醒。计划升级或重启前，请确认恢复出的实例已结束，再清理不需要的快照。":"只能查看已用快照。需要清理时请联系有写入权限的管理员。"),list(spent)));
+  }
   if (past.length) {
     const history=element("details","","workspace-history");
     history.open=!live.length && restored;
