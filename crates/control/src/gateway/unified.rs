@@ -2,6 +2,7 @@
 //! Route creates by pinned runtime, and existing resources by their actual
 //! owner. A missing or ambiguous lookup must never trigger a second write.
 mod activity;
+pub(super) mod development;
 mod keys;
 mod live;
 mod scheduling;
@@ -322,6 +323,15 @@ impl Unified {
         }
         Ok(())
     }
+    pub(super) fn has_development(&self) -> bool {
+        self.kubernetes_only
+            && self.members.iter().any(|m| {
+                !m.catalog.is_empty() && m.profiles.iter().any(|p| p == "kubernetes-gvisor")
+            })
+    }
+    pub(super) fn installation(&self) -> Uuid {
+        self.id
+    }
     pub(super) fn member(&self, port: u16) -> Option<&Member> {
         self.members.iter().find(|m| m.port == port)
     }
@@ -424,7 +434,7 @@ impl Unified {
         }
         Ok(
             json!({"installation_id":self.id,"version":env!("CARGO_PKG_VERSION"),
-                  "worker_ready":ready,"instances":list,"kubernetes_only":self.kubernetes_only}),
+                  "worker_ready":ready,"instances":list,"kubernetes_only":self.kubernetes_only,"dev_workspaces":config.dev.is_some()}),
         )
     }
 
@@ -482,6 +492,26 @@ impl Unified {
             .iter()
             .any(|i| i.kind == Kind::Desktop && self.member(i.port).is_some());
         let mut report = report.finish(desktop);
+        if config.dev.is_some() {
+            let allowed = self.dev_permit(true, development::Network::Offline).is_ok();
+            let ready = report
+                .actions
+                .iter()
+                .any(|a| a.id == "environment_create" && a.ready);
+            report.actions.push(goldenhoop_protocol::AgentAction {
+                id: "dev_workspace".into(),
+                authorized: allowed,
+                ready: ready && allowed,
+                profiles: vec![self.catalog_profile().to_owned()],
+                reason: if !allowed {
+                    Some("permission_denied".into())
+                } else if !ready {
+                    Some("service_unavailable".into())
+                } else {
+                    None
+                },
+            });
+        }
         for a in &mut report.actions {
             if !a.authorized {
                 continue;
@@ -612,6 +642,25 @@ impl Unified {
                 .ok_or(FORBIDDEN)
         };
         let desktop = || instance(Kind::Desktop);
+        if let ["v1", "dev-workspaces", rest @ ..] = parts.as_slice() {
+            let mut res = self
+                .dev_route(config, req, limit, rest)
+                .await
+                .unwrap_or_else(IntoResponse::into_response);
+            res.headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            return Ok(res);
+        }
+        if let Some(hub) = config.dev.as_ref()
+            && req.method() == Method::POST
+            && let ["v1", "sandboxes", sid, action @ ("commands" | "sessions")] = parts.as_slice()
+        {
+            let id = Uuid::parse_str(sid).map_err(|_| StatusCode::BAD_REQUEST)?;
+            req = match self.dev_command(hub, id, req, *action == "sessions").await {
+                Ok(req) => req,
+                Err(err) => return Ok(err.into_response()),
+            };
+        }
         if let ["v1", "sandboxes", id, "interactive-previews", rest @ ..] = parts.as_slice() {
             return self
                 .preview_app(config.live.as_ref().ok_or(UNAVAILABLE)?, req, id, rest)

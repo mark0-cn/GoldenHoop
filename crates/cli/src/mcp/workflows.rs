@@ -41,6 +41,7 @@ fn enabled(name: &str, report: &AgentCapabilities, transfer: bool) -> bool {
         "profiles" | "capabilities" | "operation_get" | "sandbox_get" | "execution_get" => true,
         "nodes" | "quota" | "sandbox_list" | "batch_get" => global,
         "sandbox_diagnostics" => has(Capability::Diagnostics),
+        n if n.starts_with("dev_") => supported("dev_workspace"),
         "preview_revoke" => supported("preview_link"),
         "sandbox_destroy" => supported("sandbox_terminate"),
         "sandbox_pause" | "sandbox_resume" => {
@@ -187,6 +188,27 @@ pub(super) async fn call(
     let spec = || args["spec"].clone();
     let v = match name {
         "capabilities" => json!(client.capabilities().await?),
+        "dev_list" => client.dev_workspaces().await?,
+        "dev_open" => json!(client.open_dev_workspace(id("workspace_id")?).await?),
+        "dev_save" | "dev_close" => {
+            client
+                .save_dev_workspace(id("workspace_id")?, sid()?, name == "dev_close")
+                .await?
+        }
+        "dev_read" | "dev_write" => {
+            let path = dev::relative(string("path")?)?;
+            let w = client.open_dev_workspace(id("workspace_id")?).await?;
+            if name == "dev_read" {
+                json!({"text":String::from_utf8(client.read_file(w.sandbox_id,&path,512*1024).await?)?})
+            } else {
+                client
+                    .write_file(w.sandbox_id, &path, string("text")?.as_bytes())
+                    .await?;
+                client
+                    .save_dev_workspace(w.workspace_id, w.sandbox_id, false)
+                    .await?
+            }
+        }
         "project_list" => json!(client.projects(None).await?),
         "project_open" => {
             let made = client.open_project(id("volume_id")?, key()?).await?;

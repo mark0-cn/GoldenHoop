@@ -11,3 +11,12 @@
 
 交互应用使用 POST v1/sandboxes/{id}/interactive-previews，传入 port 和 ttl_seconds（1 到 600）。GET 同一路径列出授权，DELETE 同一路径加 /{link} 撤销授权并关闭连接。
 管理员确认后可在原机恢复之前 POST v1/snapshots/{id}/fork。请求体包含 acknowledge_private_state=true 和 ttl_seconds。原请求超时后使用相同幂等键查询，新增副本才换键。逐一轮询 operation.id 并核对 sandbox.id。
+
+## 开发工作区
+
+仅在统一入口报告 dev_workspace 时使用。GET v1/dev-workspaces 返回当前授权可用的工作区、环境和联网模式。设 P 为 v1/dev-workspaces/{workspace_id}。
+
+1. POST P/open，请求体为 {}。返回的 id 必须与原工作区一致，ready 必须为 true。用返回的 sandbox 核对沙箱 running。重试继续使用相同工作区。
+2. 使用上方文件和命令接口。文件 API 路径写 project/相对路径。命令 cwd 为 /workspace/project，普通命令也会自动切换到该目录。所有下载依照项目联网策略，禁止改用本机安装。
+3. POST P/save 带 {"sandbox_id":"当前沙箱的 UUID"}，确认返回 version 大于零。用户明确结束工作后再 POST P/close，使用同一请求体，并检查原沙箱 cleanup 为 complete。保存失败时保留原环境。
+4. GET P/allowlist 返回当前授权列表和最近拦截的域名。告知用户打开「开发工作区 → 联网管理」即可增加所需域名。不要替用户自动放行。

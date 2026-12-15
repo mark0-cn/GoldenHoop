@@ -86,7 +86,9 @@ pub use goldenhoop_credentials::{
     BindingSpec, CredentialBinding, CredentialState, Injection, Scheme, Secret, SecretSource,
     SubstituteAt, Substitution, WriteCredential,
 };
+mod development;
 mod jobs;
+pub use development::DevSession;
 mod sessions;
 mod snapshots;
 mod templates;
@@ -224,6 +226,7 @@ fn fresh_admission(response: &reqwest::Response) -> Result<bool> {
 }
 
 struct Inner {
+    development: reqwest::Client,
     http: reqwest::Client,
     base: Url,
     authorization: HeaderValue,
@@ -258,6 +261,12 @@ impl Client {
     /// query or fragment, or a token outside 32 to 512 visible ASCII bytes.
     /// Returns [`Error::Transport`] if the HTTP client cannot be initialized.
     pub fn new(base: &str, token: &str) -> Result<Self> {
+        Self::with_ca(base, token, None)
+    }
+
+    /// Pin an explicitly supplied PEM trust root for a private installation.
+    /// Hostname verification and disabled redirects still apply.
+    pub fn with_ca(base: &str, token: &str, ca_pem: Option<&[u8]>) -> Result<Self> {
         let mut base = Url::parse(base).map_err(|_| Error::Protocol("invalid base URL"))?;
         let loopback = base.host_str().is_some_and(|host| {
             host == "localhost"
@@ -289,16 +298,25 @@ impl Client {
         bearer.set_sensitive(true);
         let mut headers = HeaderMap::new();
         headers.insert(AUTHORIZATION, bearer.clone());
-        let http = reqwest::Client::builder()
-            .default_headers(headers)
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(5))
-            .read_timeout(Duration::from_secs(30))
-            .build()
-            .map_err(|_| Error::Transport)?;
+        let build = |seconds| {
+            let mut builder = reqwest::Client::builder();
+            if let Some(pem) = ca_pem {
+                let cert = reqwest::Certificate::from_pem(pem)
+                    .map_err(|_| Error::Protocol("Invalid CA certificate"))?;
+                builder = builder.tls_certs_only([cert]);
+            }
+            builder
+                .default_headers(headers.clone())
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(Duration::from_secs(5))
+                .read_timeout(Duration::from_secs(seconds))
+                .build()
+                .map_err(|_| Error::Transport)
+        };
         Ok(Self(Arc::new(Inner {
-            http,
+            http: build(30)?,
+            development: build(320)?,
             base,
             authorization: bearer,
         })))
@@ -325,11 +343,15 @@ impl Client {
         }
         let url = self.url(path)?;
         for attempt in 0..3 {
-            let mut request = self
-                .0
-                .http
+            let dev = path.starts_with("v1/dev-workspaces");
+            let http = if dev {
+                &self.0.development
+            } else {
+                &self.0.http
+            };
+            let mut request = http
                 .request(method.clone(), url.clone())
-                .timeout(Duration::from_secs(30));
+                .timeout(Duration::from_secs(if dev { 320 } else { 30 }));
             if let Some(body) = &body {
                 request = request.json(body);
             }

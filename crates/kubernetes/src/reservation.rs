@@ -1018,6 +1018,7 @@ struct Intent {
     activation: Option<Activation>,
     confirm_native_exit: bool,
     supervised_agent: bool,
+    development_mib: Option<u32>,
     nvidia_pool: bool,
 }
 
@@ -1099,6 +1100,11 @@ impl Intent {
             }),
             confirm_native_exit: spec.confirm_native_exit,
             supervised_agent: spec.supervised_agent,
+            development_mib: (spec.isolation == Isolation::Gvisor
+                && spec.supervised_agent
+                && scope.agent_image.as_ref() != Some(&spec.image)
+                && scope.environments.values().any(|v| v == &spec.image))
+            .then_some(spec.memory_mib),
             nvidia_pool: spec.isolation == Isolation::Gvisor
                 && scope.pins_nvidia_pool(&spec.runtime_class),
             labels: BTreeMap::from([
@@ -1184,7 +1190,8 @@ impl Intent {
         let mut volumes = None;
         if self.supervised_agent {
             annotations.insert(AGENT_ANNOTATION.into(), AGENT_MODE.into());
-            let (guest, mut mounts) = supervisor::project(&mut workload, spec.guest_task_limit);
+            let (guest, mut mounts) =
+                supervisor::project(&mut workload, spec.guest_task_limit, self.development_mib);
             pod_security = guest;
             crate::volume::project_mounts(
                 &mut workload,

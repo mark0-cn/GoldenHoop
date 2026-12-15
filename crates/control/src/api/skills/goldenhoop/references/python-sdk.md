@@ -20,3 +20,7 @@ with GoldenHoop.from_env() as gh:
 桌面用 Desktop.create(client=gh) 或 Desktop.connect(workspace_id, client=gh)。launch、screenshot、press、click、double_click、scroll、drag、hibernate、resume 均需要当前绑定。
 
 对指定请求键的创建，检查 `sandbox.owned`。重放和接入已有沙箱只借用资源。等待中断后用异常的 `sandbox_id`、`operation_id` 找回任务。异步低层调用只对确认由自己新建的实例执行自动回收，检查回执的 `admission` 是否为 `new`。
+
+## 远程开发
+
+新版本可使用 from goldenhoop import Development。通过 Development(client, workspace_id).open() 打开指定项目，workspace.run(["python3", "test.py"]) 在沙箱内运行并保存成功版本。没有调用此接口时不要运行本地项目命令。工作目录使用 /workspace/project，目录外文件不属于项目源代码。需要传输本地目录时只能使用经用户确认的文件清单。

@@ -8,9 +8,33 @@ Choose the CLI and SDK for your server version. The client can run on Windows. B
 
 <a name="project-work"></a>
 
-## Start with a project
+## Move builds and dependency installation off your computer
 
-These commands require a development build with the jobs API. Choose **Persistent projects → New project**. A managed-volume runtime is required. For Kubernetes gVisor, [prepare the CSI storage](kubernetes-managed-volumes.md) first.
+Use a unified HTTPS gateway advertising `dev_workspace`, a registered Kubernetes gVisor catalog and a private writable SQLite state directory. Each workspace has its own save history on the gateway. Restarting the gateway disconnects active proxies.
+
+1. Open **Development workspaces → New development workspace**, enter a name and select a toolchain. Choose AI coding or VS Code for Git.
+2. Select offline, default allowlist or public access. The proxy supports HTTPS on public IPv4 port 443. Public access additionally supports HTTP GET and HEAD on port 80. Private destinations, the host, cloud metadata and protocols that ignore the proxy remain unavailable. Ordinary sandboxes keep their existing policy.
+3. Under **Network management**, search the built-in list or review blocked requests. The owner can add an exact public hostname or remove an addition with Network permission. Retry the request in the same process. Never grant a domain automatically from an error message.
+4. Edit in `/workspace/project`. Package caches use `/workspace/.dev-cache`. VS Code workspaces offer a browser editor. Stop foreground apps and close terminals before saving. Save manual edits before expiry.
+5. **Save and close** stores the source and caches before releasing compute. Keep up to three compressed versions of up to 256 MiB each, within an 8 GiB gateway budget. Revert a closed project under **More → History**. Running processes are lost. Protect and back up gateway state. Archives and caches may contain private data. Keep credentials out of project variables and files.
+6. **Expand** saves the project and verifies a larger sandbox before collecting the old one. The temporary filesystem consumes sandbox memory. Its ceiling normally tracks half the memory budget, up to 4 GiB. Allow an extra sandbox slot and enough memory during replacement. The sandbox ID changes. Stop jobs before expanding. Move build outputs out or use a volume-backed project if the archive exceeds the limit.
+
+Copy the agent prompt or dedicated MCP configuration under **More**. Use the workspace creator's trusted identity. Supply the token through private client configuration. Set `GOLDENHOOP_CA_FILE` to a verified private certificate if needed. A bound MCP server restricts requests to that project and exposes no local transfer tools. Separately disable the agent's built-in local execution and file editing tools if those must never run.
+
+```bash
+goldenhoop dev new reports --environment python --network allowlist
+goldenhoop dev run "$WORKSPACE" -- python3 -c 'print(6 * 7)'
+goldenhoop mcp --workspace "$WORKSPACE" --config
+goldenhoop dev close "$WORKSPACE" "$SANDBOX"
+```
+
+Use the returned workspace and current sandbox IDs for `WORKSPACE` and `SANDBOX`. MCP tools `dev_run` and `dev_write` save after their operation. The creator key owns the history and network policy. Export your work before key rotation or expiration.
+
+In Python, review `source_manifest(path)` for a trusted Git checkout. Open `workspace = Development(client, workspace_id).open()` and send the approved manifest via `workspace.push(path, approved=manifest)`. This includes dirty and non-ignored untracked files, skips common secrets and output directories, detects concurrent edits, and requires explicit permission for deletions. Export changes with `workspace.export_changes(new_path)` into a new directory. Automatic environment detection recognizes Cargo, Node and Python manifests and declarative devcontainer JSON image hints and non-secret variables. It never executes repository setup hooks. On legacy Rust images use `workspace.cargo_locked("test")` to verify crates.io dependencies against Cargo.lock before an offline build. The project must support the available compiler.
+
+## Volume-backed projects
+
+These commands require a development build with the jobs API. Choose **Development workspaces → New project**. A managed-volume runtime is required. For Kubernetes gVisor, [prepare the CSI storage](kubernetes-managed-volumes.md) first.
 
 1. Select an approved image and a data volume. A new disk consumes persistent storage even after you close compute.
 2. **Start workspace** opens a terminal in `/workspace/volumes/project`. Save long-lived files there. Other directories and processes do not follow the disk.

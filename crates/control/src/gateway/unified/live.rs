@@ -3,11 +3,11 @@ use goldenhoop_control::interactive::{Backend, Hub};
 use goldenhoop_protocol::{
     ApiError, ApiKey, ErrorCode, KeyPermission, PreviewRequest, PreviewResponse, Sandbox,
 };
-struct LiveMember {
-    member: Member,
-    sandbox: Uuid,
-    registry: Option<goldenhoop_store::Store>,
-    key: Option<ApiKey>,
+pub(super) struct LiveMember {
+    pub(super) member: Member,
+    pub(super) sandbox: Uuid,
+    pub(super) registry: Option<goldenhoop_store::Store>,
+    pub(super) key: Option<ApiKey>,
 }
 #[async_trait::async_trait]
 impl Backend for LiveMember {

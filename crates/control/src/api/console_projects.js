@@ -2,7 +2,7 @@ import { element, group, table, field, select, short, identifier, badge, bytes, 
 import { imageChoices } from "./choices.js";
 
 export function projectCenter({request,post,remove,key,button,form,panels,complete,notice,confirmAction,
-  images,profiles,operation,terminal,files,createSandbox,preview,jobs,copyButton,decode,check}) {
+  images,profiles,operation,terminal,files,createSandbox,preview,jobs,copyButton,decode,check,development,refresh}) {
   const projectsPath="v1/projects";
   const volumePath=id=>"v1/volumes/"+id;
   const boxPath=id=>"v1/sandboxes/"+id;
@@ -109,6 +109,12 @@ export function projectCenter({request,post,remove,key,button,form,panels,comple
 
   async function view(){
     const available=profiles.filter(usable);
+    let dev=[];
+    if(development){
+      const catalog=await request("v1/dev-workspaces").catch(e=>{if([403,404].includes(e.status))return null;throw e;});
+      if(catalog)dev=developmentCenter({request,remove,button,form,panels,complete,notice,confirmAction,terminal,files,preview,copyButton,check,refresh},catalog);
+      if(dev.length&&!available.length)return dev;
+    }
     const [diskPage,page]=await Promise.all([request("v1/volumes?limit=50"),request(projectsPath+"?limit=50")]);
     const projects=page.items;
     const unassigned=diskPage.items.filter(v=>!projects.some(p=>p.id===v.id));
@@ -143,7 +149,7 @@ export function projectCenter({request,post,remove,key,button,form,panels,comple
     const content=group("project-table",table(["团队 / 项目","数据盘","计算实例","累计预留","操作"],rows,
       available.length?"还没有持久项目。选择镜像与数据盘，首次启动时会自动挂载。":"本服务没有已就绪的持久卷环境。请在集群上配置存储类和节点挂载服务，或使用已启用持久卷的运行环境。"));
     content.dataset.live="true";
-    return [heading,content,element("small","累计预留根据运行记录估算，不代表实际 CPU 使用量或账单。")];
+    return [...dev,heading,content,element("small","累计预留根据运行记录估算，不代表实际 CPU 使用量或账单。")];
   }
   async function fileCenter(){
     const boxes=(await request("v1/sandbox-overview")).items.filter(b=>b.state==="running");
@@ -182,5 +188,312 @@ export function projectCenter({request,post,remove,key,button,form,panels,comple
       await complete("已复制并校验 · "+bytes(decode(copied.data_base64).length),origin);
     }));
   }
-  return {view,fileCenter,copyFile,repository,share};
+  async function startDevelopment(environment){
+    const catalog=await request("v1/dev-workspaces");
+    check(catalog.can_edit,"需要全局的读取、写入与执行权限。");
+    developmentCenter({request,remove,button,form,panels,complete,notice,confirmAction,terminal,files,preview,copyButton,check,refresh},catalog,environment);
+  }
+  return {view,fileCenter,copyFile,repository,share,startDevelopment};
+}
+
+// Development projects keep revision history on the gateway. CSI projects
+// continue to use their own attachment and collection lifecycle.
+function developmentCenter({request,remove,button,form,panels,complete,notice,confirmAction,
+  terminal,files,preview,copyButton,check,refresh},catalog,initialEnvironment) {
+  const base="v1/dev-workspaces";
+  const labels={offline:"离线",allowlist:"默认白名单",public:"全部开放"};
+  const names={"ai-coding":"综合开发 · Git / Python / Node / C++",rust:"Rust · Cargo",python:"Python · pip / uv",nodejs:"Node.js · npm / pnpm",vscode:"VS Code · 浏览器编辑器",browser:"浏览器自动化",office:"办公文档","data-analysis":"数据分析"};
+  const path=w=>base+"/"+w.id;
+  const call=(url,body={},method="POST")=>request(url,{method,body,key:crypto.randomUUID(),signal:AbortSignal.timeout(320000)});
+  const stamp=val=>new Date(val).toLocaleString("zh-CN",{hour12:false});
+  const details=(title,...nodes)=>{
+    const item=element("details","","dev-details");
+    item.append(element("summary",title),...nodes);
+    return item;
+  };
+  function directory(){
+    const filter=field("搜索域名或分类","","search",{placeholder:"例如 npm、GitHub、国内镜像",required:false});
+    const pick=select("按用途查看",[["all","全部分类"],...Object.entries(catalog.source_groups).map(([name,hosts])=>[name,name+" · "+hosts.length])]);
+    const list=group("dev-hosts");
+    const msg=element("small");
+    const draw=()=>{
+      const q=filter.input.value.trim().toLowerCase();
+      const rows=Object.entries(catalog.source_groups)
+        .filter(([name])=>pick.input.value==="all"||name===pick.input.value)
+        .flatMap(([name,hosts])=>hosts.filter(s=>!q||s.includes(q)||name.toLowerCase().includes(q)).map(host=>[name,host]));
+      list.replaceChildren(...rows.map(([name,host])=>{const c=element("code",host);c.title=name;return c;}));
+      msg.textContent=rows.length?"匹配 "+rows.length+" 个域名，共 "+catalog.allowlist.length+" 个。":"没有找到该域名。创建后可在「联网管理」添加。";
+    };
+    filter.input.oninput=pick.input.onchange=draw;
+    filter.input.onkeydown=e=>{if(e.key==="Enter")e.preventDefault();};
+    draw();
+    return details("默认白名单 · "+catalog.allowlist.length+" 个域名",group("dev-fields",filter.label,pick.label),msg,list);
+  }
+  async function manageNetwork(w) {
+    const url=path(w)+"/allowlist";
+    let policy=await request(url);
+    const host=field("添加域名","","text",{placeholder:"例如 packages.example.com",autoCapitalize:"none",spellcheck:false,maxLength:253});
+    host.input.setAttribute("aria-label","添加域名");
+    const hint=element("small","仅限当前工作区。使用完整的公网域名，不含协议、路径、端口或通配符。");
+    const active=element("span",w.ready?"运行中 · 即时生效":"下次启动生效","badge good");
+    const intro=group("row",element("strong",w.settings.name),active);
+    const own=group("dev-sites");
+    const recent=group("dev-sites");
+    const stat=element("small");
+    stat.setAttribute("role","status");
+    const area=element("form",null,"dev-add");
+    const add=element("button","添加并生效","primary");
+    area.append(host.label,add);
+    let changing=false;
+    function render(){
+      own.replaceChildren(...policy.added.map(v=>group("row",element("code",v),button("移除",()=>edit(v,true),"danger"))));
+      recent.replaceChildren(...policy.blocked.map(v=>group("row",element("code",v),button("允许此域名",()=>edit(v,false,true)))));
+      if(!policy.added.length)own.append(element("small","尚未添加其他域名。"));
+      if(!policy.blocked.length)recent.append(element("small","当前没有因白名单被拦截的域名。"));
+    }
+    async function edit(raw,drop=false,suggestion=false){
+      if(changing)return;
+      const v=raw.trim().toLowerCase().replace(/\.$/,"");
+      check(v.includes(".")&&v.length<=253&&v.split(".").every(s=>/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(s))&&!/^\d+(\.\d+)+$/.test(v),
+        "请输入完整的公网域名，例如 packages.example.com。");
+      if(!drop&&[...policy.added,...catalog.allowlist].includes(v)){
+        stat.textContent=v+" 已在白名单中。";return;
+      }
+      if(suggestion&&!await confirmAction("请核对拦截记录。允许本项目的程序向 "+v+" 发送数据？","允许此域名"))return;
+      if(drop&&!await confirmAction("移除 "+v+" 会断开该域名已有的代理连接。","移除域名"))return;
+      changing=true;
+      add.disabled=true;
+      stat.textContent="正在更新联网权限…";
+      try{
+        policy=await call(url,{expected_revision:policy.revision,add:drop?[]:[v],remove:drop?[v]:[]},"PUT");
+        host.input.value="";render();
+        stat.textContent=(drop?"已移除 ":"已允许 ")+v+"。无需重启，重新发起请求即可。";
+        notice(stat.textContent);
+      }catch(error){
+        stat.textContent=error.status===409?"规则已变化，请刷新后重试。":error.status===400?"域名格式不正确，或属于受保护的地址。":"未能保存，请核对权限。";
+        throw new Error(stat.textContent);
+      }finally{changing=false;add.disabled=false;}
+    }
+    area.onsubmit=async e=>{
+      e.preventDefault();
+      try{await edit(host.input.value);}catch(error){stat.textContent=error.message;notice(error.message,true);}
+    };
+    render();
+    panels.open("联网管理",intro,group("dev-edit",area,hint,stat),
+      group("dev-section",element("strong","项目白名单"),own),
+      group("dev-section",group("row",element("strong","最近拦截"),button("刷新记录",async()=>{
+        policy=await request(url);render();notice("已更新拦截记录。");
+      })),element("small","域名来自项目发出的请求，只放行你信任的站点。"),recent),
+      directory());
+  }
+  function network(initial) {
+    const choices=element("fieldset",null,"dev-network");
+    choices.append(element("legend","联网权限"));
+    const notes={
+      offline:"仅使用项目文件和已缓存的依赖。",
+      allowlist:"仅访问下方列出的软件源和代码仓库。",
+      public:"允许访问任意公网网站，代码可能向外部发送数据。"
+    };
+    const cells=group("dev-radio");
+    for(const [value,label] of Object.entries(labels)){
+      const input=element("input");
+      Object.assign(input,{type:"radio",name:"dev-network",value,checked:initial===value,disabled:value!=="offline"&&!catalog.can_network});
+      const card=element("label");
+      card.append(input,group("",element("strong",label),element("small",notes[value])));
+      cells.append(card);
+    }
+    const note=element("small");
+    const allow=directory();
+    const value=()=>cells.querySelector("input:checked").value;
+    const update=()=>{
+      allow.hidden=value()!=="allowlist";
+      note.textContent=!catalog.can_network?"此密钥没有网络管理权限。":
+        value()==="offline"?"依赖尚未缓存时，可选「默认白名单」。":
+        "通过代理访问 HTTPS 443"+(value()==="public"?" 和 HTTP 80 的 GET、HEAD 请求":"")+"。不开放内网和宿主机，工具需支持代理。";
+    };
+    choices.append(cells,note,allow);
+    cells.onchange=update;update();
+    return {choices,value};
+  }
+  async function open(w,origin){
+    notice(w.version?"正在恢复文件和缓存…":"正在启动远程开发环境…",false,true);
+    const active=await call(path(w)+"/open");
+    check(active.ready&&active.sandbox,"工作区尚未准备好。");
+    await complete("已打开 "+active.settings.name+"，可连接终端或复制 Agent 指令。",origin);
+    if(initialEnvironment&&location.hash!=="#projects")location.hash="projects";
+    return active;
+  }
+  function settings(w){
+    const values=w?.settings;
+    const name=field("项目名称",values?.name||"","text",{maxLength:60,readOnly:!!w,placeholder:"例如 my-api"});
+    const env=select("开发环境",catalog.environments.map(n=>[n,names[n]||n]));
+    env.input.setAttribute("aria-label","开发环境");
+    env.input.value=values?.environment||(catalog.environments.includes(initialEnvironment)?initialEnvironment:null)||(catalog.environments.includes("ai-coding")?"ai-coding":catalog.environments[0]);
+    const net=network(values?.network||"offline");
+    const ttl=select("单次运行时长",[[28800,"8 小时"],[86400,"24 小时"],[3600,"1 小时"],[1200,"20 分钟"]]);
+    if(values){
+      if(![...ttl.input.options].some(o=>Number(o.value)===values.ttl_seconds))ttl.input.add(new Option(values.ttl_seconds+" 秒",String(values.ttl_seconds)));
+      ttl.input.value=String(values.ttl_seconds);
+    }
+    const cpu=field("CPU 核数",String((values?.cpu_millis||2000)/1000),"number",{step:0.25,min:0.25,max:8});
+    const mem=field("内存（GiB）",String((values?.memory_mib||2048)/1024),"number",{step:0.25,min:0.25,max:16});
+    const vars=element("textarea");
+    vars.rows=3;vars.setAttribute("aria-label","环境变量");vars.placeholder="NODE_ENV=development";
+    vars.value=Object.entries(values?.variables||{}).map(([k,v])=>k+"="+v).join("\n");
+    const more=details("资源与环境变量",group("quota-fields",cpu.label,mem.label),element("small","每行填写 NAME=value，配置会明文保存在项目中。请勿填写令牌、密码等秘密。"),vars);
+    const tip=element("small");
+    const updateHint=()=>{
+      const directory=Math.min(mem.input.valueAsNumber/2,4);
+      tip.textContent=(Number.isFinite(directory)?"预计工作目录 "+bytes(directory*2**30)+"。":"")+"代码放在 /workspace/project。到期前点击「保存并关闭」保留代码和缓存。";
+    };
+    mem.input.addEventListener("input",updateHint);updateHint();
+    panels.open(w?"工作区设置":"新建开发工作区",form([name,group("dev-fields",env.label,ttl.label),net.choices,more,tip],w?"保存设置":"创建并打开",async()=>{
+      const origin=panels.current();
+      const variables=Object.create(null);
+      for(const line of vars.value.split("\n").filter(v=>v.trim())){
+        const split=line.indexOf("="),k=line.slice(0,split);
+        check(split>0&&/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(k)&&!(k in variables),"请检查环境变量名，每个名称只能出现一次。");
+        check(!/TOKEN|SECRET|PASSWORD|PRIVATE_KEY|API_KEY|PROXY|^GOLDENHOOP_/i.test(k),"请勿输入密钥或代理设置。");
+        variables[k]=line.slice(split+1);
+      }
+      check(name.input.value.trim(),"请填写项目名称。");
+      const spec={name:name.input.value.trim(),environment:env.input.value,network:net.value(),ttl_seconds:Number(ttl.input.value),cpu_millis:Math.round(cpu.input.valueAsNumber*1000),memory_mib:Math.round(mem.input.valueAsNumber*1024),variables};
+      const result=await call(w?path(w):base,spec,w?"PUT":"POST");
+      if(w)await complete("设置已保存，下次打开时生效。",origin);
+      else await open(result,origin);
+    }));
+  }
+  function brief(w) {
+    const url=new URL("skills/goldenhoop/SKILL.md",new URL(".",location.href)).href;
+    return "请使用 GoldenHoop Skill（"+url+"）的远程开发模式。用已配置的凭据连接当前服务，打开工作区 "+w.id+"（"+w.settings.name+"）。"+
+      "代码放在 /workspace/project。所有编辑、装包、编译、运行和测试都在工作区操作。禁止在本机执行项目命令，服务不可用时停止并说明。不要修改联网策略。"+
+      "结束时保存工作区，报告版本、测试结果和变动文件。";
+  }
+  function expand(w) {
+    const choices=[2048,4096,8192].filter(v=>v>w.settings.memory_mib&&v/2>(w.workspace_mib||0))
+      .map(v=>[String(v),"工作目录 "+(v/2048)+" GiB · 内存 "+(v/1024)+" GiB"]);
+    const capacity=select("新容量",choices);
+    const warning=element("p","单个压缩归档上限 256 MiB。先结束任务并关闭终端。系统会保存文件，在更大的沙箱内恢复项目和缓存，核实后才释放旧实例。新实例会更换沙箱 ID，运行中的进程和预览连接会结束。");
+    const extra=element("small","切换期间需要两个沙箱的可用配额。目录使用的内存也会计入沙箱内存上限。");
+    panels.open("扩大工作目录",form([warning,capacity,extra],"保存并扩容",async()=>{
+      const origin=panels.current();
+      notice("正在保存并校验项目，准备更大的工作区…",false,true);
+      const result=await call(path(w)+"/expand",{sandbox_id:w.sandbox,memory_mib:Number(capacity.input.value),confirm_restart:true});
+      check(result.ready&&result.sandbox!==w.sandbox&&result.workspace_mib>=Number(capacity.input.value)/2,"尚未核实新实例容量，请刷新查看工作区。");
+      await complete("扩容完成，当前工作目录 "+bytes(result.workspace_mib*1048576)+"。",origin);
+    }));
+  }
+  async function editor(w) {
+    const tab=window.open("about:blank","_blank");
+    check(tab,"请允许打开新标签页。");
+    tab.opener=null;
+    const box="v1/sandboxes/"+w.sandbox;
+    const key="goldenhoop.dev.editor."+w.sandbox;
+    let job=sessionStorage.getItem(key);
+    try{
+      notice("正在启动浏览器编辑器…",false,true);
+      if(job){
+        const last=await request("v1/executions/"+job);
+        if(!["pending","running"].includes(last.state))job=null;
+      }
+      if(!job){
+        const r=await call(box+"/commands",{argv:["code-server","--bind-addr","127.0.0.1:8787","--auth","none","--disable-telemetry","--disable-update-check","--user-data-dir","/workspace/.dev-cache/code","--extensions-dir","/workspace/.dev-cache/extensions","/workspace/project"],timeout_seconds:Math.max(30,Math.min(86400,Math.floor((Date.parse(w.expires_at)-Date.now())/1000)-5))});
+        job=r.id;sessionStorage.setItem(key,job);
+      }
+      let ready=false;
+      for(let attempt=0;attempt<36;attempt++){
+        const run=await request("v1/executions/"+job);
+        check(run.sandbox_id===w.sandbox&&["running","pending"].includes(run.state),"编辑器未能启动，请查看执行日志。");
+        if(run.state==="running"&&(await call(box+"/preview",{action:"ports"})).ports.includes(8787)){ready=true;break;}
+        await new Promise(done=>setTimeout(done,700));
+      }
+      check(ready,"编辑器尚未就绪。请先关闭其他终端再试。");
+      const link=await call(box+"/interactive-previews",{port:8787,ttl_seconds:600});
+      const url=new URL(link.url);
+      check(url.protocol==="https:"&&url.hostname===location.hostname&&Number(url.port)>=1024&&url.origin!==location.origin&&url.pathname==="/_goldenhoop/open"&&!url.username&&!url.password,"编辑器链接无效。");
+      tab.location.replace(url.href);notice("已打开编辑器，连接有效期 10 分钟。");await refresh();
+    }catch(error){tab.close();throw error;}
+  }
+  async function stopEditor(w) {
+    const key="goldenhoop.dev.editor."+w.sandbox, id=sessionStorage.getItem(key);
+    if(!id)return;
+    const job=await request("v1/executions/"+id);
+    check(job.sandbox_id===w.sandbox,"编辑器身份改变。");
+    if(["running","pending"].includes(job.state)){
+      await request("v1/executions/"+id+"/cancel",{method:"POST"});
+      for(let i=0;i<35;i++){
+        const status=await request("v1/executions/"+id);
+        if(status.cleanup==="complete")break;
+        await new Promise(resolve=>setTimeout(resolve,400));
+      }
+      check((await request("v1/executions/"+id)).cleanup==="complete","编辑器停止中，请稍后重试。");
+    }
+    sessionStorage.removeItem(key);notice("编辑器已停止。");await refresh();
+  }
+  async function save(w,close){
+    const origin=panels.current();
+    notice(close?"正在校验并保存项目，完成后关闭计算…":"正在保存项目和缓存…",false,true);
+    const result=await call(path(w)+(close?"/close":"/save"),{sandbox_id:w.sandbox});
+    await complete("已保存版本 "+result.version+(close?"，计算已关闭。":"。"),origin);
+  }
+  async function versions(w){
+    const view=await request(path(w));
+    const rows=view.versions.map(v=>{
+      const current=v.version===w.version;
+      const label="版本 "+v.version;
+      const restore=button("恢复",async()=>{
+        const origin=panels.current();
+        if(!await confirmAction("下次启动将使用"+label+"中的代码和缓存。","恢复版本"))return;
+        await call(path(w)+"/restore",{version:v.version,expected_version:w.version});
+        await complete("已切换到"+label+"。",origin);
+      });
+      return [label,stamp(v.created_at),bytes(v.bytes),current?"当前":(w.sandbox?"先关闭计算":restore)];
+    });
+    panels.open("保存记录 · "+w.settings.name,element("p","保留最近三个版本，每个压缩包最多 256 MiB。恢复版本只切换文件和缓存。"),
+      table(["版本","保存时间","占用","操作"],rows,"尚未保存。打开工作区后点击「保存版本」。"));
+  }
+  async function tools(w){
+    const settingsJson=JSON.stringify({mcpServers:{goldenhoop:{command:"goldenhoop",args:["--endpoint",new URL("../",new URL(".",location.href)).href,"mcp","--workspace",w.id]}}},null,2);
+    const items=group("sandbox-options",copyButton("复制给 Agent",brief(w)),copyButton("复制专用 MCP 配置",settingsJson),copyButton("复制工作区 ID",w.id),button("保存记录",()=>versions(w)));
+
+    if(!w.sandbox)items.append(button("工作区设置",()=>settings(w)),button("删除工作区",async()=>{
+      const origin=panels.current();
+      if(!await confirmAction("将永久删除 "+w.settings.name+" 的全部保存版本，无法撤销。","删除工作区"))return;
+      await remove(path(w));await complete("工作区已删除。",origin);
+    },"danger"));
+    else{
+      if(w.ready)items.append(button("保存版本",()=>save(w,false)),button("预览应用",async()=>preview({...await request("v1/sandboxes/"+w.sandbox),devWorkspace:true})));
+      items.append(button("放弃未保存更改",async()=>{
+        const origin=panels.current();
+        if(!await confirmAction("将终止本次工作区并丢弃最近一次保存后的所有修改。","放弃修改"))return;
+        await call(path(w)+"/abandon",{sandbox_id:w.sandbox,discard_unsaved:true});await complete("已关闭本次计算。",origin);
+      },"danger"));
+    }
+    const text=element("p",w.sandbox?"请先停止应用并关闭终端。增删域名可在「联网管理」直接操作。切换联网模式或修改变量请先保存并关闭。":"工作区按保存版本重开，原机上的进程不会保留。");
+    panels.open("开发工作区 · "+w.settings.name,text,items);
+  }
+  if(initialEnvironment){settings();return [];}
+  const heading=group("section-title",group("",element("h2","远程开发"),element("small","开发工具和编译产物留在沙箱。最近三个保存版本可在新实例中恢复。")),
+    catalog.can_edit?button("＋ 新建开发工作区",()=>settings(),"primary"):null);
+  const cards=catalog.items.map(w=>{
+    const s=w.settings,live=w.ready&&w.sandbox;
+    const box=()=>request("v1/sandboxes/"+w.sandbox);
+    const actions=group("actions");
+    if(live)actions.append(button("终端",async()=>terminal(await box()),"terminal-action"),button("文件",async()=>files(await box(),"project")),button("保存并关闭",()=>save(w,true)));
+    else actions.append(button(w.sandbox?"继续启动":"打开工作区",()=>open(w,panels.current()),"terminal-action"));
+    if(live&&s.environment==="vscode"){
+      actions.prepend(button("打开 VS Code",()=>editor(w),"primary"));
+      if(sessionStorage.getItem("goldenhoop.dev.editor."+w.sandbox))actions.append(button("停止编辑器",()=>stopEditor(w)));
+    }
+    if(live&&s.memory_mib<8192&&w.workspace_mib<4096)actions.append(button("扩容",()=>expand(w)));
+    if(s.network==="allowlist"&&catalog.can_network)actions.append(button("联网管理",()=>manageNetwork(w)));
+    actions.append(button("更多",()=>tools(w)));
+    const state=live?badge("running"):w.sandbox?badge("starting"):element("span","已关闭","badge");
+    return group("box dev-card",group("row",element("strong",s.name),state),
+      element("small",(names[s.environment]||s.environment)+" · "+s.cpu_millis/1000+" 核 · "+s.memory_mib/1024+" GiB 内存"+(live&&w.workspace_mib?" · 目录 "+bytes(w.workspace_mib*1048576):"")),
+      group("dev-status",element("span",labels[s.network],"dev-net "+s.network),element("small",w.version?"版本 "+w.version+" · "+stamp(w.saved_at):"未保存")),
+      w.expires_at?element("small","本次到期 "+stamp(w.expires_at)):null,actions);
+  });
+  const content=cards.length?group("dev-grid",...cards):group("box empty",element("strong","开始第一个远程项目"),element("p","选择开发环境和联网范围，打开终端或复制指令交给 Agent。"));
+  return [heading,content];
 }

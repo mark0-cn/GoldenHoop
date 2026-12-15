@@ -22,6 +22,41 @@ pub(super) fn tools() -> Vec<Value> {
             "Create and wait for a named environment. Reuse the same key after uncertainty.",
             "environment key",
         ),
+        (
+            "dev_list",
+            "List remote developer workspaces and active sessions.",
+            "",
+        ),
+        (
+            "dev_open",
+            "Resume the saved workspace remotely. Return the active sandbox and current version.",
+            "workspace_id",
+        ),
+        (
+            "dev_run",
+            "Run literal arguments in the remote project and checkpoint after collection. Reuse the key on uncertainty.",
+            "workspace_id argv key",
+        ),
+        (
+            "dev_read",
+            "Read a UTF-8 file under the remote project directory.",
+            "workspace_id path",
+        ),
+        (
+            "dev_write",
+            "Write and save one UTF-8 file under the remote project directory.",
+            "workspace_id path text",
+        ),
+        (
+            "dev_save",
+            "Save the named workspace session, including dependency caches.",
+            "workspace_id sandbox_id",
+        ),
+        (
+            "dev_close",
+            "Save and release this workspace session after operator approval.",
+            "workspace_id sandbox_id",
+        ),
         ("sandbox_list", "List recent authorized sandboxes.", ""),
         (
             "project_list",
@@ -424,6 +459,19 @@ pub(super) async fn call(client: &Client, name: &str, args: &Value) -> CliResult
     }
     let result = match name {
         "profiles" => json!(client.profiles().await?),
+        "dev_run" => {
+            let data = dev::execute(
+                client,
+                id("workspace_id")?,
+                serde_json::from_value(args["argv"].clone())?,
+                string("key")?,
+            )
+            .await?;
+            let failed = data["execution"]["state"] != "succeeded";
+            let mut reply = content(data);
+            reply["isError"] = json!(failed);
+            return Ok(reply);
+        }
         "sandbox_create" => {
             let spec = CreateSandbox::new(string("profile")?, string("image")?);
             let created = client.create(&spec, string("key")?).await?;
@@ -600,7 +648,23 @@ fn error(id: Value, code: i32, message: &str) -> Value {
     json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
 }
 
-pub(super) async fn serve(client: &Client) -> CliResult<()> {
+/// Bound MCP clients expose no local transfers, general execution or other project operations.
+pub(super) fn bound_tools(mut tools: Vec<Value>, workspace: Option<Uuid>) -> Vec<Value> {
+    if let Some(id) = workspace {
+        tools.retain(|t| {
+            matches!(
+                t["name"].as_str(),
+                Some("dev_open" | "dev_run" | "dev_read" | "dev_write" | "dev_save" | "dev_close")
+            )
+        });
+        for tool in &mut tools {
+            tool["inputSchema"]["properties"]["workspace_id"] =
+                json!({"type":"string","const":id.to_string()});
+        }
+    }
+    tools
+}
+pub(super) async fn serve(client: &Client, workspace: Option<Uuid>) -> CliResult<()> {
     let mut reader = BufReader::new(tokio::io::stdin());
     let mut _registration = None;
     let mut initialized = false;
@@ -617,7 +681,7 @@ pub(super) async fn serve(client: &Client) -> CliResult<()> {
         let n = tokio::select! {
             result=bounded.read_until(b'\n',&mut line)=>result?,
             _=interval.tick(),if listed.is_some()=>{
-                let next=workflows::discover(client).await;
+                let next=bound_tools(workflows::discover(client).await,workspace);
                 observed=Some(tokio::time::Instant::now());
                 if listed.as_ref()!=Some(&next) {
                     listed=Some(next);
@@ -663,7 +727,7 @@ pub(super) async fn serve(client: &Client) -> CliResult<()> {
                 continue;
             }
             "tools/list" => {
-                listed = Some(workflows::discover(client).await);
+                listed = Some(bound_tools(workflows::discover(client).await, workspace));
                 observed = Some(tokio::time::Instant::now());
                 json!({"tools":listed})
             }
@@ -678,7 +742,7 @@ pub(super) async fn serve(client: &Client) -> CliResult<()> {
                         .as_ref()
                         .is_some_and(|list| list.iter().any(|t| t["name"] == name))
                 {
-                    let current = workflows::discover(client).await;
+                    let current = bound_tools(workflows::discover(client).await, workspace);
                     if listed.as_ref().is_some_and(|previous| previous != &current) {
                         println!(
                             "{}",
@@ -687,6 +751,19 @@ pub(super) async fn serve(client: &Client) -> CliResult<()> {
                     }
                     listed = Some(current);
                     observed = Some(tokio::time::Instant::now());
+                }
+                if let Some(bound) = workspace
+                    && args["workspace_id"] != bound.to_string()
+                {
+                    println!(
+                        "{}",
+                        error(
+                            id,
+                            -32602,
+                            "This client is bound to another development workspace"
+                        )
+                    );
+                    continue;
                 }
                 let list = listed.as_deref().unwrap_or_default();
                 if !list.iter().any(|t| {
