@@ -321,7 +321,7 @@ pub struct RootfsStore {
 pub struct RootfsCaptureSession {
     root: Directory,
     record: Record,
-    _mutex: File,
+    _mutex: crate::file_lock::ProcessLock,
 }
 /// Retain this entire lease until independent materialization has completed.
 /// A raw descriptor is not a durable template or runtime reference.
@@ -417,6 +417,7 @@ impl RootfsStore {
             bytes: intent.disk_bytes,
         };
         let (mutex, identity) = self.root.job(&intent, None, true)?;
+        let mutex = crate::file_lock::ProcessLock::held(mutex);
         let record = Record {
             format: 2,
             store: self.root.store(),
@@ -454,6 +455,7 @@ impl RootfsStore {
             return Err(invalid("rootfs exact recovery intent differs").into());
         }
         let (mutex, _) = self.root.job(intent, Some(&record.mutex), true)?;
+        let mutex = crate::file_lock::ProcessLock::held(mutex);
         // Re-read after acquiring the original mutex, never replace it by name.
         record = self.root.record(intent.source.capture)?;
         record.validate(&self.root)?;
@@ -614,7 +616,8 @@ impl RootfsStore {
         self.root.recover_capture(id)?;
         let before = self.root.record(id)?;
         before.validate(&self.root)?;
-        let (_mutex, _) = self.root.job(&before.intent, Some(&before.mutex), true)?;
+        let (mutex, _) = self.root.job(&before.intent, Some(&before.mutex), true)?;
+        let _mutex = crate::file_lock::ProcessLock::held(mutex);
         let mut record = self.root.record(id)?;
         record.validate(&self.root)?;
         if record.inspection_job.as_ref().is_some_and(|job| {

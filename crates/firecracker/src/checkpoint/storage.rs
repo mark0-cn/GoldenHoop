@@ -403,7 +403,7 @@ pub(crate) struct CheckpointStore {
 }
 pub(crate) struct CaptureSession {
     store: CheckpointStore,
-    _mutex: File,
+    _mutex: crate::file_lock::ProcessLock,
     record: Record,
 }
 impl CheckpointStore {

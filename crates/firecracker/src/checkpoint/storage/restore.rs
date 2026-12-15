@@ -236,8 +236,8 @@ pub(crate) enum RestoreAdmission {
 }
 pub(crate) struct RestoreSession {
     store: CheckpointStore,
-    _lease: File,
-    _continuation_lease: File,
+    _lease: crate::file_lock::ProcessLock,
+    _continuation_lease: crate::file_lock::ProcessLock,
     branch: Option<Uuid>,
     record: Record,
 }
@@ -438,6 +438,7 @@ impl CheckpointStore {
             &binding.intent.digest()?,
         )?;
         fs2::FileExt::try_lock_exclusive(&continuation)?;
+        let _continuation = crate::file_lock::ProcessLock::held(continuation);
         let restoration = record
             .target_mut(branch)
             .ok_or_else(|| invalid("restore claim absent"))?;

@@ -55,13 +55,13 @@ pub struct VolumeSnapshotStore {
 
 pub struct VolumeSnapshotCapture {
     root: Arc<Root>,
-    guard: File,
+    guard: crate::file_lock::ProcessLock,
     record: Record,
 }
 
 pub struct VolumeSnapshotReadLease {
     root: Arc<Root>,
-    _guard: File,
+    _guard: crate::file_lock::ProcessLock,
     publication: Publication,
     disks: Vec<File>,
 }
@@ -260,6 +260,7 @@ impl VolumeSnapshotStore {
             return Err(invalid("volume snapshot store quota exceeded").into());
         }
         let (guard, identity) = scope.mutex(&header_name(id), &header, None)?;
+        let guard = crate::file_lock::ProcessLock::held(guard);
         let record = Record::new(header, identity);
         record.validate(&self.root)?;
         scope.write(&record_name(id), &record, false)?;
@@ -307,6 +308,7 @@ impl VolumeSnapshotStore {
         let old = load(&self.root, &scope, &header)?;
         let identity = scope.identity(&header_name(capture))?;
         let (guard, identity) = scope.mutex(&header_name(capture), &header, Some(&identity))?;
+        let guard = crate::file_lock::ProcessLock::held(guard);
         header.producer.stopped_or_current()?;
         let state = load(&self.root, &scope, &header)?;
         if old != state {
@@ -369,6 +371,7 @@ impl VolumeSnapshotStore {
             return Err(invalid("volume snapshot is not ready for restore").into());
         }
         let guard = scope.shared_mutex(&header_name(expected.capture), &header, &state.guard)?;
+        let guard = crate::file_lock::ProcessLock::held(guard);
         if load(&self.root, &scope, &header)?.as_ref() != Some(&state) {
             return Err(invalid("volume snapshot record changed while pinning restore").into());
         }
@@ -408,7 +411,7 @@ impl VolumeSnapshotCapture {
 
     fn original_scope(&self) -> Result<Scope> {
         let scope = self.root.scope(self.record.header.id())?;
-        if BackingIdentity::of(&self.guard)? != self.record.guard
+        if BackingIdentity::of(self.guard.file())? != self.record.guard
             || load(&self.root, &scope, &self.record.header)?.as_ref() != Some(&self.record)
         {
             return Err(invalid("volume snapshot original session is no longer current").into());

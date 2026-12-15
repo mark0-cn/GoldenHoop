@@ -7,6 +7,8 @@ pub mod api;
 pub mod checkpoint;
 pub mod control;
 #[cfg(target_os = "linux")]
+mod file_lock;
+#[cfg(target_os = "linux")]
 mod fileio;
 pub mod kvm;
 #[cfg(target_os = "linux")]
