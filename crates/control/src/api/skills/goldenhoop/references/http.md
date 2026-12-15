@@ -21,3 +21,20 @@
 3. POST P/save 带 {"sandbox_id":"当前沙箱的 UUID"}，确认返回 version 大于零。用户明确结束工作后再 POST P/close，使用同一请求体，并检查原沙箱 cleanup 为 complete。保存失败时保留原环境。
 4. GET P/allowlist 返回当前授权列表和最近拦截的域名。告知用户打开「开发工作区 → 联网管理」即可增加所需域名。不要替用户自动放行。
 5. POST P/resize，传入 sandbox_id 可查询工作目录容量。用户明确同意在线扩容后，再传 workspace_mib 指定目标 MiB。不得超过 maximum_mib。轮询时只传原 sandbox_id，确认返回相同 ID 且 workspace_mib 和 requested_mib 都等于目标值。超时请报告未确认，不要擅自重开。
+
+## 统一控制面
+
+以下路径相对于用户选择的服务根地址，只在服务报告 `sandbox_launch` 后使用。所有写请求都要检查 HTTP 状态。除明确注明的接口外，发送 JSON。业务接口需要 Bearer，公开 Skill 清单不需要。
+
+| 操作 | 请求 |
+| --- | --- |
+| 发现组合 | GET v1/sandboxes/catalog |
+| 查询已登记的固定 ID、运行实例和设置版本 | GET v1/sandbox-inventory |
+| 申请 | POST v1/sandboxes/launch，必须带唯一 Idempotency-Key，例如 `{"environment":"python","persistence":"files","desktop":true,"network":"offline"}` |
+| 重新确认绑定 | GET v1/sandboxes/{固定 ID}/binding |
+| 操作 | POST v1/sandboxes/{固定 ID}/lifecycle，提交 action、generation、sandbox_id。停止的沙箱传 null。 |
+| 修改普通变量 | PUT v1/sandboxes/{固定 ID}/variables，提交 generation、sandbox_id、expected_revision 和完整 variables 映射。省略 connections 时保留现有凭据引用。 |
+| 查询连接名称 | GET v1/sandbox-connections |
+| 查询配置模板 | GET v1/sandbox-presets，指定版本历史时追加 /{模板 ID} |
+
+固定 ID 只能用于上述管理操作以及保存项目的兼容接口。命令、任务、文件、终端和应用预览使用返回的当前 sandbox_id。桌面连接使用 desktop_workspace_id 和对应 generation。不要自行推算代数。出现超时或 409 先重新读取状态，禁止用替换后的 ID 重放旧请求。

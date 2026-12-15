@@ -24,3 +24,16 @@ with GoldenHoop.from_env() as gh:
 ## 远程开发
 
 新版本可使用 from goldenhoop import Development。通过 Development(client, workspace_id).open() 打开指定项目，workspace.run(["python3", "test.py"]) 在沙箱内运行并保存成功版本。没有调用此接口时不要运行本地项目命令。工作目录使用 /workspace/project，目录外文件不属于项目源代码。需要传输本地目录时只能使用经用户确认的文件清单。
+
+## 统一沙箱
+
+已授权新建且服务提供 sandbox_launch 时可用以下写法，异步客户端对相同方法加 await。重试时复用原始 launch_key。
+
+```python
+binding = client.launch_sandbox("python", key=launch_key, persistence="files")
+current = client.sandbox_binding(binding["id"])
+if current["state"] == "running" and current["sandbox_id"] == binding["sandbox_id"]:
+    box = client.sandbox(current["sandbox_id"])
+```
+
+使用 `client.set_sandbox_variables(current, {"MODE": "test"}, expected_revision=revision)` 修改后续进程变量。项目保存用 `client.sandbox_action(current, "save")`。收到其他代数时先确认目标。

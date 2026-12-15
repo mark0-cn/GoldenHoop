@@ -8,6 +8,14 @@ const BASE: &str = "/console/skills/goldenhoop";
 const FILES: &[(&str, &str)] = &[
     ("SKILL.md", include_str!("skills/goldenhoop/SKILL.md")),
     (
+        "references/updates.md",
+        include_str!("skills/goldenhoop/references/updates.md"),
+    ),
+    (
+        "workflows/workbench.md",
+        include_str!("skills/goldenhoop/workflows/workbench.md"),
+    ),
+    (
         "references/capabilities.md",
         include_str!("skills/goldenhoop/references/capabilities.md"),
     ),
@@ -60,6 +68,10 @@ const FILES: &[(&str, &str)] = &[
         include_str!("skills/goldenhoop/scripts/discover.py"),
     ),
     (
+        "scripts/updates.py",
+        include_str!("skills/goldenhoop/scripts/updates.py"),
+    ),
+    (
         "scripts/doctor.py",
         include_str!("skills/goldenhoop/scripts/doctor.py"),
     ),
@@ -102,11 +114,28 @@ pub(super) fn routes() -> Router {
     let manifest = json!({"name":"goldenhoop","version":env!("CARGO_PKG_VERSION"),"schema_version":1,
         "archive":"bundle.tar","sha256":digest(&buffer),"bytes":buffer.len(),
         "files":FILES.iter().map(|(path,data)|json!({"path":path,"sha256":digest(data.as_bytes()),"bytes":data.len()})).collect::<Vec<_>>()});
+    let tag = format!(
+        "\"{}\"",
+        digest(&serde_json::to_vec(&manifest).expect("manifest is JSON"))
+    );
     let body = axum::body::Bytes::from(buffer);
     router
         .route(
             &format!("{BASE}/manifest.json"),
-            get(move || async move { ([(header::CACHE_CONTROL, "no-store")], Json(manifest)) }),
+            get(move |request: axum::http::HeaderMap| async move {
+                let unchanged = request
+                    .get(header::IF_NONE_MATCH)
+                    .is_some_and(|s| s.as_bytes() == tag.as_bytes());
+                let headers = [
+                    (header::CACHE_CONTROL, "no-store"),
+                    (header::ETAG, tag.as_str()),
+                ];
+                if unchanged {
+                    (axum::http::StatusCode::NOT_MODIFIED, headers).into_response()
+                } else {
+                    (headers, Json(manifest)).into_response()
+                }
+            }),
         )
         .route(
             &format!("{BASE}/bundle.tar"),
@@ -130,6 +159,60 @@ pub(super) fn routes() -> Router {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn public_manifest_revalidates_without_sending_a_bundle_or_credentials() {
+        use axum::body::{Body, to_bytes};
+        use axum::http::{Request, StatusCode};
+        use tower::ServiceExt;
+        let api = routes();
+        let path = format!("{BASE}/manifest.json");
+        let status = api
+            .clone()
+            .oneshot(Request::get(&path).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(status.status(), StatusCode::OK);
+        let tag = status.headers()[header::ETAG].clone();
+        let body = to_bytes(status.into_body(), 128 * 1024).await.unwrap();
+        assert_eq!(
+            tag.to_str().unwrap(),
+            format!("\"{:x}\"", Sha256::digest(&body))
+        );
+        let manifest: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            manifest["sha256"],
+            format!("{:x}", Sha256::digest(bundle().unwrap()))
+        );
+        let revalidated = api
+            .clone()
+            .oneshot(
+                Request::get(&path)
+                    .header(header::IF_NONE_MATCH, &tag)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(revalidated.status(), StatusCode::NOT_MODIFIED);
+        assert_eq!(revalidated.headers()[header::ETAG], tag);
+        assert!(
+            to_bytes(revalidated.into_body(), 1)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let changed = api
+            .oneshot(
+                Request::get(&path)
+                    .header(header::IF_NONE_MATCH, "old")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(changed.status(), StatusCode::OK);
+    }
+
     #[test]
     fn skill_bundle_is_reproducible_and_only_contains_approved_files() {
         let data = bundle().unwrap();
@@ -152,6 +235,7 @@ mod tests {
         for f in [
             "SKILL.md",
             "scripts/doctor.py",
+            "scripts/updates.py",
             "scripts/discover.py",
             "references/python-sdk.md",
             "references/rust-sdk.md",
