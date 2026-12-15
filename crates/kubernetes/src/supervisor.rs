@@ -79,6 +79,7 @@ pub(crate) fn project(
             name: name.into(),
             empty_dir: Some(EmptyDirVolumeSource {
                 medium: Some("Memory".into()),
+                mode: None,
                 size_limit: Some(Quantity(workspace_limit(name, capacity, development_mib))),
             }),
             ..Volume::default()
@@ -106,17 +107,20 @@ fn workspace_limit(name: &str, base: &str, memory_mib: Option<u32>) -> String {
         return base.to_owned();
     };
     match name {
-        "agent-workspace" => {
-            // Kubernetes canonicalizes exact GiB quantities before admission returns.
-            let mib = (budget / 2).clamp(64, 4096);
-            if mib.is_multiple_of(1024) {
-                format!("{}Gi", mib / 1024)
-            } else {
-                format!("{mib}Mi")
-            }
-        }
+        "agent-workspace" => canonical_mib(initial_workspace_mib(budget)),
         "agent-tmp" => format!("{}Mi", (budget / 8).clamp(16, 512)),
         _ => base.to_owned(),
+    }
+}
+
+pub(crate) fn initial_workspace_mib(budget: u32) -> u32 {
+    (budget / 2).clamp(64, crate::reservation::growth::CEILING)
+}
+pub(crate) fn canonical_mib(mib: u32) -> String {
+    if mib.is_multiple_of(1024) {
+        format!("{}Gi", mib / 1024)
+    } else {
+        format!("{mib}Mi")
     }
 }
 

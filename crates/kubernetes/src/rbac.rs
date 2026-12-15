@@ -43,16 +43,16 @@ pub fn operator_rbac(scope: &Scope) -> Result<Value, ReconcileError> {
     if scope.gvisor_loopback.is_some() || scope.kata_detached.is_some() {
         pod_verbs.push("patch"); // The reservation admission policy restricts release.
     }
-    scoped_rbac(
-        scope,
-        operator_identity(scope),
-        vec![
-            rule(GROUP, "podallocations", &["get", "list", "watch", "patch"]),
-            rule(GROUP, "podallocations/status", &["update"]),
-            rule("", "pods", &pod_verbs),
-            rule("networking.k8s.io", "networkpolicies", &["list"]),
-        ],
-    )
+    let mut roles = vec![
+        rule(GROUP, "podallocations", &["get", "list", "watch", "patch"]),
+        rule(GROUP, "podallocations/status", &["update"]),
+        rule("", "pods", &pod_verbs),
+        rule("networking.k8s.io", "networkpolicies", &["list"]),
+    ];
+    if scope.gvisor_loopback.is_some() && !scope.environments.is_empty() {
+        roles.push(rule("", "pods/resize", &["patch"]));
+    }
+    scoped_rbac(scope, operator_identity(scope), roles)
 }
 
 /// Give a trusted node process only the observations it needs to authorize

@@ -658,10 +658,16 @@ def cluster_contract(assets, *, timings=None):
             placements = (managed, existing, external)
             assert len({item["installation"] for item in placements}) == len(placements)
             assert len({item["namespace_uid"] for item in placements}) == len(placements)
-            assert k("get", "node", node, "-o", "jsonpath={.status.nodeInfo.kubeletVersion}") == "v1.36.7+k3s1"
+            # An in-place beta.4 repair deliberately retains its validated 1.36 server.
+            release = "v1.36.7+k3s1" if recovery else "v1.37.3+k3s1"
+            assert k("get", "node", node, "-o", "jsonpath={.status.nodeInfo.kubeletVersion}") == release
+            assert json.loads(k("get", "--raw", "/version"))["gitVersion"] == release
+            if not recovery:
+                kubelet = json.loads(k("get", "--raw", f"/api/v1/nodes/{node}/proxy/configz"))["kubeletconfig"]
+                assert kubelet["featureGates"]["InPlacePodVerticalScalingMemoryBackedVolumes"] is True
             return {"ubuntu": ubuntu, "hub_unavailable": True, "storage_preloaded": True, "recovery": recovery,
                     "k3s": managed, "existing": existing, "external": external, "cni": cni, "helm": helm,
-                    "k3s_version": "v1.36.7+k3s1",
+                    "k3s_version": release,
                     "same_live_cluster_independent_installations": True}
         finally:
             stop_cluster((first, second, third))

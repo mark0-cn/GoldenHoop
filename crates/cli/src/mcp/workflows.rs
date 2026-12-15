@@ -190,6 +190,14 @@ pub(super) async fn call(
         "capabilities" => json!(client.capabilities().await?),
         "dev_list" => client.dev_workspaces().await?,
         "dev_open" => json!(client.open_dev_workspace(id("workspace_id")?).await?),
+        "dev_capacity" | "dev_resize" => {
+            let target = if name == "dev_resize" {
+                Some(number("workspace_mib")?.try_into()?)
+            } else {
+                None
+            };
+            json!(dev::capacity(client, id("workspace_id")?, sid()?, target).await?)
+        }
         "dev_save" | "dev_close" => {
             client
                 .save_dev_workspace(id("workspace_id")?, sid()?, name == "dev_close")

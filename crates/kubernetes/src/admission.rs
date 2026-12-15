@@ -368,6 +368,37 @@ fn reservation_admission(scope: &Scope, dedicated: bool) -> Result<Value, Reconc
         }),
         ..ValidatingAdmissionPolicy::default()
     };
+    if scope.gvisor_loopback.is_some() && !scope.environments.is_empty() {
+        let spec = exact_scope.spec.as_mut().expect("policy spec");
+        let rules = spec
+            .match_constraints
+            .as_mut()
+            .and_then(|m| m.resource_rules.as_mut())
+            .expect("pod policy");
+        rules[0]
+            .resources
+            .as_mut()
+            .expect("pod resources")
+            .push("pods/resize".into());
+        let images = json!(scope.environments.values().collect::<Vec<_>>());
+        // The resize subresource can also change resource requests. Pin
+        // container specs and all volumes except the single workspace tmpfs.
+        spec.validations.as_mut().expect("pod validations").push(deny(format!(
+            "!has(request.subResource) || request.subResource != 'resize' || (oldObject != null && request.userInfo.username == {user} &&
+             ({marker}) && ({received}) && ({agent}) && !has(oldObject.metadata.deletionTimestamp) &&
+             size(object.spec.containers) == 1 && object.spec.containers[0].image in {images} &&
+             oldObject.spec.containers == object.spec.containers &&
+             oldObject.spec.initContainers == object.spec.initContainers &&
+             !has(object.spec.resources) && !has(oldObject.spec.resources) &&
+             object.spec.volumes.filter(v,v.name != 'agent-workspace') ==
+               oldObject.spec.volumes.filter(v,v.name != 'agent-workspace') &&
+             object.spec.volumes.exists_one(v,v.name == 'agent-workspace' &&
+                has(v.emptyDir) && v.emptyDir.medium == 'Memory' &&
+                quantity(dyn(v.emptyDir).sizeLimit).compareTo(quantity('4Gi')) <= 0 &&
+                quantity(dyn(v.emptyDir).sizeLimit).compareTo(quantity(dyn(object.spec.containers[0].resources).limits['memory'])) <= 0 &&
+                quantity(dyn(v.emptyDir).sizeLimit).compareTo(quantity(dyn(oldObject.spec.volumes.filter(p,p.name == 'agent-workspace')[0].emptyDir).sizeLimit)) > 0))"),
+             "Only the reservation operator may increase developer tmpfs size within the original budget"));
+    }
     if dedicated {
         exact_scope
             .spec

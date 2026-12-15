@@ -48,6 +48,16 @@ pub(super) fn tools() -> Vec<Value> {
             "workspace_id path text",
         ),
         (
+            "dev_capacity",
+            "Read actual and requested developer tmpfs capacity in MiB.",
+            "workspace_id sandbox_id",
+        ),
+        (
+            "dev_resize",
+            "After explicit approval, increase the existing sandbox workspace in MiB and verify it without restart.",
+            "workspace_id sandbox_id workspace_mib",
+        ),
+        (
             "dev_save",
             "Save the named workspace session, including dependency caches.",
             "workspace_id sandbox_id",
@@ -416,6 +426,7 @@ pub(super) fn tools() -> Vec<Value> {
             let mut properties = json!({});
             for &arg in &required {
                 properties[arg] = match arg {
+                    "workspace_mib"=>json!({"type":"integer","minimum":1,"maximum":4096}),
                     "replicas"=>json!({"type":"integer","minimum":1,"maximum":if name=="environment_pool"{8}else{16}}),
                     "port"=>json!({"type":"integer","minimum":1024,"maximum":65535}),
                     "sequence" => json!({"type":"integer","minimum":1}),
@@ -654,7 +665,16 @@ pub(super) fn bound_tools(mut tools: Vec<Value>, workspace: Option<Uuid>) -> Vec
         tools.retain(|t| {
             matches!(
                 t["name"].as_str(),
-                Some("dev_open" | "dev_run" | "dev_read" | "dev_write" | "dev_save" | "dev_close")
+                Some(
+                    "dev_open"
+                        | "dev_run"
+                        | "dev_read"
+                        | "dev_write"
+                        | "dev_save"
+                        | "dev_close"
+                        | "dev_capacity"
+                        | "dev_resize"
+                )
             )
         });
         for tool in &mut tools {

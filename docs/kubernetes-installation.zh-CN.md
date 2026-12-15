@@ -28,7 +28,11 @@
 | Kata 虚拟机内的 Pod | `kubernetes-kata` | `pod` | KVM/QEMU、使用 `kata-qemu-runtime-rs` 的 RuntimeClass、断开外部网络的 CNI、可信的 guard 和带 supervisor 的工作镜像 |
 | 原生 Firecracker 微虚拟机 | `kubernetes-firecracker` | `firecracker` | 注册过的 KVM 节点池、可信的节点管理器、固定的 guest 根磁盘，以及仅用于占位的 Pod 镜像 |
 
-执行节点使用 Linux x86-64；发行包已在 Kubernetes 1.36 上测试。准备能验证集群证书的管理员 kubeconfig，启用 Pod Security 准入，并确认 CNI 确实执行入站和出站 NetworkPolicy。给本次安装单独建一个工作负载命名空间，不允许其他应用往里写。这里会实施默认拒绝策略，API、worker 和可信的节点服务要放在它外面。
+新建专用 K3s、加入节点和制作离线包都使用 `v1.37.3+k3s1`，客户端按 Kubernetes 1.37 API 构建。修复 beta.4 时会保留已核验的 1.36.7 集群。接入已有集群不会替管理员升级集群。
+
+[开发工作区](agent-workspaces.zh-CN.md#project-work)在线扩容依赖 Kubernetes 1.37 的[内存卷扩容功能](https://kubernetes.io/docs/tasks/configure-pod-container/resize-container-resources/)。这是需要显式启用的 Alpha 功能。新建集群时向导会给 API 服务器、调度器、控制器管理器和 kubelet 配置 `InPlacePodVerticalScalingMemoryBackedVolumes=true`。已有集群需在相关组件启用开关，执行节点使用 cgroup v2 和标准 kubelet 挂载目录，并配套更新控制器、准入策略、命名空间 Role 和节点服务。仅允许 operator 在专用命名空间对 `pods/resize` 执行 `patch`。控制服务和节点读取账号不获得修改 Pod 的权限。以节点实测的容量确认生效。
+
+执行节点使用 Linux x86-64。准备能验证集群证书的管理员 kubeconfig，启用 Pod Security 准入，并确认 CNI 确实执行入站和出站 NetworkPolicy。给本次安装单独建一个工作负载命名空间，不允许其他应用往里写。这里会实施默认拒绝策略，API、worker 和可信的节点服务要放在它外面。
 
 下文使用 Bash、支持 `attestation verify` 的 `gh`、`jq`、`curl`、GNU `tar`/`sha256sum` 和 `kubectl`。三种运行方式都需要 PostgreSQL 保存沙箱分配记录。本例另用 PostgreSQL 存放 API 元数据、用兼容 S3 的存储保留文件；这两项不能替代分配记录。
 

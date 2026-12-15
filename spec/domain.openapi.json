@@ -4426,6 +4426,58 @@
         }
       }
     },
+    "/v1/sandboxes/{id}/workspace-capacity": {
+      "post": {
+        "tags": [
+          "optional"
+        ],
+        "summary": "Observe or increase a live Kubernetes developer workspace within its current memory budget",
+        "operationId": "workspaceCapacity",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkspaceResize"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Observed and requested sizes in MiB. Poll with an empty object until equal.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceCapacity"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Unsupported, not running or concurrent change",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/sessions": {
       "get": {
         "tags": [
@@ -11334,6 +11386,37 @@
           "collected"
         ]
       },
+      "WorkspaceCapacity": {
+        "type": "object",
+        "description": "The node measures the mounted filesystem independently of Kubernetes intent.",
+        "required": [
+          "sandbox_id",
+          "workspace_mib",
+          "requested_mib",
+          "maximum_mib"
+        ],
+        "properties": {
+          "maximum_mib": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "requested_mib": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "sandbox_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "workspace_mib": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
       "WorkspaceDesktop": {
         "type": "object",
         "description": "The workspace's current desktop binding. Re-read it after restoring a workspace;\na client holding the previous generation must not control the replacement sandbox.",
@@ -11362,6 +11445,21 @@
             "format": "uuid"
           }
         }
+      },
+      "WorkspaceResize": {
+        "type": "object",
+        "description": "Use an empty request to observe the live mount. A target only changes the\ndeveloper tmpfs ceiling, never the sandbox memory reservation or identity.",
+        "properties": {
+          "workspace_mib": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
       },
       "WriteCredential": {
         "type": "object",

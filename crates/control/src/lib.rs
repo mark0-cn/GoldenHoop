@@ -60,3 +60,10 @@ pub struct InternalTemplateAllocationCall {
 pub struct InternalArtifactCall {
     pub artifact_id: uuid::Uuid,
 }
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InternalWorkspaceCall {
+    pub sandbox_id: uuid::Uuid,
+    pub request: goldenhoop_protocol::WorkspaceResize,
+}

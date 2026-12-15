@@ -519,6 +519,10 @@ impl NodeWorker {
                 ready_sandboxes: result.ready_sandboxes,
                 containers: result.containers,
                 running_containers: result.running_containers,
+                workspace_mib: target
+                    .running
+                    .as_ref()
+                    .and_then(|_| mounted_workspace(target.pod_uid)),
             }),
             confirmed_exit: None,
             bound_runtime: None,
@@ -922,4 +926,44 @@ impl UnaryService<AgentCall> for Agent {
         let worker = self.0.clone();
         Box::pin(async move { worker.agent(request).await })
     }
+}
+
+/// Report a fresh kernel observation of the original Pod's workspace. A
+/// nonstandard kubelet root or an unrecognized mount yields no live capacity.
+fn mounted_workspace(uid: Uuid) -> Option<u64> {
+    if uid.is_nil() || !Path::new("/sys/fs/cgroup/cgroup.controllers").is_file() {
+        return None;
+    }
+    let root = PathBuf::from(format!(
+        "/var/lib/kubelet/pods/{uid}/volumes/kubernetes.io~empty-dir/agent-workspace"
+    ));
+    if std::fs::canonicalize(&root).ok()? != root {
+        return None;
+    }
+    let mount = std::fs::read_to_string("/proc/self/mountinfo").ok()?;
+    if !mount.lines().any(|line| {
+        line.split_ascii_whitespace().nth(4) == root.to_str()
+            && line
+                .split_once(" - ")
+                .is_some_and(|(_, s)| s.starts_with("tmpfs "))
+    }) {
+        return None;
+    }
+    use std::os::fd::AsRawFd;
+    let fd = std::fs::File::open(&root).ok()?;
+    let mut stat = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: fd is live and stat points to writable storage for a full statfs.
+    if unsafe { libc::fstatfs(fd.as_raw_fd(), stat.as_mut_ptr()) } != 0 {
+        return None;
+    }
+    // SAFETY: a successful fstatfs initialized the structure.
+    let stat = unsafe { stat.assume_init() };
+    // f_type is signed on glibc and unsigned on musl.
+    if i128::from(stat.f_type) != i128::from(libc::TMPFS_MAGIC) {
+        return None;
+    }
+    let bytes = stat
+        .f_blocks
+        .checked_mul(u64::try_from(stat.f_bsize).ok()?)?;
+    bytes.is_multiple_of(1 << 20).then_some(bytes >> 20)
 }

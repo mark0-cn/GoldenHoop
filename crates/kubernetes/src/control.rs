@@ -355,6 +355,79 @@ impl ControlReservations {
         Ok(observed)
     }
 
+    #[cfg(all(target_os = "linux", feature = "runtime"))]
+    pub(crate) async fn workspace_request(
+        &self,
+        intent: &AllocationIntent,
+        receipt: &AllocationReceipt,
+        binding: &crate::NativePodBinding,
+        observed: u32,
+        desired: Option<u32>,
+    ) -> Result<(u32, u32), ControlError> {
+        use crate::reservation::growth::{CEILING, Growth, PREVIOUS, TARGET, budget};
+        let api = self.api();
+        let (object, current) = self.original(&api, intent, receipt).await?;
+        let memory = budget(&object.spec, &self.0.scope).ok_or(ControlError::Intent)?;
+        let maximum = memory.min(CEILING);
+        let status = current
+            .status
+            .as_ref()
+            .ok_or(ControlError::OriginalUnavailable)?;
+        if current.deletion_requested
+            || status.phase != crate::AllocationPhase::Released
+            || object.spec.expires_at <= Utc::now()
+            || status.native_binding.as_ref() != Some(binding)
+            || status.pod_uid.as_ref() != Some(&binding.pod_uid)
+            || status.termination.is_some()
+        {
+            return Err(ControlError::OriginalUnavailable);
+        }
+        let version = bounded(self.0.client.apiserver_version()).await?;
+        if version.major != "1"
+            || version
+                .minor
+                .trim_end_matches('+')
+                .parse::<u32>()
+                .unwrap_or_default()
+                < 37
+        {
+            return Err(ControlError::Intent);
+        }
+        let change = Growth::read(&object, &self.0.scope)?;
+        let requested = change.map_or_else(
+            || crate::supervisor::initial_workspace_mib(memory),
+            |g| g.to,
+        );
+        if observed != requested && change.is_none_or(|g| g.from != observed) {
+            return Err(ControlError::OriginalUnavailable);
+        }
+        let Some(to) = desired else {
+            return Ok((requested, maximum));
+        };
+        if to == requested {
+            return Ok((to, maximum));
+        }
+        if requested != observed {
+            return Err(ControlError::ConcurrentChange);
+        }
+        let g = Growth::new(memory, observed, to).map_err(|_| ControlError::Intent)?;
+        let patch = json!({"metadata":{"uid":receipt.allocation_uid,
+            "resourceVersion":resource_version(&object.metadata)?,
+            "annotations":{(PREVIOUS):g.from.to_string(),(TARGET):g.to.to_string()}}});
+        let accepted = write_original(api.patch(
+            &receipt.allocation,
+            &PatchParams::default(),
+            &Patch::Merge(patch),
+        ))
+        .await?;
+        if self.observation(intent, &accepted)?.receipt != *receipt
+            || Growth::read(&accepted, &self.0.scope)? != Some(g)
+        {
+            return Err(ControlError::Unconfirmed);
+        }
+        Ok((to, maximum))
+    }
+
     /// The operator independently observes deletionTimestamp and collects
     /// the Pod. Background propagation and the finalizers preserve the
     /// original receipt until the observation is acknowledged.

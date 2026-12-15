@@ -72,6 +72,16 @@ impl DesktopBackend for goldenhoop_firecracker::lifecycle::FirecrackerDriver {
 
 #[async_trait]
 pub(super) trait WorkerDriver: SandboxRuntime {
+    async fn resize_workspace(
+        &self,
+        _handle: &RuntimeHandle,
+        _request: WorkspaceResize,
+    ) -> Result<WorkspaceCapacity, ApiError> {
+        Err(ApiError::new(
+            ErrorCode::UnsupportedCapability,
+            "this runtime has no live workspace sizing",
+        ))
+    }
     fn desktop_backend(&self) -> Option<&dyn DesktopBackend> {
         None
     }
@@ -204,6 +214,13 @@ impl WorkerDriver for DockerDriver {
 #[cfg(all(target_os = "linux", feature = "kubernetes"))]
 #[async_trait]
 impl WorkerDriver for goldenhoop_kubernetes::KubernetesDriver {
+    async fn resize_workspace(
+        &self,
+        handle: &RuntimeHandle,
+        request: WorkspaceResize,
+    ) -> Result<WorkspaceCapacity, ApiError> {
+        self.workspace_capacity(handle, request.workspace_mib).await
+    }
     fn validate_warm_template(&self, request: &CreateSandbox) -> Result<(), ApiError> {
         self.validate_launch_request(request)
     }

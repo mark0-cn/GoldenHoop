@@ -343,7 +343,7 @@ function developmentCenter({request,remove,button,form,panels,complete,notice,co
     const more=details("资源与环境变量",group("quota-fields",cpu.label,mem.label),element("small","每行填写 NAME=value，配置会明文保存在项目中。请勿填写令牌、密码等秘密。"),vars);
     const tip=element("small");
     const updateHint=()=>{
-      const directory=Math.min(mem.input.valueAsNumber/2,4);
+      const directory=Math.max((w?.retained_workspace_mib||0)/1024,Math.min(mem.input.valueAsNumber/2,4));
       tip.textContent=(Number.isFinite(directory)?"预计工作目录 "+bytes(directory*2**30)+"。":"")+"代码放在 /workspace/project。到期前点击「保存并关闭」保留代码和缓存。";
     };
     mem.input.addEventListener("input",updateHint);updateHint();
@@ -369,19 +369,62 @@ function developmentCenter({request,remove,button,form,panels,complete,notice,co
       "代码放在 /workspace/project。所有编辑、装包、编译、运行和测试都在工作区操作。禁止在本机执行项目命令，服务不可用时停止并说明。不要修改联网策略。"+
       "结束时保存工作区，报告版本、测试结果和变动文件。";
   }
-  function expand(w) {
-    const choices=[2048,4096,8192].filter(v=>v>w.settings.memory_mib&&v/2>(w.workspace_mib||0))
+  async function expand(w) {
+    const current=panels.guard();
+    const fmt=size=>size%1024===0?(size/1024)+" GiB":size+" MiB";
+    const observe=()=>call(path(w)+"/resize",{sandbox_id:w.sandbox});
+    const state=await observe().catch(e=>{
+      if([403,404,405,422,503].includes(e.status))return null;
+      throw e;
+    });
+    if(!current())return;
+    const measured=state?.workspace_mib??w.workspace_mib;
+    const limit=state?.maximum_mib??0;
+    const choices=[2048,4096,8192].filter(v=>v>w.settings.memory_mib&&v/2>measured)
       .map(v=>[String(v),"工作目录 "+(v/2048)+" GiB · 内存 "+(v/1024)+" GiB"]);
-    const capacity=select("新容量",choices);
-    const warning=element("p","单个压缩归档上限 256 MiB。先结束任务并关闭终端。系统会保存文件，在更大的沙箱内恢复项目和缓存，核实后才释放旧实例。新实例会更换沙箱 ID，运行中的进程和预览连接会结束。");
-    const extra=element("small","切换期间需要两个沙箱的可用配额。目录使用的内存也会计入沙箱内存上限。");
-    panels.open("扩大工作目录",form([warning,capacity,extra],"保存并扩容",async()=>{
-      const origin=panels.current();
-      notice("正在保存并校验项目，准备更大的工作区…",false,true);
-      const result=await call(path(w)+"/expand",{sandbox_id:w.sandbox,memory_mib:Number(capacity.input.value),confirm_restart:true});
-      check(result.ready&&result.sandbox!==w.sandbox&&result.workspace_mib>=Number(capacity.input.value)/2,"尚未核实新实例容量，请刷新查看工作区。");
-      await complete("扩容完成，当前工作目录 "+bytes(result.workspace_mib*1048576)+"。",origin);
-    }));
+    const parts=[group("row",element("strong",w.settings.name),element("small","工作目录 "+fmt(measured)+" · 内存 "+fmt(w.settings.memory_mib)))];
+    const pending=state&&state.requested_mib>measured;
+    if(state&&limit>measured){
+      const sizes=[...new Set([Math.ceil(measured*1.25/64)*64,Math.ceil(measured*1.5/64)*64,limit])].filter(n=>n>measured&&n<=limit);
+      const capacity=select("扩容后的工作目录",(pending?[state.requested_mib]:sizes).map(v=>[String(v),fmt(v)]));
+      capacity.input.setAttribute("aria-label","扩容后的工作目录");
+      capacity.input.disabled=!!pending;
+      const info=element("p","保留沙箱、进程和终端。目录占用计入现有内存，写满可能导致程序内存不足。");
+      const progress=element("small",pending?"已提交，请核实节点上的实际容量。":"在线扩容上限 "+fmt(limit)+"，只支持增大。");
+      progress.setAttribute("role","status");
+      parts.push(group("dev-section",element("strong","在线扩容"),form([info,capacity,progress],pending?"检查进度":"立即扩容",async()=>{
+        const origin=panels.current(), size=Number(capacity.input.value);
+        const active=panels.guard();
+        let result=pending?await observe():await call(path(w)+"/resize",{sandbox_id:w.sandbox,workspace_mib:size});
+        for(let i=0;i<50&&active();i++){
+          check(result.sandbox_id===w.sandbox&&result.requested_mib===size,"工作区或扩容目标已变化，请刷新。");
+          if(result.workspace_mib===size){
+            await complete("工作目录已在线扩至 "+fmt(size)+"，原沙箱继续运行。",origin);
+            return;
+          }
+          progress.textContent="等待节点生效 · 当前 "+fmt(result.workspace_mib)+" → "+fmt(size);
+          await new Promise(done=>setTimeout(done,800));
+          if(!active())return;
+          result=await observe();
+        }
+        if(active())throw new Error("扩容已提交，但节点尚未确认新容量。原沙箱仍保留，请稍后重新检查。");
+      })));
+    }else parts.push(element("p",state?"已达到现有内存允许的在线扩容上限。":"当前节点没有确认支持在线扩容。请核对 Kubernetes 1.37、功能开关和节点服务。"));
+    if(choices.length){
+      const capacity=select("切换后的容量",choices);
+      const warning=element("p","先结束任务并关闭终端。保存项目和缓存后切换到更大实例，新沙箱 ID 会变化，原进程会结束。");
+      const extra=element("small","需要额外的沙箱和内存配额。单份压缩归档上限 256 MiB。");
+      const restart=details("增加沙箱内存（需要重开）",form([warning,capacity,extra],"保存并重开",async()=>{
+        const origin=panels.current();
+        notice("正在保存并校验项目，准备更大的工作区…",false,true);
+        const result=await call(path(w)+"/expand",{sandbox_id:w.sandbox,memory_mib:Number(capacity.input.value),confirm_restart:true});
+        check(result.ready&&result.sandbox!==w.sandbox&&result.workspace_mib>=Number(capacity.input.value)/2,"尚未核实新实例容量，请刷新查看工作区。");
+        await complete("已重开，当前工作目录 "+fmt(result.workspace_mib)+"。",origin);
+      }));
+      restart.open=!state||limit<=measured;
+      parts.push(restart);
+    }
+    panels.open("扩大工作目录",...parts);
   }
   async function editor(w) {
     const tab=window.open("about:blank","_blank");
@@ -485,7 +528,7 @@ function developmentCenter({request,remove,button,form,panels,complete,notice,co
       actions.prepend(button("打开 VS Code",()=>editor(w),"primary"));
       if(sessionStorage.getItem("goldenhoop.dev.editor."+w.sandbox))actions.append(button("停止编辑器",()=>stopEditor(w)));
     }
-    if(live&&s.memory_mib<8192&&w.workspace_mib<4096)actions.append(button("扩容",()=>expand(w)));
+    if(live&&w.workspace_mib<4096)actions.append(button("扩容",()=>expand(w)));
     if(s.network==="allowlist"&&catalog.can_network)actions.append(button("联网管理",()=>manageNetwork(w)));
     actions.append(button("更多",()=>tools(w)));
     const state=live?badge("running"):w.sandbox?badge("starting"):element("span","已关闭","badge");

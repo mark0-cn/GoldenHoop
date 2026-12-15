@@ -265,6 +265,38 @@ impl NodeRouter {
         })
     }
 
+    #[cfg(feature = "runtime")]
+    pub(crate) async fn workspace_mib(
+        &self,
+        receipt: &crate::AllocationReceipt,
+        uid: Uuid,
+        binding: &NativePodBinding,
+    ) -> Result<u64, RouteError> {
+        let target = self
+            .observed_target(&receipt.allocation, uid, false)
+            .await?;
+        if target.allocation_uid != receipt.allocation_uid
+            || target.binding.as_ref() != Some(binding)
+            || !target.running.as_ref().is_some_and(|(_, e)| {
+                binding.matches(&uid.to_string(), &target.node, &e.container_id)
+            })
+        {
+            return Err(RouteError::Placement);
+        }
+        let sample = self
+            .request_observation(&target, None, false)
+            .await?
+            .sample
+            .ok_or(RouteError::ObservationUnconfirmed)?;
+        if sample.ready_sandboxes != 1 || sample.running_containers != 1 {
+            return Err(RouteError::ObservationUnconfirmed);
+        }
+        sample
+            .workspace_mib
+            .filter(|n| *n > 0)
+            .ok_or(RouteError::ObservationUnconfirmed)
+    }
+
     pub(crate) async fn confirm_exit(
         &self,
         allocation: &str,
@@ -782,4 +814,7 @@ struct InventorySample {
     containers: u32,
     #[prost(uint32, tag = "4")]
     running_containers: u32,
+    // Missing on older workers or on an unverified mount.
+    #[prost(uint64, optional, tag = "5")]
+    workspace_mib: Option<u64>,
 }
