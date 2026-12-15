@@ -151,7 +151,7 @@ desktop_retired() {
 }
 desktop_record() {
     [[ -f /etc/goldenhoop-desktop/install.json && ! -L /etc/goldenhoop-desktop/install.json ]] &&
-        ! desktop_retired
+        ! grep -q '"control_installation"' /etc/goldenhoop-desktop/install.json && ! desktop_retired
 }
 desktop_name() {
     if grep -Eq '"commands_only"[[:space:]]*:[[:space:]]*true' /etc/goldenhoop-desktop/install.json 2>/dev/null; then

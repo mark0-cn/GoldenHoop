@@ -150,6 +150,9 @@ pub struct StoredCodeRun {
     pub cancel_requested: bool,
 }
 
+mod worker_registry;
+pub use worker_registry::WorkerRole;
+
 /// Private host metadata. Never serialize this structure through the public API.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct WorkerRegistration {
@@ -407,30 +410,35 @@ impl Store {
     /// database. No SQLite connection is attempted if setup or migration fails.
     #[cfg(feature = "postgres")]
     pub async fn open_postgres(url: &str) -> Result<Self, ApiError> {
-        Self::open_postgres_as(url, false).await
+        Self::open_postgres_as(url, None).await
     }
 
     /// Open the sole worker for this PostgreSQL installation. The pool keeps
     /// its original locked server session and cannot replace it after loss.
     #[cfg(feature = "postgres")]
     pub async fn open_postgres_worker(url: &str) -> Result<Self, ApiError> {
-        Self::open_postgres_as(url, true).await
+        Self::open_postgres_worker_for(url, WorkerRole::Exclusive).await
     }
 
     #[cfg(feature = "postgres")]
-    async fn open_postgres_as(url: &str, worker: bool) -> Result<Self, ApiError> {
+    pub async fn open_postgres_worker_for(url: &str, role: WorkerRole) -> Result<Self, ApiError> {
+        Self::open_postgres_as(url, Some(role)).await
+    }
+
+    #[cfg(feature = "postgres")]
+    async fn open_postgres_as(url: &str, worker: Option<WorkerRole>) -> Result<Self, ApiError> {
         let installation_id = postgres::prepare_shared(url).await?;
         sqlx::any::install_default_drivers();
-        let backend = if worker {
-            let owner = Self::postgres_pool(url, installation_id, true).await?;
-            MetadataBackend::PostgresWorker(postgres::WorkerObserver::open(owner, url).await?)
+        let backend = if let Some(role) = worker {
+            let owner = Self::postgres_pool(url, installation_id, Some(role)).await?;
+            MetadataBackend::PostgresWorker(postgres::WorkerObserver::open(owner, url, role).await?)
         } else {
             MetadataBackend::Postgres
         };
         // Reads and disjoint event writes can overlap. Only the pinned owner
         // may register this worker or change installation-wide state.
         let store = Self {
-            pool: Self::postgres_pool(url, installation_id, false).await?,
+            pool: Self::postgres_pool(url, installation_id, None).await?,
             installation_id,
             backend,
         };
@@ -445,10 +453,11 @@ impl Store {
     async fn postgres_pool(
         url: &str,
         installation_id: Uuid,
-        worker: bool,
+        role: Option<WorkerRole>,
     ) -> Result<MetadataPool, ApiError> {
         use std::sync::{Arc, OnceLock};
 
+        let worker = role.is_some();
         let original = Arc::new(OnceLock::new());
         let attempt = original.clone();
         let mut options = AnyPoolOptions::new()
@@ -479,8 +488,8 @@ impl Store {
                             "metadata connection belongs to another installation".into(),
                         ));
                     }
-                    if worker {
-                        let locked = postgres::acquire_worker_session(connection).await?;
+                    if let Some(role) = role {
+                        let locked = postgres::acquire_worker_session(connection, role).await?;
                         attempt.set(locked).map_err(|_| {
                             sqlx::Error::Protocol(
                                 "PostgreSQL worker tried to open a second session".into(),
@@ -561,6 +570,7 @@ impl Store {
                 .map_err(db)?;
             }
         }
+        self.claim_worker_mode(&mut tx).await?;
         tx.commit().await.map_err(db)
     }
 
@@ -736,7 +746,7 @@ impl Store {
                     .await
                     .map_err(db)?;
                 if matches!(self.backend, MetadataBackend::PostgresWorker(_)) {
-                    postgres::verify_worker_session(&mut tx).await?;
+                    postgres::verify_worker_session(&mut tx, self.worker_role()).await?;
                 }
                 sqlx::query("SELECT pg_catalog.pg_advisory_xact_lock($1) IS NULL")
                     .bind(postgres::CONTROL_WRITE_LOCK)
@@ -775,27 +785,41 @@ impl Store {
                 "PostgreSQL worker ownership is required",
             ));
         }
+        let role = self.worker_role();
+        if worker
+            .profiles
+            .iter()
+            .any(|profile| !role.accepts(&profile.id))
+        {
+            return Err(ApiError::new(
+                ErrorCode::Conflict,
+                "registration does not belong to this worker role",
+            ));
+        }
         let mut tx = self.begin_write().await?;
-        let previous: Option<String> =
-            sqlx::query_scalar("SELECT value FROM meta WHERE key='worker'")
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(db)?;
+        let previous: Option<String> = sqlx::query_scalar("SELECT value FROM meta WHERE key=$1")
+            .bind(role.key())
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db)?;
         let previous = previous
             .as_deref()
             .map(decode::<WorkerRegistration>)
             .transpose()?;
-        if previous.as_ref().is_none_or(|old| old.id != worker.id) {
+        if role != WorkerRole::DesktopNode
+            && previous.as_ref().is_none_or(|old| old.id != worker.id)
+        {
             network_policy::fence_other_workers(&mut tx, worker.id, self.installation_id).await?;
         }
-        sqlx::query("INSERT INTO meta(key,value) VALUES('worker',$1) ON CONFLICT(key) DO UPDATE SET value=excluded.value")
-            .bind(encode(worker)?).execute(&mut *tx).await.map_err(db)?;
+        sqlx::query("INSERT INTO meta(key,value) VALUES($1,$2) ON CONFLICT(key) DO UPDATE SET value=excluded.value")
+            .bind(role.key()).bind(encode(worker)?).execute(&mut *tx).await.map_err(db)?;
         tx.commit().await.map_err(db)?;
         Ok(())
     }
 
     async fn worker_payload(&self) -> Result<Option<String>, ApiError> {
-        sqlx::query_scalar("SELECT value FROM meta WHERE key='worker'")
+        sqlx::query_scalar("SELECT value FROM meta WHERE key=$1")
+            .bind(self.worker_role().key())
             .fetch_optional(&self.pool)
             .await
             .map_err(db)
@@ -807,10 +831,27 @@ impl Store {
 
     /// Last recorded heartbeat, including a stale one, without private transport data.
     pub async fn worker_heartbeat(&self) -> Result<Option<DateTime<Utc>>, ApiError> {
-        self.worker_payload()
-            .await?
-            .map(|value| decode::<WorkerRegistration>(&value).map(|worker| worker.heartbeat))
-            .transpose()
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT key,value FROM meta WHERE key IN ('worker','worker.desktop','worker_mode')",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        let expected = if rows.iter().any(|(key, _)| key == "worker_mode") {
+            2
+        } else {
+            1
+        };
+        let mut heartbeats = Vec::new();
+        for (key, value) in rows {
+            if key != "worker_mode" {
+                heartbeats.push(decode::<WorkerRegistration>(&value)?.heartbeat);
+            }
+        }
+        if heartbeats.len() != expected {
+            return Ok(None);
+        }
+        Ok(heartbeats.into_iter().min())
     }
 
     pub fn is_worker_heartbeat_current(heartbeat: DateTime<Utc>, now: DateTime<Utc>) -> bool {

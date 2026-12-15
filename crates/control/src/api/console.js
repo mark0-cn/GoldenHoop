@@ -77,13 +77,14 @@ function accountScope() {
 }
 
 function memberLabel(i) {
+  if (health.shared_control) return "集群共享配额";
   if (health.kubernetes_only) return i.kind==="desktop"?"云电脑":"命令与开发沙箱";
   const repeated = health.instances.filter(v => v.kind === i.kind).length > 1;
   return instanceLabels[i.kind] + (repeated ? " · " + i.port : "");
 }
 
 function scoped(path, member = accountScope()) {
-  return member ? "i/" + member.port + "/" + path : path;
+  return member && !health?.shared_control ? "i/" + member.port + "/" + path : path;
 }
 
 function ownerFor(profileId) {
@@ -826,7 +827,7 @@ async function scheduledOverview() {
       slot.append(card(status));
       return slot;
     });
-    openPanel("管理配额",element("small","分别调整各类任务的资源上限。"),...cards);
+    openPanel("管理配额",element("small",health.shared_control?"沙箱、云电脑和预热实例共用此配额。资源回收完成后，名额会自动恢复。":"分别调整各类任务的资源上限。"),...cards);
   }
   const capacity=summary.complete===false ?
     group("box capacity",element("h2","总配额暂不可用"),element("p","仅显示已连接服务的任务。"),button("查看可用服务配额",allocations)):

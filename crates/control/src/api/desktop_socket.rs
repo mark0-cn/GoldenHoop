@@ -46,7 +46,11 @@ async fn current(
         .scoped_desktop_binding(binding.workspace_id, resources)
         .await
         .is_ok_and(|b| b == binding)
-        && app.store.worker().await.is_ok_and(|w| w.id == worker_id)
+        && app
+            .store
+            .worker_for_profile("local-firecracker")
+            .await
+            .is_ok_and(|w| w.id == worker_id)
 }
 
 async fn dial(
@@ -106,7 +110,7 @@ pub(super) async fn connect(
     app.desktop_browser
         .as_ref()
         .ok_or_else(super::desktop::unavailable)?;
-    let worker = app.store.worker().await?;
+    let worker = app.store.worker_for_profile("local-firecracker").await?;
     if !worker.profiles.iter().any(|p| {
         p.id == "local-firecracker"
             && p.placement == Placement::Local

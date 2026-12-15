@@ -23,6 +23,42 @@ core,service=module("cluster"),module("cluster_service")
 
 
 class ServiceChecks(unittest.TestCase):
+    @unittest.skipUnless(os.name=="posix","Linux file ownership")
+    def test_shared_control_pins_both_worker_roles_and_one_api(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory).resolve()
+            ident=str(uuid4())
+            digest="a"*64
+            image="sha256:"+digest
+            spec=dict(bind="127.0.0.1:17893",tokenFile="/private/login",metadataUrlFile="/private/pg",workerConfig="/private/worker")
+            def put(name,content):
+                p=root/name
+                p.write_text(json.dumps(content))
+                p.chmod(0o600)
+                spec[name]=str(p)
+            put("controlConfig",dict(installation=ident,images={"local-firecracker":image}))
+            put("firecrackerConfig",dict(installation_id=ident,image=image,desktop_rootfs_sha256=digest))
+            put("desktopPlacement",dict(scope=dict(installation=ident,eligibleNodes={"node":str(uuid4())}),node="node"))
+            put("desktopAssets",{})
+            plan={"backend":"gvisor","installation_id":ident}
+            checked=service.shared_control(core,spec,plan)
+            self.assertEqual(set(checked["control_files"]),service.SHARED_FILES)
+            api,worker=service.commands("goldenhoopd",spec)
+            node=service.node_command("goldenhoopd",spec)
+            self.assertIn("--control-config",api)
+            for child in (worker,node):
+                self.assertEqual(child[:3],api[:3])
+                self.assertIn("--shared-worker",child)
+                self.assertNotIn("--token-file",child)
+            self.assertIn("firecracker",node)
+            self.assertIn("kubernetes",worker)
+            put("firecrackerConfig",dict(installation_id=str(uuid4()),image=image,desktop_rootfs_sha256=digest))
+            with self.assertRaises(ValueError):
+                service.shared_control(core,spec,plan)
+            del spec["desktopPlacement"]
+            with self.assertRaises(ValueError):
+                service.shared_control(core,spec,plan)
+
     def test_node_observer_is_scoped_to_the_reviewed_server(self):
         self.assertEqual(service.observer_environment(core,{},{}),{})
         spec={"clusterUid":str(uuid4()),"nodeObserverDir":"/private/node-observer"}

@@ -15,7 +15,7 @@ access_links() {
     else
         say '登录时使用所选实例的 API 令牌。'
     fi
-    say '各实例的独立入口'
+    if ! grep -q '^control ' <<<"$report"; then say '各实例的独立入口'; fi
     tail -n +3 <<<"$report" | grep -v '^admin ' || true
     certificate=$(awk '$1 == "SHA256" {print $2}' <<<"$report")
     say "公钥证书  /opt/goldenhoop-access/server.cer    SHA256  $certificate"
@@ -79,12 +79,18 @@ https_setup() {
     if [[ -n $systemd_port ]]; then services+=("sandbox:$systemd_port"); files+=(/etc/goldenhoop/bootstrap-token); fi
     while read -r p token; do
         [[ -n $p ]] || continue
-        services+=("cluster:$p"); files+=("$token")
+        if [[ -f ${token%/*}/control.json ]]; then services+=("control:$p")
+        else services+=("cluster:$p"); fi
+        files+=("$token")
     done < <(cluster_connections)
     (("${#services[@]}" > 0)) || fail '没有已就绪的服务。请先在管理中心检查服务状态。'
     if ((${#services[@]} > 1)); then
         for p in "${!services[@]}"; do items+=("$((p+2)) ${services[p]}"); done
-        choose '选择要接入的服务' '1 全部就绪服务，共用一个 HTTPS 入口' "${items[@]}" '0 返回'
+        if [[ " ${services[*]} " == *" control:"* ]]; then
+            choose '选择要接入的服务' "${items[@]}" '0 返回'
+        else
+            choose '选择要接入的服务' '1 全部就绪服务，共用一个 HTTPS 入口' "${items[@]}" '0 返回'
+        fi
         [[ $REPLY != 0 ]] || return 0
         if [[ $REPLY == 1 ]]; then
             say '统一管理员可以管理全部选中实例。原有令牌的权限保持不变。'

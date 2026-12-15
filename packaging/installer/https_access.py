@@ -88,12 +88,14 @@ def instances(values):
     for item in values:
         kind, raw = item.split(":", 1)
         port = int(raw)
-        need(kind in ("desktop", "cluster", "sandbox") and 1024 <= port <= 65535 and port not in seen,
+        need(kind in ("desktop", "cluster", "sandbox", "control") and 1024 <= port <= 65535 and port not in seen,
              "Expected distinct local service ports")
         seen.add(port)
         out.append(dict(kind=kind, port=port))
     need(1 <= len(out) <= 32, "No verified local service")
-    return sorted(out, key=lambda i: ({"cluster":0, "sandbox":1, "desktop":2}[i["kind"]], i["port"]))
+    need(len(out)==1 or not any(i["kind"]=="control" for i in out),
+         "The shared control API must be the only HTTPS target")
+    return sorted(out, key=lambda i: ({"control":0,"cluster":0, "sandbox":1, "desktop":2}[i["kind"]], i["port"]))
 
 
 def url(bind):
@@ -357,7 +359,7 @@ def verify(folder):
             for instance in c["instances"]:
                 con = http.client.HTTPSConnection(addr, int(port), context=context, timeout=4)
                 try:
-                    con.request("GET",f"/i/{instance['port']}/livez")
+                    con.request("GET","/livez" if instance["kind"]=="control" else f"/i/{instance['port']}/livez")
                     resp = con.getresponse()
                     need(resp.status == 204, "HTTPS service did not pass the liveness check")
                 finally:
@@ -388,6 +390,9 @@ def configure(args):
     client = str(private_network(args.client))
     need(args.port in (443,8443,9443), "Unsupported HTTPS port")
     endpoints = instances(args.services)
+    if endpoints[0]["kind"]=="control":
+        need(not args.tokens and not args.kubernetes_inventory and not args.retain_admin,
+             "Configure the shared administrator login on the control API only")
     need(not args.retain_admin or args.tokens, "Retaining a login requires unified mode")
     protected(ROOT.parent,folder=True)
     protected(UNIT.parent,folder=True)
@@ -495,6 +500,9 @@ def report(folder):
         print("admin",ROOT/"admin-token")
     for instance in config["instances"]:
         port=instance["port"]
+        if instance["kind"]=="control":
+            print("control",origin+"/console/")
+            continue
         print(instance["kind"],f"{origin}/i/{port}/console/" + ("#workspaces" if instance["kind"]=="desktop" else ""))
 
 

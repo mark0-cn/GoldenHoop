@@ -69,7 +69,7 @@ fn child_authorization(
     Ok(header)
 }
 
-fn bearer(headers: &HeaderMap) -> Option<&str> {
+pub(super) fn bearer(headers: &HeaderMap) -> Option<&str> {
     let mut all = headers.get_all(header::AUTHORIZATION).iter();
     let (scheme, token) = all.next()?.to_str().ok()?.split_once(' ')?;
     (all.next().is_none()
@@ -228,7 +228,7 @@ impl Unified {
         if failed { Err(UNAVAILABLE) } else { Ok(()) }
     }
 
-    pub(in crate::gateway) async fn reconcile_grants(self) {
+    pub(crate) async fn reconcile_grants(self) {
         loop {
             if self.drain_grants(None).await.is_err() {
                 eprintln!("member revocations pending, will retry");

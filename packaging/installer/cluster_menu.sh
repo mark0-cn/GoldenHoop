@@ -198,6 +198,10 @@ cluster_online() {
     else
         ask '专用工作负载命名空间（回车用 goldenhoop）：'; ns=${REPLY:-goldenhoop}
     fi
+    if [[ -n ${3:-} && $3 =~ ^cluster-[0-9a-f]{20}$ ]] &&
+       python3 -IB -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1]))["identity"].get("shared_control") else 1)' "$installer_root/$3/owner.json"; then
+        local_mode=scheduled
+    fi
     case $local_mode in
       docker) docker_preview
               say "本机：Docker/gVisor，127.0.0.1:18080，保留 $docker_home 中的凭据与数据。";;
@@ -207,6 +211,8 @@ cluster_online() {
     esac
     if [[ $local_mode == scheduled ]]; then
         desktop_check
+        args+=(--shared-control)
+        say '沙箱与云电脑共用一个 API、一份 PostgreSQL 数据和一套配额。'
         say 'Kubernetes 将调度每个沙箱、云电脑启动和恢复。此服务器需要 KVM、systemd 254+ 和 cgroup v2。'
         choose '选择开发环境' '1 基础命令环境和云电脑' '2 同时加载受信任的开发环境归档' '0 返回'
         [[ $REPLY != 0 ]] || return 0
@@ -245,14 +251,13 @@ cluster_online() {
     if [[ -n $catalog_dir ]]; then
         python3 -IB "$scratch/cluster_bootstrap.py" --stage-environments "$catalog_dir" "$scratch"
     fi
-    if [[ $local_mode == scheduled ]]; then fetch_assets "$desktop"; fi
+    if [[ $local_mode == scheduled ]]; then
+        fetch_assets "$desktop"
+        mkdir -p "$scratch/desktop"
+        tar --no-same-owner -xzf "$scratch/$desktop" -C "$scratch/desktop"
+    fi
     phase '部署集群服务并验证沙箱'
     python3 -IB "$scratch/cluster_bootstrap.py" "$mode" "${args[@]}" --apply --assets "$scratch" --bundle "$scratch/complete-kube"
-    if [[ $local_mode == scheduled ]]; then
-        phase '登记 Kubernetes 桌面节点并验证休眠能力'
-        python3 -IB "$scratch/cluster_bootstrap.py" --prepare-desktop-node
-        desktop_install scheduled approved
-    fi
     cluster_applied=yes
     if [[ $menu_version == 4 ]]; then
         phase '集群验证完成'

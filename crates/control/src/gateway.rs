@@ -1,7 +1,7 @@
 //! TLS entry point for explicitly registered loopback installations. A
 //! dedicated administrator login can access the configured set. Direct
 //! installation credentials are never valid for cross-instance requests.
-mod unified;
+use crate::plane as unified;
 use axum::{
     Json, Router,
     body::Body,
@@ -34,28 +34,29 @@ use tokio_rustls::{
 };
 use tower::ServiceExt;
 
-type Error = Box<dyn std::error::Error>;
-const FORBIDDEN: StatusCode = StatusCode::FORBIDDEN;
-const OFFLINE: StatusCode = StatusCode::BAD_GATEWAY;
-const START: Duration = Duration::from_secs(10);
+pub(crate) type Error = Box<dyn std::error::Error>;
+pub(crate) const FORBIDDEN: StatusCode = StatusCode::FORBIDDEN;
+pub(crate) const OFFLINE: StatusCode = StatusCode::BAD_GATEWAY;
+pub(crate) const START: Duration = Duration::from_secs(10);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Config {
-    bind: SocketAddrV4,
-    clients: Vec<Ipv4Net>,
-    instances: Vec<Instance>,
+pub(crate) struct Config {
+    pub(crate) bind: SocketAddrV4,
+    pub(crate) clients: Vec<Ipv4Net>,
+    pub(crate) instances: Vec<Instance>,
     #[serde(default)]
-    unified: Option<unified::Unified>,
+    pub(crate) unified: Option<unified::Unified>,
     #[serde(skip)]
-    live: Option<goldenhoop_control::interactive::Hub>,
+    pub(crate) live: Option<goldenhoop_control::interactive::Hub>,
     #[serde(skip)]
-    dev: Option<unified::development::Hub>,
+    pub(crate) dev: Option<unified::development::Hub>,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
-enum Kind {
+pub(crate) enum Kind {
+    Control,
     Cluster,
     Desktop,
     Sandbox,
@@ -63,9 +64,9 @@ enum Kind {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Instance {
-    kind: Kind,
-    port: u16,
+pub(crate) struct Instance {
+    pub(crate) kind: Kind,
+    pub(crate) port: u16,
 }
 
 impl Config {
@@ -88,6 +89,11 @@ impl Config {
                 .any(|i| i.port < 1024 || !ports.insert(i.port))
         {
             return Err("expected a private HTTPS address, private client networks and unique local API ports".into());
+        }
+        if self.instances.iter().any(|i| i.kind == Kind::Control)
+            && (self.instances.len() != 1 || self.unified.is_some())
+        {
+            return Err("a control plane must be the sole gateway target".into());
         }
         if let Some(group) = &self.unified {
             group.validate(self)?;
@@ -179,6 +185,39 @@ impl Config {
             }
         }
         let path = req.uri().path().to_owned();
+        if let [target] = self.instances.as_slice()
+            && target.kind == Kind::Control
+        {
+            // No credentials, worker inventory, placement or database at this edge.
+            if path.starts_with("/i/")
+                || path.starts_with("/internal/")
+                || req.headers().contains_key("x-goldenhoop-grant")
+            {
+                return Err(FORBIDDEN);
+            }
+            if matches!(path.as_str(), "/" | "/console") {
+                return Ok(Redirect::temporary("/console/").into_response());
+            }
+            if path == "/console/instances.json" {
+                return Ok((
+                    [(header::CACHE_CONTROL, "no-store")],
+                    Json(serde_json::json!({"unified":true})),
+                )
+                    .into_response());
+            }
+            let parts = path.trim_start_matches('/').split('/').collect::<Vec<_>>();
+            if let ["v1", "sandboxes", id, "interactive-previews", rest @ ..] = parts.as_slice() {
+                return unified::shared::preview(
+                    self.live.as_ref().ok_or(OFFLINE)?,
+                    req.map(Body::new),
+                    target.port,
+                    id,
+                    rest,
+                )
+                .await;
+            }
+            return forward(req.map(Body::new), target, limit, None, false).await;
+        }
         if let Some(group) = &self.unified
             && !path.starts_with("/i/")
         {
@@ -339,7 +378,9 @@ fn scope_cookie(headers: &mut HeaderMap, port: u16) -> Result<(), StatusCode> {
     Ok(())
 }
 
-async fn open(port: u16) -> Result<hyper::client::conn::http1::SendRequest<Body>, StatusCode> {
+pub(crate) async fn open(
+    port: u16,
+) -> Result<hyper::client::conn::http1::SendRequest<Body>, StatusCode> {
     let addr = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
     let stream = timeout(START, TcpStream::connect(addr))
         .await
@@ -355,13 +396,18 @@ async fn open(port: u16) -> Result<hyper::client::conn::http1::SendRequest<Body>
     Ok(sender)
 }
 
-async fn forward(
+pub(crate) async fn forward(
     mut req: Request<Body>,
     instance: &Instance,
     limit: Arc<Semaphore>,
     member: Option<&unified::Member>,
     scoped: bool,
 ) -> Result<Response, StatusCode> {
+    if let Some(m) = member
+        && m.direct.is_some()
+    {
+        return m.direct_request(req).await;
+    }
     let addr = SocketAddrV4::new(Ipv4Addr::LOCALHOST, instance.port);
     let has_origin = req.headers().contains_key(header::ORIGIN);
     let websocket = req.headers().contains_key(header::UPGRADE);
@@ -398,7 +444,7 @@ async fn forward(
         header::HOST,
         HeaderValue::from_str(&addr.to_string()).map_err(|_| OFFLINE)?,
     );
-    if has_origin && instance.kind == Kind::Desktop {
+    if has_origin && matches!(instance.kind, Kind::Desktop | Kind::Control) {
         req.headers_mut().insert(
             header::ORIGIN,
             HeaderValue::from_str(&format!("http://{addr}")).map_err(|_| OFFLINE)?,

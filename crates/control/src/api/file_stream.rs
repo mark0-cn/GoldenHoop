@@ -77,10 +77,10 @@ impl Transfer {
     ) -> Result<reqwest::RequestBuilder, ApiError> {
         worker_request(
             &self.app,
+            &self.app.store.worker_for_sandbox(self.sandbox).await?,
             method,
             &format!("internal/file-chunks/{}/{}/{offset}", self.sandbox, self.id),
         )
-        .await
     }
 
     async fn write(

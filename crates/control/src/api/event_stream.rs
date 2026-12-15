@@ -170,15 +170,27 @@ async fn listen(app: AppState) {
 }
 
 async fn receive_hints(app: &App) -> Option<()> {
-    let mut response = worker_request(app, reqwest::Method::POST, "internal/execution-updates")
-        .await
-        .ok()?
-        .timeout(Duration::from_secs(60))
-        .send()
-        .await
-        .ok()?
-        .error_for_status()
-        .ok()?;
+    let workers = app.store.registered_workers().await.ok()?;
+    let streams = workers
+        .into_iter()
+        .map(|worker| Box::pin(worker_hints(app, worker)));
+    futures_util::future::select_all(streams).await;
+    Some(())
+}
+async fn worker_hints(app: &App, worker: goldenhoop_store::WorkerRegistration) -> Option<()> {
+    let mut response = worker_request(
+        app,
+        &worker,
+        reqwest::Method::POST,
+        "internal/execution-updates",
+    )
+    .ok()?
+    .timeout(Duration::from_secs(60))
+    .send()
+    .await
+    .ok()?
+    .error_for_status()
+    .ok()?;
     // HTTP frames do not necessarily align with the fixed-size UUID records.
     let mut frame = [0_u8; 16];
     let mut used = 0;

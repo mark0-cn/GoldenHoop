@@ -1,15 +1,35 @@
-//! A single administrative view over independently authorized local services.
-//! Route creates by pinned runtime, and existing resources by their actual
-//! owner. A missing or ambiguous lookup must never trigger a second write.
+//! Control API for project policy, environment planning and desktop lifecycle.
+//! The shared installation dispatches native routes in-process. Federated
+//! deployments use independently authenticated, installation-pinned members.
 mod activity;
 pub(super) mod development;
 mod keys;
 mod live;
 mod scheduling;
-use super::*;
+pub(crate) mod shared;
+use crate::gateway::{Config, Error, FORBIDDEN, Instance, Kind, OFFLINE, START, forward, open};
+use axum::{
+    Json, Router,
+    body::Body,
+    http::{HeaderMap, HeaderValue, Method, Request, StatusCode, Uri, header},
+    response::{IntoResponse, Response},
+};
 use goldenhoop_control::http::BearerAuth;
+use hyper::body::Incoming;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::{
+    collections::HashSet,
+    net::{Ipv4Addr, SocketAddrV4},
+    path::Path,
+    sync::Arc,
+    time::Duration,
+};
+#[cfg(test)]
+use tokio::net::TcpListener;
+use tokio::{net::TcpStream, sync::Semaphore, time::timeout};
+use tower::ServiceExt;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -50,6 +70,8 @@ pub(super) struct Member {
     authorization: HeaderValue,
     #[serde(skip)]
     reads: IdleReads,
+    #[serde(skip)]
+    pub(super) direct: Option<Router>,
 }
 
 fn login<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BearerAuth, D::Error> {
@@ -171,6 +193,19 @@ impl Member {
                 HeaderValue::from_str(&grant.unwrap_or_else(Uuid::new_v4).to_string())
                     .map_err(|_| OFFLINE)?,
             );
+        }
+        if self.direct.is_some() {
+            let res = self.direct_request(req).await?;
+            if !res.status().is_success() {
+                return Err(res.status());
+            }
+            if res.status() == StatusCode::NO_CONTENT {
+                return serde_json::from_value(Value::Null).map_err(|_| OFFLINE);
+            }
+            let body = axum::body::to_bytes(res.into_body(), MAX_JSON)
+                .await
+                .map_err(|_| OFFLINE)?;
+            return serde_json::from_slice(&body).map_err(|_| OFFLINE);
         }
         // A sender cannot reconnect. Only the same installation-verified TCP stream
         // can skip the extra identity probe. Authentication still runs on each call.
@@ -397,7 +432,9 @@ impl Unified {
         if pools.is_empty() {
             return Err(UNAVAILABLE);
         }
-        let quota = if missing.is_empty() {
+        let quota = if self.members.len() == 1 && self.members[0].direct.is_some() {
+            pools[0].clone()
+        } else if missing.is_empty() {
             quota_total(pools.clone())?
         } else {
             Value::Null
@@ -487,10 +524,9 @@ impl Unified {
                 report.add(&p, quota.as_ref().map(|q| &q.available), &names);
             }
         }
-        let desktop = config
-            .instances
-            .iter()
-            .any(|i| i.kind == Kind::Desktop && self.member(i.port).is_some());
+        let desktop = config.instances.iter().any(|i| {
+            matches!(i.kind, Kind::Desktop | Kind::Control) && self.member(i.port).is_some()
+        });
         let mut report = report.finish(desktop);
         if config.dev.is_some() {
             let allowed = self.dev_permit(true, development::Network::Offline).is_ok();

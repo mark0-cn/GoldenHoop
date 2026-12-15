@@ -1,4 +1,4 @@
-//! Gateway-owned development sessions. Computation always goes through the
+//! Development sessions owned by the control API. Computation always goes through the
 //! authenticated environment scheduler. No workspace code runs on the gateway.
 use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -11,7 +11,7 @@ mod checkpoint;
 mod network;
 mod policy;
 mod resize;
-pub(in crate::gateway) use catalog::Hub;
+pub(crate) use catalog::Hub;
 use catalog::MAX_ARCHIVE;
 const CONFLICT: StatusCode = StatusCode::CONFLICT;
 #[derive(Debug)]

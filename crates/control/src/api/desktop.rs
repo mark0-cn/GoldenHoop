@@ -51,9 +51,10 @@ pub(super) async fn enroll(
         .into());
     }
     app.desktop_browser.as_ref().ok_or_else(unavailable)?;
-    let worker = app.store.worker().await?;
-    let verified: WorkspaceDesktop = worker_call(
+    let worker = app.store.worker_for_profile("local-firecracker").await?;
+    let verified: WorkspaceDesktop = call_selected(
         &app,
+        &worker,
         &format!("/internal/desktop-enroll/{id}/{}", worker.id),
         &(),
     )

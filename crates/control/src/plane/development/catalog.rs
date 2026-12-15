@@ -1,16 +1,14 @@
-//! Private per-installation workspace catalog. Only the gateway opens this database.
+//! Development catalog in the API store. Federated legacy gateways retain their separate file.
 //! Archives are opaque bytes, unpacked exclusively by a new unprivileged workload.
 use super::*;
-use sqlx::{
-    SqlitePool,
-    sqlite::{SqliteConnectOptions, SqlitePoolOptions},
-};
+use sqlx::{AnyPool, any::AnyPoolOptions};
 use std::sync::Mutex;
 
 pub(super) const MAX_ARCHIVE: usize = 256 * 1024 * 1024;
 const MAX_TOTAL: i64 = 8 * 1024 * 1024 * 1024;
-pub(in crate::gateway) struct Hub {
-    pub(super) db: SqlitePool,
+pub(crate) struct Hub {
+    pub(super) db: AnyPool,
+    postgres: bool,
     pub(super) locks: [tokio::sync::Mutex<()>; 64],
     pub(super) copies: Semaphore,
     pub(super) relays: Mutex<std::collections::HashMap<Uuid, tokio::sync::watch::Sender<()>>>,
@@ -20,11 +18,7 @@ pub(in crate::gateway) struct Hub {
 }
 
 impl Hub {
-    pub(in crate::gateway) async fn start(
-        path: &Path,
-        group: Uuid,
-        bind: Ipv4Addr,
-    ) -> Result<Self, Error> {
+    pub(crate) async fn start(path: &Path, group: Uuid, bind: Ipv4Addr) -> Result<Self, Error> {
         let file = path.with_extension("development.sqlite");
         if file == path {
             return Err("workspace database conflicts with routing metadata".into());
@@ -55,31 +49,50 @@ impl Hub {
                 return Err("invalid workspace database owner, link count or mode".into());
             }
         }
-        let db = SqlitePoolOptions::new()
+        sqlx::any::install_default_drivers();
+        let url = reqwest::Url::from_file_path(file.canonicalize()?)
+            .map_err(|_| "invalid development path")?;
+        let db = AnyPoolOptions::new()
             .max_connections(3)
-            .connect_with(
-                SqliteConnectOptions::new()
-                    .filename(&file)
-                    .foreign_keys(true)
-                    .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
-                    .busy_timeout(Duration::from_secs(10)),
-            )
+            .after_connect(|conn, _| {
+                Box::pin(async move {
+                    sqlx::raw_sql(
+                        "PRAGMA foreign_keys=ON;PRAGMA busy_timeout=10000;PRAGMA journal_mode=WAL;",
+                    )
+                    .execute(conn)
+                    .await?;
+                    Ok(())
+                })
+            })
+            .connect(&format!("sqlite://{}?mode=rw", url.path()))
             .await?;
+        let hub = Self::from_db(db, false, bind)?;
+        hub.initialize_sqlite(group).await?;
+        Ok(hub)
+    }
+    pub(crate) fn shared(store: &goldenhoop_store::Store, bind: Ipv4Addr) -> Result<Self, Error> {
+        Self::from_db(store.development_catalog()?, true, bind)
+    }
+    fn from_db(db: AnyPool, postgres: bool, bind: Ipv4Addr) -> Result<Self, Error> {
         let floor =
             goldenhoop_egress::ProtectedDestinations::new(goldenhoop_egress::DestinationScope {
                 control_addresses: vec![bind.into()],
                 ..Default::default()
             })
             .map_err(|_| "invalid development gateway address")?;
-        let hub = Self {
+        Ok(Self {
             db,
+            postgres,
             locks: std::array::from_fn(|_| tokio::sync::Mutex::new(())),
             copies: Semaphore::new(2),
             relays: Default::default(),
             policies: Default::default(),
             connections: Arc::new(Semaphore::new(64)),
             floor: Arc::new(floor),
-        };
+        })
+    }
+    async fn initialize_sqlite(&self, group: Uuid) -> Result<(), Error> {
+        let hub = self;
         sqlx::raw_sql("CREATE TABLE IF NOT EXISTS identity(id INTEGER PRIMARY KEY CHECK(id=1),installation TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS workspaces(id TEXT PRIMARY KEY,owner TEXT NOT NULL,name TEXT NOT NULL,sandbox TEXT UNIQUE,record TEXT NOT NULL,UNIQUE(owner,name));
  CREATE TABLE IF NOT EXISTS revisions(id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,version INTEGER NOT NULL,sha TEXT NOT NULL,created TEXT NOT NULL,archive BLOB NOT NULL,PRIMARY KEY(id,version));").execute(&hub.db).await?;
@@ -93,11 +106,11 @@ impl Hub {
         if saved != group.to_string() {
             return Err("workspace installation identity mismatch".into());
         }
-        Ok(hub)
+        Ok(())
     }
     pub(super) async fn list(&self, owner: Uuid) -> Result<Vec<Workspace>, Fault> {
         let rows: Vec<String> =
-            sqlx::query_scalar("SELECT record FROM workspaces WHERE owner=? ORDER BY name")
+            sqlx::query_scalar("SELECT record FROM workspaces WHERE owner=$1 ORDER BY name")
                 .bind(owner.to_string())
                 .fetch_all(&self.db)
                 .await?;
@@ -105,7 +118,7 @@ impl Hub {
     }
     pub(super) async fn read(&self, owner: Uuid, id: Uuid) -> Result<Workspace, Fault> {
         let raw: Option<String> =
-            sqlx::query_scalar("SELECT record FROM workspaces WHERE id=? AND owner=?")
+            sqlx::query_scalar("SELECT record FROM workspaces WHERE id=$1 AND owner=$2")
                 .bind(id.to_string())
                 .bind(owner.to_string())
                 .fetch_optional(&self.db)
@@ -118,7 +131,7 @@ impl Hub {
     }
     pub(super) async fn attached(&self, sid: Uuid) -> Result<Option<Workspace>, Fault> {
         let raw: Option<String> =
-            sqlx::query_scalar("SELECT record FROM workspaces WHERE sandbox=?")
+            sqlx::query_scalar("SELECT record FROM workspaces WHERE sandbox=$1")
                 .bind(sid.to_string())
                 .fetch_optional(&self.db)
                 .await?;
@@ -129,7 +142,7 @@ impl Hub {
             return Err(Fault::conflict("Workspace limit reached"));
         }
         let changed =
-            sqlx::query("INSERT OR IGNORE INTO workspaces(id,owner,name,record) VALUES(?,?,?,?)")
+            sqlx::query("INSERT INTO workspaces(id,owner,name,record) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING")
                 .bind(w.id.to_string())
                 .bind(w.owner.to_string())
                 .bind(&w.settings.name)
@@ -154,27 +167,28 @@ impl Hub {
         Ok(w.clone())
     }
     pub(super) async fn update(&self, w: &Workspace) -> Result<(), Fault> {
-        let rows = sqlx::query("UPDATE workspaces SET sandbox=?,record=? WHERE id=? AND owner=?")
-            .bind(w.sandbox.map(|s| s.to_string()))
-            .bind(encode(w)?)
-            .bind(w.id.to_string())
-            .bind(w.owner.to_string())
-            .execute(&self.db)
-            .await?
-            .rows_affected();
+        let rows =
+            sqlx::query("UPDATE workspaces SET sandbox=$1,record=$2 WHERE id=$3 AND owner=$4")
+                .bind(w.sandbox.map(|s| s.to_string()))
+                .bind(encode(w)?)
+                .bind(w.id.to_string())
+                .bind(w.owner.to_string())
+                .execute(&self.db)
+                .await?
+                .rows_affected();
         if rows != 1 {
             return Err(missing());
         }
         Ok(())
     }
     pub(super) async fn revisions(&self, id: Uuid) -> Result<Vec<Value>, Fault> {
-        let rows:Vec<(i64,String,String,i64)>=sqlx::query_as("SELECT version,sha,created,length(archive) FROM revisions WHERE id=? ORDER BY version DESC")
+        let rows:Vec<(i64,String,String,i64)>=sqlx::query_as("SELECT version,sha,created,CAST(length(archive) AS BIGINT) FROM revisions WHERE id=$1 ORDER BY version DESC")
  .bind(id.to_string()).fetch_all(&self.db).await?;
         Ok(rows.into_iter().map(|(version,sha,created,size)|json!({"version":version,"sha256":sha,"created_at":created,"bytes":size})).collect())
     }
     pub(super) async fn archive(&self, w: &Workspace) -> Result<Vec<u8>, Fault> {
         let (sum, body): (String, Vec<u8>) = sqlx::query_as(
-            "SELECT sha,archive FROM revisions WHERE id=? AND version=? AND length(archive)<=?",
+            "SELECT sha,archive FROM revisions WHERE id=$1 AND version=$2 AND length(archive)<=$3",
         )
         .bind(w.id.to_string())
         .bind(w.version)
@@ -191,7 +205,20 @@ impl Hub {
         if archive.is_empty() || archive.len() > MAX_ARCHIVE {
             return Err(too_large());
         }
-        let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self
+            .db
+            .begin_with(if self.postgres {
+                "BEGIN ISOLATION LEVEL READ COMMITTED"
+            } else {
+                "BEGIN IMMEDIATE"
+            })
+            .await?;
+        if self.postgres {
+            // Serialize the global archive budget and the next version together.
+            sqlx::query("LOCK TABLE revisions IN SHARE ROW EXCLUSIVE MODE")
+                .execute(&mut *tx)
+                .await?;
+        }
         let used: i64 =
             sqlx::query_scalar("SELECT COALESCE(sum(length(archive)),0) FROM revisions")
                 .fetch_one(&mut *tx)
@@ -200,13 +227,13 @@ impl Hub {
             return Err(too_large());
         }
         let version: i64 =
-            sqlx::query_scalar("SELECT COALESCE(MAX(version),0)+1 FROM revisions WHERE id=?")
+            sqlx::query_scalar("SELECT COALESCE(MAX(version),0)+1 FROM revisions WHERE id=$1")
                 .bind(w.id.to_string())
                 .fetch_one(&mut *tx)
                 .await?;
         let now = chrono::Utc::now().to_rfc3339();
         let hash = digest(&archive);
-        sqlx::query("INSERT INTO revisions VALUES(?,?,?,?,?)")
+        sqlx::query("INSERT INTO revisions VALUES($1,$2,$3,$4,$5)")
             .bind(w.id.to_string())
             .bind(version)
             .bind(hash)
@@ -214,14 +241,14 @@ impl Hub {
             .bind(archive)
             .execute(&mut *tx)
             .await?;
-        sqlx::query("DELETE FROM revisions WHERE id=? AND version<=?")
+        sqlx::query("DELETE FROM revisions WHERE id=$1 AND version<=$2")
             .bind(w.id.to_string())
             .bind(version - 3)
             .execute(&mut *tx)
             .await?;
         w.version = version;
         w.saved_at = Some(now);
-        sqlx::query("UPDATE workspaces SET record=? WHERE id=?")
+        sqlx::query("UPDATE workspaces SET record=$1 WHERE id=$2")
             .bind(encode(w)?)
             .bind(w.id.to_string())
             .execute(&mut *tx)
@@ -230,7 +257,7 @@ impl Hub {
         Ok(())
     }
     pub(super) async fn remove(&self, w: &Workspace) -> Result<(), Fault> {
-        let n = sqlx::query("DELETE FROM workspaces WHERE id=? AND owner=? AND sandbox IS NULL")
+        let n = sqlx::query("DELETE FROM workspaces WHERE id=$1 AND owner=$2 AND sandbox IS NULL")
             .bind(w.id.to_string())
             .bind(w.owner.to_string())
             .execute(&self.db)

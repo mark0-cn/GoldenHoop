@@ -13,6 +13,10 @@ fn reference(artifact: &Artifact) -> Option<BlobRef> {
 }
 impl Worker {
     pub async fn sweep_artifacts(self: Arc<Self>, mut shutdown: watch::Receiver<bool>) {
+        // Both roles share the same S3 namespace. Only one may run global GC.
+        if self.store.worker_role() == goldenhoop_store::WorkerRole::DesktopNode {
+            return;
+        }
         loop {
             if *shutdown.borrow() {
                 return;

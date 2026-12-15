@@ -210,6 +210,11 @@ except OSError:
                 self.assertIn('FileDescriptorStorePreserve=yes',u[ctl.MANAGER.format(i)])
                 self.assertIn(('both --agent-image '+agent) if agent else 'firecracker --firecracker-config',u[ctl.WORKER])
                 self.assertNotIn('allow-runc-development',u[ctl.WORKER])
+            manager = ctl.units(src,c["image"],i,scheduled=True,node_only=True)
+            self.assertEqual(set(manager), {ctl.MANAGER.format(i)})
+            self.assertNotIn("goldenhoopd", manager[ctl.MANAGER.format(i)])
+            with self.assertRaises(ValueError):
+                ctl.units(src,c["image"],i,node_only=True)
             cli_units=ctl.units(src,c['image'],i,commands_only=True)
             self.assertIn('--disable-desktop',cli_units[ctl.API])
             for value in ('--desktop-origin','--desktop-assets','GOLDENHOOP_DESKTOP_IMAGE','--agent-image'):

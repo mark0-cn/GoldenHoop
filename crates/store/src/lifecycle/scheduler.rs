@@ -60,7 +60,29 @@ impl Store {
                     (state IN ('pending','uploading','deleting') OR (state IN ('failed','deleted') AND cleanup <> 'complete'))
                 ORDER BY id LIMIT $2",
         };
-        let mut query = sqlx::query_scalar::<_, String>(sql)
+        // Filter before LIMIT: a busy command queue must never starve the
+        // desktop node (or the reverse). Durable rows retain their profile.
+        let scoped;
+        let sql = if self.worker_role() == WorkerRole::Exclusive {
+            sql
+        } else {
+            let (candidates, _) = sql.rsplit_once("ORDER BY").ok_or_else(internal)?;
+            let join = if class == WorkClass::Artifact {
+                "JOIN artifacts a ON a.id=c.id JOIN sandboxes s ON s.id=a.sandbox_id"
+            } else {
+                "JOIN sandboxes s ON s.id=c.id"
+            };
+            let predicate = match self.worker_role() {
+                WorkerRole::Kubernetes => "LIKE 'kubernetes-%'",
+                WorkerRole::DesktopNode => "= 'local-firecracker'",
+                WorkerRole::Exclusive => unreachable!(),
+            };
+            scoped = format!(
+                "WITH candidates(id) AS ({candidates}) SELECT c.id FROM candidates c {join} WHERE json_extract(s.payload,'$.profile') {predicate} ORDER BY c.id LIMIT $2"
+            );
+            &scoped
+        };
+        let mut query = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(sql.to_owned()))
             .bind(after.map(|id| id.to_string()).unwrap_or_default())
             .bind(i64::from(limit));
         if class == WorkClass::Cleanup {

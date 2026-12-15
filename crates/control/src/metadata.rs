@@ -6,7 +6,7 @@ use std::{
 };
 
 use goldenhoop_protocol::{ApiError, ErrorCode};
-use goldenhoop_store::Store;
+use goldenhoop_store::{Store, WorkerRole};
 
 #[derive(clap::Args)]
 pub(crate) struct MetadataOptions {
@@ -62,17 +62,18 @@ impl Metadata {
     pub(crate) async fn open_api(&self) -> Result<Store, Box<dyn Error>> {
         match self {
             Self::Sqlite(path) => Ok(Store::open(path).await?),
-            Self::Postgres(path) => connect_postgres(path, false).await,
+            Self::Postgres(path) => connect_postgres(path, None).await,
         }
     }
 
     pub(crate) async fn open_worker_when_available(
         &self,
         standby: bool,
+        role: WorkerRole,
         directory: Option<&Path>,
     ) -> Result<(Store, Option<File>), Box<dyn Error>> {
         loop {
-            match self.open_worker().await {
+            match self.open_worker(role).await {
                 Err(error)
                     if standby
                         && error
@@ -100,9 +101,15 @@ impl Metadata {
         }
     }
 
-    pub(crate) async fn open_worker(&self) -> Result<(Store, Option<File>), Box<dyn Error>> {
+    pub(crate) async fn open_worker(
+        &self,
+        role: WorkerRole,
+    ) -> Result<(Store, Option<File>), Box<dyn Error>> {
         match self {
             Self::Sqlite(path) => {
+                if role != WorkerRole::Exclusive {
+                    return Err("shared workers require PostgreSQL".into());
+                }
                 let store = Store::open(path).await?;
                 let mut options = OpenOptions::new();
                 options.read(true).write(true).create(true).truncate(false);
@@ -117,7 +124,7 @@ impl Metadata {
                     .map_err(|_| "another worker already owns this local database")?;
                 Ok((store, Some(lock)))
             }
-            Self::Postgres(path) => Ok((connect_postgres(path, true).await?, None)),
+            Self::Postgres(path) => Ok((connect_postgres(path, Some(role)).await?, None)),
         }
     }
 }
@@ -147,7 +154,10 @@ pub(crate) async fn require_local_worker(
 }
 
 #[cfg(feature = "postgres-metadata")]
-async fn connect_postgres(path: &Path, worker: bool) -> Result<Store, Box<dyn Error>> {
+async fn connect_postgres(
+    path: &Path,
+    worker: Option<WorkerRole>,
+) -> Result<Store, Box<dyn Error>> {
     let bytes = goldenhoop_credentials::read_private_config(path)?;
     if bytes.len() > 8192 {
         return Err("PostgreSQL URL file exceeds 8 KiB".into());
@@ -158,15 +168,18 @@ async fn connect_postgres(path: &Path, worker: bool) -> Result<Store, Box<dyn Er
     if url.is_empty() || url.contains(['\r', '\n', '\0']) {
         return Err("invalid PostgreSQL URL file".into());
     }
-    Ok(if worker {
-        Store::open_postgres_worker(url).await?
+    Ok(if let Some(role) = worker {
+        Store::open_postgres_worker_for(url, role).await?
     } else {
         Store::open_postgres(url).await?
     })
 }
 
 #[cfg(not(feature = "postgres-metadata"))]
-async fn connect_postgres(_path: &Path, _worker: bool) -> Result<Store, Box<dyn Error>> {
+async fn connect_postgres(
+    _path: &Path,
+    _worker: Option<WorkerRole>,
+) -> Result<Store, Box<dyn Error>> {
     Err("this binary was built without postgres-metadata".into())
 }
 

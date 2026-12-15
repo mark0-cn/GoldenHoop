@@ -21,6 +21,17 @@ spec.loader.exec_module(access)
 
 
 class Access(unittest.TestCase):
+    def test_shared_ingress_keeps_no_federation_state(self):
+        self.assertEqual(access.instances(["control:17893"]),[{"kind":"control","port":17893}])
+        with self.assertRaises(ValueError):
+            access.instances(["control:17893","desktop:17892"])
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory)
+            (root/"access.json").write_text(json.dumps({"instances":access.instances(["control:17893"])}))
+            unit=access.unit(root).decode()
+            self.assertNotIn("GOLDENHOOP_DATABASE",unit)
+            self.assertNotIn("StateDirectory",unit)
+
     def test_private_networks_only(self):
         for bad in ("0.0.0.0", "127.0.0.1", "::1", "169.254.1.1", "8.8.8.8", "10.1.1.1/8", "10.0.0.0/7"):
             with self.assertRaises(ValueError):

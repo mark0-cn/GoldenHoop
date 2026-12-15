@@ -381,6 +381,9 @@ class Wizard:
             require(all(a["action"] == "keep" for a in actions), "First install the complete scope; service does not create Kubernetes permissions")
             reviewed, spec, _ = service_helper().inspect(sys.modules[__name__], self.service_files, scope, plan)
             plan["service"] = reviewed
+            if reviewed.get("control_plane")=="shared":
+                component["roles"]=["api", "worker --runtime kubernetes --shared-worker",
+                                    "worker --runtime firecracker --shared-worker"]
             if self.backend == "gvisor" and "nodeObserverDir" in spec and reviewed["authenticated_node_routes"] > 1:
                 plan["command_placement"] = self.command_placement(scope, spec, reviewed)
         return plan, rendered
@@ -461,6 +464,9 @@ class Wizard:
             require(reviewed == plan["service"], "Prepared service inputs changed during installation")
             helper.bind(sys.modules[__name__], db, reviewed["metadata_binding"])
             receipt["metadata_bound"] = True
+            if reviewed.get("control_plane")=="shared":
+                receipt.update(control_plane="shared",desktop_supported=True,
+                               authorization="one PostgreSQL authority for gVisor and the scheduled KVM node")
         save(folder / "receipt.json", receipt)
         return receipt
 
@@ -587,7 +593,7 @@ def main(argv=None):
     a = p.parse_args(argv)
     print(PREREQUISITES[a.backend], file=sys.stderr)
     print("One Kubernetes backend per installation. For another backend, provision an independent metadata database, API endpoint, scope and credentials, then rerun.", file=sys.stderr)
-    print("Use an exclusive workload namespace and a CNI enforcing both directions. Desktop is local-only.", file=sys.stderr)
+    print("Use an exclusive workload namespace and a CNI enforcing both directions. Shared desktops require a registered KVM node.", file=sys.stderr)
     if a.role == "service":
         print("Review the external API/worker pair, private loopback endpoint and one metadata binding. "
               "After applying, run --serve-from DIR --service-files FILE under your supervisor. "

@@ -99,6 +99,25 @@ impl Worker {
             firecracker_config,
             kubernetes_config,
         } = runtime;
+        use goldenhoop_store::WorkerRole;
+        let compatible = match store.worker_role() {
+            WorkerRole::Exclusive => true,
+            WorkerRole::Kubernetes => {
+                kubernetes_config.is_some() && firecracker_config.is_none() && agent_image.is_none()
+            }
+            WorkerRole::DesktopNode => {
+                firecracker_config.is_some()
+                    && kubernetes_config.is_none()
+                    && agent_image.is_none()
+                    && std::env::var_os("GOLDENHOOP_DESKTOP_PLACEMENT").is_some()
+            }
+        };
+        if !compatible {
+            return Err(ApiError::new(
+                ErrorCode::InvalidRequest,
+                "worker role and configured runtime must agree",
+            ));
+        }
         if agent_image.is_none() && firecracker_config.is_none() && kubernetes_config.is_none() {
             return Err(ApiError::new(
                 ErrorCode::InvalidRequest,

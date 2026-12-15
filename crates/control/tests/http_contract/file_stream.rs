@@ -6,7 +6,10 @@ use axum::{
     routing::{get, post},
 };
 use goldenhoop_control::InternalFileCall;
-use goldenhoop_protocol::{AgentRequest, AgentResponse, FileTransfer};
+use goldenhoop_protocol::{
+    AgentRequest, AgentResponse, Availability, Capability, CreateSandbox, FileTransfer, Isolation,
+    Placement, RuntimeProfile, SandboxState,
+};
 use goldenhoop_store::WorkerRegistration;
 use sha2::{Digest, Sha256};
 use std::time::Duration;
@@ -14,6 +17,39 @@ use uuid::Uuid;
 
 #[tokio::test]
 async fn slow_downloads_hold_slots_and_mutated_bytes_cannot_finish() {
+    // Private file RPCs resolve their owner from the persisted sandbox profile.
+    let store = Store::memory().await.unwrap();
+    let profile = RuntimeProfile {
+        id: "file-stream".into(),
+        placement: Placement::Local,
+        isolation: Isolation::Gvisor,
+        availability: Availability::Available,
+        capabilities: [
+            Capability::Commands,
+            Capability::Files,
+            Capability::NetworkIsolation,
+        ]
+        .into(),
+        code_languages: Default::default(),
+        max_resources: Default::default(),
+        max_ttl_seconds: 3600,
+        reason: None,
+    };
+    let sandbox = store
+        .create_sandbox(
+            &profile,
+            &CreateSandbox::new(&profile.id, "fixture"),
+            "download",
+        )
+        .await
+        .unwrap()
+        .sandbox
+        .id;
+    for state in [SandboxState::Starting, SandboxState::Running] {
+        let mut saved = store.sandbox(sandbox).await.unwrap();
+        saved.sandbox.state = state;
+        store.observe(saved).await.unwrap();
+    }
     let (send, mut aborted) = tokio::sync::mpsc::channel(16);
     let worker = Router::new()
         .route(
@@ -21,6 +57,7 @@ async fn slow_downloads_hold_slots_and_mutated_bytes_cannot_finish() {
             post(move |Json(call): Json<InternalFileCall>| {
                 let send = send.clone();
                 async move {
+                    assert_eq!(call.sandbox_id, sandbox);
                     match call.request {
                         AgentRequest::Transfer {
                             request: FileTransfer::Download { .. },
@@ -47,20 +84,30 @@ async fn slow_downloads_hold_slots_and_mutated_bytes_cannot_finish() {
             get(|| async { "new" }),
         );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let store = Store::memory().await.unwrap();
     store
         .register_worker(&WorkerRegistration {
             id: Uuid::new_v4(),
             endpoint: format!("http://{}", listener.local_addr().unwrap()),
             token: "private-workspace-test-token-only".into(),
             heartbeat: chrono::Utc::now(),
-            profiles: vec![],
+            profiles: vec![profile],
         })
         .await
         .unwrap();
     let server = tokio::spawn(async move { axum::serve(listener, worker).await.unwrap() });
     let app = api::router(store.clone(), TOKEN).unwrap();
-    let path = format!("/v1/sandboxes/{}/files/content?path=a.bin", Uuid::new_v4());
+    let missing = Request::get(format!(
+        "/v1/sandboxes/{}/files/content?path=a.bin",
+        Uuid::new_v4()
+    ))
+    .header("authorization", format!("Bearer {TOKEN}"))
+    .body(Body::empty())
+    .unwrap();
+    assert_eq!(
+        app.clone().oneshot(missing).await.unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
+    let path = format!("/v1/sandboxes/{sandbox}/files/content?path=a.bin");
     let request = || Request::get(&path).header("authorization", format!("Bearer {TOKEN}"));
     let get = || app.clone().oneshot(request().body(Body::empty()).unwrap());
     let invalid_range = request()

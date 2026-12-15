@@ -48,6 +48,12 @@ impl Worker {
 
     pub(super) async fn reconcile(&self, id: Uuid) -> Result<(), ApiError> {
         let mut stored = self.store.sandbox(id).await?;
+        if !self.store.worker_role().accepts(&stored.sandbox.profile) {
+            return Err(ApiError::new(
+                ErrorCode::Conflict,
+                "sandbox belongs to a different worker role",
+            ));
+        }
         let driver = self
             .drivers
             .get(&stored.sandbox.profile)
