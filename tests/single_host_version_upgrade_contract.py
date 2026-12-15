@@ -92,7 +92,7 @@ def fixture_units(bundle):
 
 class VersionUpgrade(Install):
     baseline_schema = 29
-    candidate_schema = 33
+    candidate_schema = 34
     legacy_startup = True
 
     def directory_layout(self):
