@@ -78,6 +78,7 @@ mod sessions;
 mod snapshots;
 mod templates;
 mod volumes;
+mod workbench;
 
 pub use agent::*;
 pub use artifacts::*;
@@ -96,3 +97,4 @@ pub use sessions::*;
 pub use snapshots::*;
 pub use templates::*;
 pub use volumes::*;
+pub use workbench::*;

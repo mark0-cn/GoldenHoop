@@ -1,0 +1,528 @@
+//! Admission for the unified sandbox workbench.
+use super::*;
+use goldenhoop_protocol::{
+    Availability, LaunchSandbox, SandboxBinding, SandboxPersistence as Keep,
+};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Action {
+    action: String,
+    generation: u64,
+    sandbox_id: Option<Uuid>,
+    #[serde(default)]
+    discard_unsaved: bool,
+}
+
+impl Workspace {
+    fn binding(&self, state: &str) -> SandboxBinding {
+        SandboxBinding {
+            id: self.id,
+            sandbox_id: self.sandbox,
+            generation: self.generation,
+            desktop_workspace_id: if self.settings.display.is_some() {
+                self.sandbox
+            } else {
+                None
+            },
+            name: self.settings.name.clone(),
+            environment: self.settings.environment.clone(),
+            desktop: self.settings.display.is_some(),
+            persistence: if self.settings.memory {
+                Keep::Memory
+            } else if self.settings.temporary {
+                Keep::Temporary
+            } else {
+                Keep::Files
+            },
+            state: state.into(),
+            startup_execution: self.startup_execution,
+        }
+    }
+    fn from_launch(owner: Uuid, req: LaunchSandbox) -> Result<Self, Fault> {
+        let memory = req.persistence == Keep::Memory;
+        let id = Uuid::new_v4();
+        let name = if req.name.is_empty() {
+            format!("{}-{}", req.environment, &id.simple().to_string()[..8])
+        } else {
+            req.name
+        };
+        let display = if req.desktop {
+            Some(req.resolution.unwrap_or_else(|| "1280x720".into()))
+        } else {
+            if req.resolution.is_some() || memory {
+                return Err(invalid());
+            }
+            None
+        };
+        if (!memory && (req.idle_seconds.is_some() || req.retention_seconds.is_some()))
+            || (req.network != Network::Allowlist && !req.allow_hosts.is_empty())
+            || req.allow_hosts.len() > 128
+        {
+            return Err(invalid());
+        }
+        let settings = Settings {
+            name,
+            environment: req.environment,
+            network: req.network,
+            cpu_millis: req.cpu_millis.unwrap_or(if memory { 1000 } else { 2000 }),
+            memory_mib: req.memory_mib.unwrap_or(if memory { 512 } else { 2048 }),
+            ttl_seconds: req
+                .ttl_seconds
+                .unwrap_or(if memory { 1200 } else { lifetime() }),
+            variables: req.variables,
+            template_variables: req.template_variables,
+            startup: req.startup,
+            working_directory: req.working_directory.unwrap_or_else(|| {
+                if memory {
+                    "/workspace".into()
+                } else {
+                    settings::project_dir()
+                }
+            }),
+            labels: req.labels,
+            temporary: req.persistence == Keep::Temporary,
+            memory,
+            display,
+            idle_seconds: req.idle_seconds.unwrap_or(0),
+            retention_seconds: req.retention_seconds.unwrap_or(0),
+        };
+        if memory
+            && (settings.environment != "base"
+                || settings.network != Network::Offline
+                || !settings.cpu_millis.is_multiple_of(1000)
+                || settings.memory_mib != 512
+                || settings.working_directory != "/workspace"
+                || req.workspace_mib.is_some()
+                || settings.ttl_seconds > 1200
+                || settings.idle_seconds != 0
+                    && !(30..=settings.ttl_seconds.saturating_sub(120))
+                        .contains(&u64::from(settings.idle_seconds))
+                || !matches!(settings.retention_seconds, 0 | 86400 | 604800))
+        {
+            return Err(Fault(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Hibernation requires a compatible offline desktop and its fixed resource limits",
+            ));
+        }
+        if req
+            .workspace_mib
+            .is_some_and(|size| size == 0 || u64::from(size) > settings.memory_mib.min(4096))
+        {
+            return Err(invalid());
+        }
+        let mut w = Self::new(owner, settings);
+        w.id = id;
+        w.retained_workspace_mib = req.workspace_mib;
+        w.original_lease = Some(w.lease);
+        for name in req.allow_hosts {
+            let name = policy::domain(&name)?;
+            if !policy::DEFAULTS.contains(&name) {
+                w.extra_hosts.insert(name);
+            }
+        }
+        Ok(w)
+    }
+}
+
+impl Unified {
+    /// The catalog lists verified operator choices. Clients never choose a
+    /// node, fabricate a profile, or infer graphical support from a name.
+    async fn sandbox_catalog(&self, config: &Config) -> Result<Response, Fault> {
+        self.dev_permit(false, Network::Offline)?;
+        let hub = config.dev.as_ref().ok_or_else(missing)?;
+        let member = self.dev_member()?;
+        let profiles = self
+            .store()?
+            .runtime_profiles()
+            .await
+            .map_err(|_| internal())?;
+        let ready = |id: &str| {
+            profiles
+                .iter()
+                .find(|p| p.id == id && p.availability == Availability::Available)
+        };
+        let desktop = ready("local-firecracker").filter(|p| {
+            p.capabilities
+                .contains(&goldenhoop_protocol::Capability::MemorySnapshot)
+        });
+        let command = ready(self.catalog_profile());
+        let options=self.dev_envs()?.into_iter().map(|name|{
+            let paired=hub.displays.contains(&name) && command.is_some();
+            json!({"name":name,"ready":command.is_some(),"desktop":paired,
+                "hibernate":name=="base" && desktop.is_some(),"online_resize": name!="base" && member.scheduled && command.is_some()})
+        }).collect::<Vec<_>>();
+        Ok(Json(json!({"environments":options,"can_create":self.dev_permit(true,Network::Offline).is_ok(),
+            "can_network":self.dev_permit(true,Network::Allowlist).is_ok(),"history":3,
+            "max_archive_bytes":MAX_ARCHIVE,"allowlist":&*policy::DEFAULTS,"source_groups":&*policy::GROUPS,
+            "command_limits":command.map(|p|p.max_resources.clone()),"desktop_limits":desktop.map(|p|p.max_resources.clone())})).into_response())
+    }
+
+    async fn launch_space(
+        &self,
+        config: &Config,
+        req: Request<Body>,
+        limit: Arc<Semaphore>,
+    ) -> Result<Response, Fault> {
+        if req.headers().get_all("idempotency-key").iter().count() != 1
+            || req
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .is_none_or(|s| s.split(';').next() != Some("application/json"))
+        {
+            return Err(invalid());
+        }
+        let key = goldenhoop_control::http::idempotency_key(req.headers())
+            .map_err(|_| invalid())?
+            .to_owned();
+        let hub = config.dev.as_ref().ok_or_else(missing)?;
+        let payload = axum::body::to_bytes(req.into_body(), 128 * 1024)
+            .await
+            .map_err(|_| too_large())?;
+        let launch: LaunchSandbox = serde_json::from_slice(&payload).map_err(|_| invalid())?;
+        self.dev_permit(true, launch.network)?;
+        let fingerprint = goldenhoop_store::fingerprint(&launch).map_err(|_| invalid())?;
+        let owner = self.dev_actor();
+        let proposal = Workspace::from_launch(owner, launch)?;
+        proposal.settings.check(&self.dev_envs()?)?;
+        self.check_display(config, &proposal.settings)?;
+        let id = self
+            .store()?
+            .claim_workspace(
+                owner,
+                proposal.id,
+                &proposal.settings.name,
+                &catalog::encode(&proposal)?,
+                &key,
+                &fingerprint,
+            )
+            .await
+            .map_err(|e| match e.code {
+                goldenhoop_protocol::ErrorCode::Conflict => {
+                    Fault::conflict("Sandbox name or launch key already in use")
+                }
+                goldenhoop_protocol::ErrorCode::QuotaExceeded => {
+                    Fault::conflict("Workspace limit reached")
+                }
+                _ => internal(),
+            })?;
+        let _lock = hub.locks[id.as_bytes()[0] as usize % hub.locks.len()]
+            .try_lock()
+            .map_err(|_| {
+                Fault::conflict("Sandbox launch in progress. Use the same request to retry")
+            })?;
+        let mut w = hub.read(owner, id).await?;
+        if w.original_lease == Some(w.lease) && !w.ready {
+            self.open_workspace(config, limit, hub, &mut w).await?;
+        }
+        let resolved = self.resolve_binding(&w).await?;
+        Ok((
+            if id == proposal.id {
+                StatusCode::CREATED
+            } else {
+                StatusCode::OK
+            },
+            Json(resolved),
+        )
+            .into_response())
+    }
+
+    async fn open_workspace(
+        &self,
+        config: &Config,
+        limit: Arc<Semaphore>,
+        hub: &Hub,
+        w: &mut Workspace,
+    ) -> Result<(), Fault> {
+        self.dev_permit(true, w.settings.network)?;
+        if w.settings.memory {
+            return self.provision_memory(hub, w).await;
+        }
+        if w.settings.temporary && w.generation > 0 && w.sandbox.is_none() {
+            return Err(Fault::conflict("Temporary sandbox was collected"));
+        }
+        self.open_dev(config, limit, hub, w, true).await
+    }
+
+    async fn resolve_binding(&self, w: &Workspace) -> Result<SandboxBinding, Fault> {
+        let Some(sid) = w.sandbox else {
+            return Ok(w.binding("stopped"));
+        };
+        let member = self.dev_member()?;
+        if w.settings.memory {
+            let current = member
+                .get(&format!("/v1/workspaces/{sid}/desktop-state"))
+                .await;
+            match current {
+                Ok(state) => {
+                    let mut r = w.binding(state["phase"].as_str().ok_or_else(internal)?);
+                    r.generation = state["generation"].as_u64().ok_or_else(internal)?;
+                    r.sandbox_id = Some(
+                        serde_json::from_value(state["sandbox_id"].clone())
+                            .map_err(|_| internal())?,
+                    );
+                    if r.state == "active" {
+                        r.state = "running".to_owned();
+                    }
+                    return Ok(r);
+                }
+                Err(StatusCode::NOT_FOUND) if !w.ready => (),
+                Err(status) => return Err(status.into()),
+            }
+        }
+        let raw = member.get(&format!("/v1/sandboxes/{sid}")).await?;
+        if raw["cleanup"] == "complete" {
+            let mut result = w.binding(if w.settings.temporary || w.settings.memory {
+                "terminated"
+            } else {
+                "stopped"
+            });
+            result.sandbox_id = None;
+            return Ok(result);
+        }
+        let current = raw["state"].as_str().ok_or_else(internal)?;
+        Ok(w.binding(if current == "running" && !w.ready {
+            "preparing"
+        } else {
+            current
+        }))
+    }
+
+    async fn apply_workspace_action(
+        &self,
+        config: &Config,
+        limit: Arc<Semaphore>,
+        hub: &Hub,
+        mut w: Workspace,
+        change: Action,
+    ) -> Result<Response, Fault> {
+        self.dev_permit(true, w.settings.network)?;
+        let current = self.resolve_binding(&w).await?;
+        if current.generation != change.generation || current.sandbox_id != change.sandbox_id {
+            return Err(Fault::conflict(
+                "Sandbox generation changed. Refresh before acting",
+            ));
+        }
+        let member = self.dev_member()?;
+        let action = change.action.as_str();
+        if action == "open" && !w.settings.memory {
+            if current.state == "terminated" {
+                return Err(Fault::conflict("Temporary sandbox was collected"));
+            }
+            if current.state == "stopped" && w.sandbox.is_some() {
+                hub.disconnect(w.sandbox.ok_or_else(invalid)?);
+                w.released();
+                hub.update(&w).await?;
+            }
+            self.open_workspace(config, limit, hub, &mut w).await?;
+        } else if action == "delete" && w.sandbox.is_none() {
+            if !change.discard_unsaved {
+                return Err(invalid());
+            }
+            hub.remove(&w).await?;
+            return Ok(StatusCode::NO_CONTENT.into_response());
+        } else if w.settings.memory {
+            let anchor = w.sandbox.ok_or_else(invalid)?;
+            match action {
+                "open" if !w.ready => self.provision_memory(hub, &mut w).await?,
+                "terminate"
+                    if change.discard_unsaved
+                        && matches!(
+                            current.state.as_str(),
+                            "running" | "preparing" | "starting" | "failed"
+                        ) =>
+                {
+                    checkpoint::close(member, current.sandbox_id.ok_or_else(invalid)?).await?;
+                    w.released();
+                    hub.update(&w).await?;
+                    hub.remove(&w).await?;
+                    return Ok(StatusCode::NO_CONTENT.into_response());
+                }
+                "hibernate" | "resume" | "discard" => {
+                    if action == "discard" && !change.discard_unsaved {
+                        return Err(invalid());
+                    }
+                    let _: Value = member
+                        .exchange(
+                            Method::POST,
+                            &format!(
+                                "/v1/workspaces/{anchor}/desktop/{}/{action}",
+                                current.generation
+                            ),
+                            None,
+                        )
+                        .await?;
+                }
+                _ => return Err(invalid()),
+            }
+        } else {
+            // Reuse the same archive and replacement fences as existing clients.
+            if !matches!(action, "save" | "close" | "abandon" | "terminate") {
+                return Err(invalid());
+            }
+            let verb = if action == "terminate" {
+                "abandon"
+            } else {
+                action
+            };
+            let sid = w.sandbox.ok_or_else(invalid)?;
+            if verb == "abandon" && !change.discard_unsaved {
+                return Err(invalid());
+            }
+            if w.settings.temporary && verb != "abandon" {
+                return Err(Fault::conflict("Temporary sandboxes have no saved state"));
+            }
+            self.finish_session(hub, &mut w, sid, verb, change.discard_unsaved)
+                .await?;
+            if w.settings.temporary {
+                hub.remove(&w).await?;
+                return Ok(StatusCode::NO_CONTENT.into_response());
+            }
+        }
+        Ok(Json(self.resolve_binding(&w).await?).into_response())
+    }
+
+    pub(in crate::plane) async fn workbench(
+        &self,
+        config: &Config,
+        req: Request<Body>,
+        limit: Arc<Semaphore>,
+        parts: &[&str],
+    ) -> Result<Response, Fault> {
+        let hub = config.dev.as_ref().ok_or_else(missing)?;
+        let owner = self.dev_actor();
+        self.dev_permit(false, Network::Offline)?;
+        match (req.method(), parts) {
+            (&Method::GET, ["v1", "sandboxes", "catalog"]) => self.sandbox_catalog(config).await,
+            (&Method::POST, ["v1", "sandboxes", "launch"]) => {
+                self.launch_space(config, req, limit).await
+            }
+            (&Method::GET, ["v1", "sandbox-inventory"]) => {
+                use futures_util::{StreamExt, TryStreamExt, stream};
+                let items=stream::iter(hub.list(owner).await?)
+                    .map(|w|async move{
+                        let binding=self.resolve_binding(&w).await?;
+                        Ok::<_,Fault>(json!({"binding":binding,"settings":w.settings,"settings_revision":w.settings_revision,
+                            "ready":w.ready,"saved_at":w.saved_at,"version":w.version,"expires_at":w.expires_at,
+                            "workspace_mib":w.workspace_mib,"retained_workspace_mib":w.retained_workspace_mib}))
+                    }).buffered(4).try_collect::<Vec<_>>().await?;
+                Ok(Json(json!({"items":items})).into_response())
+            }
+            (&Method::GET, ["v1", "sandboxes", id, "binding"]) => {
+                let w = hub
+                    .read(owner, Uuid::parse_str(id).map_err(|_| invalid())?)
+                    .await?;
+                Ok(Json(self.resolve_binding(&w).await?).into_response())
+            }
+            (&Method::POST, ["v1", "sandboxes", id, "lifecycle"]) => {
+                let id = Uuid::parse_str(id).map_err(|_| invalid())?;
+                if req
+                    .headers()
+                    .get(header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok())
+                    .is_none_or(|s| s.split(';').next() != Some("application/json"))
+                {
+                    return Err(invalid());
+                }
+                let data = axum::body::to_bytes(req.into_body(), 8192)
+                    .await
+                    .map_err(|_| invalid())?;
+                let change: Action = serde_json::from_slice(&data).map_err(|_| invalid())?;
+                let _lock = hub.locks[id.as_bytes()[0] as usize % hub.locks.len()]
+                    .try_lock()
+                    .map_err(|_| Fault::conflict("Sandbox busy. Wait for the pending operation"))?;
+                let w = hub.read(owner, id).await?;
+                self.apply_workspace_action(config, limit, hub, w, change)
+                    .await
+            }
+            _ => Err(missing()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn reject_unapproved_combinations_before_allocating() {
+        let owner = Uuid::new_v4();
+        for raw in [
+            json!({"environment":"python","persistence":"memory","desktop":true}),
+            json!({"environment":"base","persistence":"memory","desktop":true,"network":"public"}),
+            json!({"environment":"python","resolution":"1280x720"}),
+            json!({"environment":"python","allow_hosts":["example.org"]}),
+            json!({"environment":"python","network":"allowlist","allow_hosts":["localhost"]}),
+            json!({"environment":"rust","workspace_mib":99999}),
+        ] {
+            let req: LaunchSandbox = serde_json::from_value(raw).unwrap();
+            assert!(Workspace::from_launch(owner, req).is_err());
+        }
+        let input: LaunchSandbox = serde_json::from_value(
+            json!({"environment":"base","persistence":"memory","desktop":true}),
+        )
+        .unwrap();
+        let w = Workspace::from_launch(owner, input).unwrap();
+        w.settings.check(&["base".into()]).unwrap();
+        assert!(w.settings.memory);
+        assert_eq!(w.settings.ttl_seconds, 1200);
+        assert_eq!(w.settings.memory_mib, 512);
+    }
+
+    #[tokio::test]
+    async fn defaults_apply_to_future_jobs_and_never_replace_explicit_values() {
+        let owner = Uuid::new_v4();
+        let group = Unified {
+            id: owner,
+            auth: BearerAuth::new(&owner.to_string()).unwrap(),
+            members: Vec::new(),
+            kubernetes_only: true,
+            routing: None,
+            caller: None,
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("test.db");
+        std::fs::write(&path, []).unwrap();
+        let hub = Hub::start(&path, owner, Ipv4Addr::LOCALHOST).await.unwrap();
+        let input: LaunchSandbox = serde_json::from_value(json!({
+            "environment":"python","persistence":"files",
+            "variables":{"RUST_LOG":"debug","NODE_ENV":"test"},
+            "template_variables":{"RUST_LOG":"info","REGION":"east"}
+        }))
+        .unwrap();
+        let mut w = Workspace::from_launch(owner, input).unwrap();
+        w.settings.check(&["python".into()]).unwrap();
+        w.sandbox = Some(Uuid::new_v4());
+        hub.insert(&w).await.unwrap();
+        hub.update(&w).await.unwrap();
+        let sid = w.sandbox.unwrap();
+        for kind in ["sessions", "commands", "jobs"] {
+            let mut cmd = CommandSpec::new(["true"]);
+            cmd.env.insert("NODE_ENV".into(), "development".into());
+            group
+                .configure_command(&hub, &w, sid, &mut cmd, kind)
+                .unwrap();
+            assert_eq!(cmd.cwd, "/workspace/project");
+            assert_eq!(cmd.env["REGION"], "east");
+            assert_eq!(cmd.env["RUST_LOG"], "debug");
+            assert_eq!(cmd.env["NODE_ENV"], "development");
+        }
+        let change =
+            json!({"sandbox_id":sid,"expected_revision":0,"variables":{"RUST_LOG":"warn"}});
+        let _ = hub.change_variables(&mut w, change.clone()).await.unwrap();
+        assert!(hub.change_variables(&mut w, change).await.is_err());
+        assert!(
+            hub.change_variables(
+                &mut w,
+                json!({"sandbox_id":sid,"expected_revision":1,"variables":{"API_KEY":"private"}})
+            )
+            .await
+            .is_err()
+        );
+        let stored = hub.attached(sid).await.unwrap().unwrap();
+        assert_eq!(stored.settings_revision, 1);
+        assert_eq!(stored.settings.variables["RUST_LOG"], "warn");
+        assert!(!stored.settings.variables.contains_key("API_KEY"));
+        hub.db.close().await;
+    }
+}

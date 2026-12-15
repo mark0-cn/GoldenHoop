@@ -24,6 +24,7 @@ mod contexts;
 mod interactive;
 mod preview;
 mod process;
+mod session_users;
 mod tasks;
 mod terminal;
 use interactive::{InputSink, SessionInput};
@@ -52,6 +53,7 @@ struct Agent {
     // Legacy container commands serialize for UID-scoped collection. The guest
     // explicitly supplies per-task ownership before admitting parallel commands.
     commands: Arc<Semaphore>,
+    session_users: Option<session_users::SessionUsers>,
     task_groups: Option<tasks::TaskGroups>,
     guest_task_limit: Option<u32>,
     buffered: AtomicUsize,
@@ -375,16 +377,30 @@ impl Agent {
         terminal: Option<TerminalSize>,
         mut cancel: oneshot::Receiver<()>,
     ) {
-        let _permit = tokio::select! {
-            permit = self.commands.clone().acquire_owned() => match permit {
-                Ok(value) => value,
-                Err(_) => return,
-            },
+        let reserve = async {
+            if let Some(users) = self.session_users.as_ref().filter(|_| job.input.is_some()) {
+                (None, Some(users.take().await))
+            } else {
+                (
+                    Some(
+                        self.commands
+                            .clone()
+                            .acquire_owned()
+                            .await
+                            .expect("private command limit"),
+                    ),
+                    None,
+                )
+            }
+        };
+        let (_permit, mut user) = tokio::select! {
+            slot=reserve=>slot,
             _ = &mut cancel => {
                 self.finish(&job, ExecutionState::Cancelled, None, CleanupState::Complete, None).await;
                 return;
             }
         };
+        let uid = user.as_ref().map_or(WORKLOAD_UID, |u| u.uid);
         let cwd = match self.workspace.cwd_handle(&spec.cwd) {
             Ok(value) => value,
             Err(error) => {
@@ -427,33 +443,41 @@ impl Agent {
         } else {
             None
         };
-        let (mut child, pty) =
-            match process::spawn(&mut command, terminal, job.input.is_some(), task.as_ref()) {
-                Ok(value) => value,
-                Err(error) => {
-                    let clean = match &mut task {
-                        Some(task) => task.collect(None).await.is_ok(),
-                        None => true,
-                    };
-                    self.finish(
-                        &job,
-                        if clean {
-                            ExecutionState::Failed
-                        } else {
-                            ExecutionState::Unknown
-                        },
-                        None,
-                        if clean {
-                            CleanupState::Complete
-                        } else {
-                            CleanupState::Unknown
-                        },
-                        Some(format!("process launch failed: {error}")),
-                    )
-                    .await;
-                    return;
-                }
-            };
+        let (mut child, pty) = match process::spawn(
+            &mut command,
+            terminal,
+            job.input.is_some(),
+            task.as_ref(),
+            uid,
+        ) {
+            Ok(value) => value,
+            Err(error) => {
+                let clean = match &mut task {
+                    Some(task) => task.collect(None).await.is_ok(),
+                    None => true,
+                };
+                self.finish(
+                    &job,
+                    if clean {
+                        ExecutionState::Failed
+                    } else {
+                        ExecutionState::Unknown
+                    },
+                    None,
+                    if clean {
+                        CleanupState::Complete
+                    } else {
+                        CleanupState::Unknown
+                    },
+                    Some(format!("process launch failed: {error}")),
+                )
+                .await;
+                return;
+            }
+        };
+        if let Some(u) = user.as_mut() {
+            u.busy = true;
+        }
         // Release parent copies of slave descriptors before observing terminal EOF.
         drop(command);
         drop(cwd);
@@ -509,8 +533,11 @@ impl Agent {
             // No UID-wide fallback is allowed once a per-task group is admitted.
             task.collect(Some(&mut child)).await.is_ok()
         } else {
-            // The explicit legacy mode admits one shared-UID command at a time.
-            let clean = collect_workload_processes().await;
+            // Only the UID held by this task can be collected here.
+            let clean = collect_uid_processes(uid).await;
+            if let Some(u) = user.as_mut() {
+                u.busy = !clean;
+            }
             let _ = child.start_kill();
             let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
             clean
@@ -544,10 +571,6 @@ impl Agent {
 
 fn internal(error: impl std::fmt::Display) -> ApiError {
     ApiError::new(ErrorCode::Internal, error.to_string())
-}
-
-async fn collect_workload_processes() -> bool {
-    collect_uid_processes(WORKLOAD_UID).await
 }
 
 async fn collect_uid_processes(uid: u32) -> bool {
@@ -589,7 +612,7 @@ async fn collect_uid_processes(uid: u32) -> bool {
             let zombie = matches!(state, Some('Z' | 'X'));
             if own_uid == Some(uid) && !zombie {
                 alive = true;
-                // SAFETY: pid belongs to the fixed workload UID in this private PID namespace.
+                // SAFETY: pid was observed with this reserved workload UID in the private PID namespace.
                 if unsafe { libc::kill(pid, libc::SIGKILL) } != 0
                     && std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
                 {
@@ -676,6 +699,11 @@ pub async fn serve_with_limits(
         workspace: Workspace::open(workspace, Some((WORKLOAD_UID, WORKLOAD_UID)))?,
         jobs: Mutex::new(HashMap::new()),
         commands: Arc::new(Semaphore::new(command_limit)),
+        session_users: if task_groups.is_none() && guest_task_limit.is_none() {
+            session_users::SessionUsers::configured()?
+        } else {
+            None
+        },
         task_groups,
         guest_task_limit,
         buffered: AtomicUsize::new(0),

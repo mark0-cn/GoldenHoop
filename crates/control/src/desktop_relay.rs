@@ -22,7 +22,9 @@ use tokio_tungstenite::{
 
 pub(crate) const PRIVATE_PROTOCOL: &str = "goldenhoop-rfb-v1";
 pub(crate) const BANNER: &[u8; 12] = b"RFB 003.008\n";
-pub(crate) const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
+// A loopback VNC server may inspect the client for a WebSocket preface
+// before sending the RFB greeting. Include the supervised Pod round trips.
+pub(crate) const OPEN_TIMEOUT: Duration = Duration::from_secs(15);
 const FRAME: usize = 64 * 1024;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 const AUTH_INTERVAL: Duration = Duration::from_millis(500);

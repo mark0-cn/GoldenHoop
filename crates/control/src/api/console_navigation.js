@@ -1,0 +1,124 @@
+// One route tree for desktop, keyboard and narrow screens. Legacy deep links
+// keep their resource and permissions even when they have no sidebar entry.
+import {element,group} from "./ui.js";
+
+const strokes={
+  box:"M3 7l9-5 9 5v10l-9 5-9-5z M3 7l9 5 9-5 M12 12v10 M7.5 4.5l9 5",
+  tasks:"M3 6l2 2 4-4 M12 6h9 M3 13l2 2 4-4 M12 13h9 M4 20h2 M12 20h9",
+  folder:"M3 5a2 2 0 0 1 2-2h5l3 4h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z M3 10h19",
+  layers:"M2 7l10-5 10 5-10 5z M2 12l10 5 10-5 M2 17l10 5 10-5",
+  plug:"M9 2v5 M15 2v5 M6 7h12v4a6 6 0 0 1-12 0z M12 17v5",
+  settings:"M4 6h4m4 0h8M4 12h10m4 0h2M4 18h4m4 0h8M8 4h4v4H8z M14 10h4v4h-4z M8 16h4v4H8z",
+  refresh:"M21 4v6h-6 M3 20v-6h6 M5 8a8 8 0 0 1 15.5 2 M19 16a8 8 0 0 1-15.5-2",
+  activity:"M2 12h5l3-8 4 16 3-8h5",
+  help:"M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0 M9 9a3 3 0 1 1 5 2.3c-1.4 1.1-2 1.3-2 3 M12 18h.01",
+  code:"M8 6l-6 6 6 6 M16 6l6 6-6 6 M14 3l-4 18",
+  terminal:"M4 6l6 6-6 6 M13 18h7",
+  import:"M12 15V2 M6 8l6-6 6 6 M3 14v5a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-5",
+  desktop:"M4 3h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z M12 17v4 M7 21h10",
+  globe:"M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0 M2 12h20 M12 2c-6 6-6 14 0 20 M12 2c6 6 6 14 0 20",
+  file:"M5 2h9l5 5v15H5z M14 2v6h5 M8 12h8 M8 16h5",
+  arrow:"M21 12H3 M10 5l-7 7 7 7",
+  close:"M6 6l12 12 M6 18L18 6",
+  more:"M4 12h.1 M12 12h.1 M20 12h.1", plus:"M12 4v16 M4 12h16",
+  clock:"M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0 M12 6v6l4 2"
+};
+export function icon(kind) {
+  const ns="http://www.w3.org/2000/svg";
+  const picture=document.createElementNS(ns,"svg");
+  const path=document.createElementNS(ns,"path");
+  path.setAttribute("d",strokes[kind]||strokes.box);
+  for(const [attr,value] of Object.entries({viewBox:"0 0 24 24",width:"18",height:"18",fill:"none",stroke:"currentColor",
+    "stroke-width":kind==="more"?4:1.8,"stroke-linecap":"round","stroke-linejoin":"round","aria-hidden":"true"}))picture.setAttribute(attr,String(value));
+  picture.append(path);
+  return picture;
+}
+export function decorate() {
+  for(const target of document.querySelectorAll("[data-icon]")){
+    target.prepend(icon(target.dataset.icon));
+    if(target.hasAttribute("aria-label"))target.title=target.getAttribute("aria-label");
+  }
+}
+
+const titles={sandboxes:"沙箱",workspaces:"桌面",projects:"开发工作区",files:"存储",archives:"项目归档",snapshots:"恢复点",volumes:"持久卷",
+  overview:"运行概览",jobs:"任务中心",evaluation:"Agent 评测",templates:"模板库",skill:"Agent 接入",keys:"API 密钥",
+  cluster:"集群与节点",pools:"预热池",audit:"审计日志",settings:"实例设置",images:"镜像管理",client:"偏好设置",sandbox:"沙箱详情"};
+const admin=["overview","cluster","pools","images","audit","settings"];
+export function navigation(route,capabilities,health) {
+  const isAdmin=capabilities?.administrator===true;
+  const main=route.split("/")[0];
+  const old=!health.shared_control;
+  const name=main in titles&&Object.hasOwn(titles,main) ? (main==="projects"&&!old?"sandboxes":main):"sandboxes";
+  const groups=[
+    ["sandboxes",["sandboxes","sandbox","workspaces"]],
+    ["jobs",["jobs","evaluation"]],
+    ["files",["files","archives","volumes","snapshots","projects"]],
+    ["templates",["templates"]],
+    ["skill",["skill","keys"]],
+    ["overview",admin]
+  ];
+  const [side,tabs]=groups.find(([,pages])=>pages.includes(name))||["",[]];
+  const sections=document.getElementById("sections");
+  const menu=document.getElementById("navigation");
+  menu.querySelector("#adminNav").hidden=!isAdmin;
+  for(const link of menu.querySelectorAll("a")) {
+    if(link.hash==="#"+side)link.setAttribute("aria-current","page");
+    else link.removeAttribute("aria-current");
+  }
+  const heading=document.getElementById("heading");
+  heading.textContent=titles[name];
+  const sectionsList=tabs.filter(k=>{
+    if(k==="projects")return old;
+    if(k==="keys")return isAdmin;
+    if(k==="volumes")return capabilities?.actions?.some(a=>a.id==="volume"&&a.authorized&&a.profiles.length);
+    if(k==="archives")return !old&&capabilities?.global_access;
+    if(k==="images")return !old;
+    return true;
+  });
+  sections.hidden=sectionsList.length<2||side==="sandboxes"||(side==="overview"&&!isAdmin);
+  sections.replaceChildren();
+  if(!sections.hidden)for(const k of sectionsList){
+    const text=({jobs:"全部任务",files:"文件与制品",skill:"接入指南",overview:"监控与配额"})[k]||titles[k];
+    const a=element("a",text);
+    a.href="#"+k;
+    if(k===name)a.setAttribute("aria-current","page");
+    sections.append(a);
+  }
+  const blocked=capabilities?.administrator===false&&!isAdmin&&(admin.includes(name)||name==="keys");
+  return {name,blocked};
+}
+
+// Keyboard navigation never starts a terminal or a network request on focus.
+export function tabControl(label,items,activate) {
+  const tabs=group("workbench-tabs");
+  tabs.setAttribute("role","tablist");tabs.setAttribute("aria-label",label);
+  const buttons=[];
+  const select=(id)=>{
+    for(const button of buttons){
+      const active=button.dataset.tab===id;
+      button.setAttribute("aria-selected",String(active));
+      button.tabIndex=active?0:-1;
+    }
+  };
+  for(const [id,title] of items){
+    const b=element("button",title);
+    b.type="button";b.dataset.tab=id;b.setAttribute("role","tab");
+    b.id="gh-tab-"+crypto.randomUUID();
+    b.onclick=()=>{select(id);activate(id)};
+    b.onkeydown=e=>{
+      const i=buttons.indexOf(b);
+      const next=({ArrowLeft:i-1,ArrowRight:i+1,Home:0,End:buttons.length-1})[e.key];
+      if(next===undefined)return;
+      e.preventDefault();
+      buttons[(next+buttons.length)%buttons.length].focus();
+    };
+    buttons.push(b);tabs.append(b);
+  }
+  select(items[0][0]);
+  function bind(id,panel){
+    const b=buttons.find(item=>item.dataset.tab===id);
+    panel.id=b.id+"-panel";panel.setAttribute("role","tabpanel");
+    panel.setAttribute("aria-labelledby",b.id);b.setAttribute("aria-controls",panel.id);
+  }
+  return {tabs,buttons,bind,select};
+}

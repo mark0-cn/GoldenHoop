@@ -57,7 +57,7 @@ impl Unified {
         hub: &Hub,
         id: Uuid,
         req: Request<Body>,
-        session: bool,
+        action: &str,
     ) -> Result<Request<Body>, Fault> {
         let Some(w) = hub.attached(id).await? else {
             return Ok(req);
@@ -72,7 +72,7 @@ impl Unified {
                 .map_err(|_| invalid())?,
         )
         .map_err(|_| invalid())?;
-        let command = if session {
+        let command = if matches!(action, "jobs" | "sessions") {
             data.get_mut("command").ok_or_else(invalid)?
         } else {
             &mut data
@@ -80,12 +80,47 @@ impl Unified {
         let mut spec: CommandSpec =
             serde_json::from_value(command.clone()).map_err(|_| invalid())?;
         goldenhoop_core::validate_command(&spec).map_err(|_| invalid())?;
+        self.configure_command(hub, &w, id, &mut spec, action)?;
+        *command = serde_json::to_value(&spec).map_err(|_| invalid())?;
+        head.headers.remove(header::CONTENT_LENGTH);
+        head.headers.remove(header::TRANSFER_ENCODING);
+        Ok(Request::from_parts(head, Body::from(data.to_string())))
+    }
+
+    pub(super) fn configure_command(
+        &self,
+        hub: &Hub,
+        w: &Workspace,
+        id: Uuid,
+        spec: &mut CommandSpec,
+        action: &str,
+    ) -> Result<(), Fault> {
         if spec.cwd == "/workspace" {
-            spec.cwd = "/workspace/project".into()
+            spec.cwd = w.settings.working_directory.clone()
         }
-        let policy = hub.policy(&w)?;
-        for (k, v) in w.settings.variables {
-            spec.env.entry(k).or_insert(v);
+        if action == "jobs" {
+            goldenhoop_core::variables::validate(&spec.env, 32).map_err(|_| invalid())?;
+        }
+        let policy = hub.policy(w)?;
+        for (k, v) in w
+            .settings
+            .variables
+            .iter()
+            .chain(&w.settings.template_variables)
+        {
+            spec.env.entry(k.clone()).or_insert_with(|| v.clone());
+        }
+        if w.settings.memory {
+            goldenhoop_core::validate_command(spec).map_err(|_| invalid())?;
+            return Ok(());
+        }
+        if w.settings.display.is_some() && w.display_execution.is_some() {
+            spec.env
+                .entry("DISPLAY".to_owned())
+                .or_insert_with(|| ":1".to_owned());
+            spec.env
+                .entry("XAUTHORITY".to_owned())
+                .or_insert_with(|| "/tmp/goldenhoop-desktop/Xauthority".to_owned());
         }
         for (k, v) in [
             ("CARGO_HOME", "/workspace/.dev-cache/cargo"),
@@ -120,23 +155,15 @@ impl Unified {
                 key: self.caller.clone(),
             };
             hub.start_relay(id, backend, w.settings.network, policy)?;
-            for name in ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"] {
-                spec.env
-                    .insert(name.into(), "http://127.0.0.1:31808".into());
-            }
-            for name in ["NO_PROXY", "no_proxy"] {
-                spec.env
-                    .insert(name.into(), "localhost,127.0.0.1,::1".into());
-            }
+            // Proxy variables are installed by the guest launcher. They must
+            // never be accepted as caller-supplied scheduled environment data.
             spec.argv.splice(
                 ..0,
                 ["/usr/bin/python3", "-I", "-S", "-c", RUNNER].map(str::to_owned),
             );
         }
-        *command = serde_json::to_value(&spec).map_err(|_| invalid())?;
-        head.headers.remove(header::CONTENT_LENGTH);
-        head.headers.remove(header::TRANSFER_ENCODING);
-        Ok(Request::from_parts(head, Body::from(data.to_string())))
+        goldenhoop_core::validate_command(spec).map_err(|_| invalid())?;
+        Ok(())
     }
 }
 struct Relay {

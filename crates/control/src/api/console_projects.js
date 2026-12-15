@@ -107,10 +107,10 @@ export function projectCenter({request,post,remove,key,button,form,panels,comple
     }));
   }
 
-  async function view(){
+  async function view(disksOnly=false){
     const available=profiles.filter(usable);
     let dev=[];
-    if(development){
+    if(development&&!disksOnly){
       const catalog=await request("v1/dev-workspaces").catch(e=>{if([403,404].includes(e.status))return null;throw e;});
       if(catalog)dev=developmentCenter({request,remove,button,form,panels,complete,notice,confirmAction,terminal,files,preview,copyButton,check,refresh},catalog);
       if(dev.length&&!available.length)return dev;
@@ -193,12 +193,12 @@ export function projectCenter({request,post,remove,key,button,form,panels,comple
     check(catalog.can_edit,"需要全局的读取、写入与执行权限。");
     developmentCenter({request,remove,button,form,panels,complete,notice,confirmAction,terminal,files,preview,copyButton,check,refresh},catalog,environment);
   }
-  return {view,fileCenter,copyFile,repository,share,startDevelopment};
+  return {view,fileCenter,copyFile,repository,share,startDevelopment,openProject,volumeView:()=>view(true)};
 }
 
 // Development projects keep revision history on the gateway. CSI projects
 // continue to use their own attachment and collection lifecycle.
-function developmentCenter({request,remove,button,form,panels,complete,notice,confirmAction,
+export function developmentCenter({request,remove,button,form,panels,complete,notice,confirmAction,
   terminal,files,preview,copyButton,check,refresh},catalog,initialEnvironment) {
   const base="v1/dev-workspaces";
   const labels={offline:"离线",allowlist:"默认白名单",public:"全部开放"};
@@ -357,7 +357,7 @@ function developmentCenter({request,remove,button,form,panels,complete,notice,co
         variables[k]=line.slice(split+1);
       }
       check(name.input.value.trim(),"请填写项目名称。");
-      const spec={name:name.input.value.trim(),environment:env.input.value,network:net.value(),ttl_seconds:Number(ttl.input.value),cpu_millis:Math.round(cpu.input.valueAsNumber*1000),memory_mib:Math.round(mem.input.valueAsNumber*1024),variables};
+      const spec={...values,name:name.input.value.trim(),environment:env.input.value,network:net.value(),ttl_seconds:Number(ttl.input.value),cpu_millis:Math.round(cpu.input.valueAsNumber*1000),memory_mib:Math.round(mem.input.valueAsNumber*1024),variables};
       const result=await call(w?path(w):base,spec,w?"PUT":"POST");
       if(w)await complete("设置已保存，下次打开时生效。",origin);
       else await open(result,origin);
@@ -440,8 +440,8 @@ function developmentCenter({request,remove,button,form,panels,complete,notice,co
         if(!["pending","running"].includes(last.state))job=null;
       }
       if(!job){
-        const r=await call(box+"/commands",{argv:["code-server","--bind-addr","127.0.0.1:8787","--auth","none","--disable-telemetry","--disable-update-check","--user-data-dir","/workspace/.dev-cache/code","--extensions-dir","/workspace/.dev-cache/extensions","/workspace/project"],timeout_seconds:Math.max(30,Math.min(86400,Math.floor((Date.parse(w.expires_at)-Date.now())/1000)-5))});
-        job=r.id;sessionStorage.setItem(key,job);
+        const r=await call(box+"/sessions",{command:{argv:["code-server","--bind-addr","127.0.0.1:8787","--auth","none","--disable-telemetry","--disable-update-check","--user-data-dir","/workspace/.dev-cache/code","--extensions-dir","/workspace/.dev-cache/extensions","/workspace/project"],timeout_seconds:Math.max(30,Math.min(86400,Math.floor((Date.parse(w.expires_at)-Date.now())/1000)-5))}});
+        job=r.execution.id;sessionStorage.setItem(key,job);
       }
       let ready=false;
       for(let attempt=0;attempt<36;attempt++){
@@ -512,9 +512,10 @@ function developmentCenter({request,remove,button,form,panels,complete,notice,co
         await call(path(w)+"/abandon",{sandbox_id:w.sandbox,discard_unsaved:true});await complete("已关闭本次计算。",origin);
       },"danger"));
     }
-    const text=element("p",w.sandbox?"请先停止应用并关闭终端。增删域名可在「联网管理」直接操作。切换联网模式或修改变量请先保存并关闭。":"工作区按保存版本重开，原机上的进程不会保留。");
+    const text=element("p",w.sandbox?"请先停止应用并关闭终端。增删域名可在「联网管理」直接操作。切换联网模式请先保存并关闭。新命令可使用刚保存的环境变量。":"工作区按保存版本重开，原机上的进程不会保留。");
     panels.open("开发工作区 · "+w.settings.name,text,items);
   }
+  if(initialEnvironment===false)return {settings,open,expand,manageNetwork,editor,stopEditor,save,versions,tools,brief};
   if(initialEnvironment){settings();return [];}
   const heading=group("section-title",group("",element("h2","远程开发"),element("small","开发工具和编译产物留在沙箱。最近三个保存版本可在新实例中恢复。")),
     catalog.can_edit?button("＋ 新建开发工作区",()=>settings(),"primary"):null);

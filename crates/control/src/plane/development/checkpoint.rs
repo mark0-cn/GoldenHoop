@@ -10,7 +10,7 @@ fn unavailable() -> Fault {
     )
 }
 pub(super) async fn running(member: &Member, sid: Uuid) -> Result<(), Fault> {
-    let deadline = Instant::now() + Duration::from_secs(60);
+    let deadline = Instant::now() + Duration::from_secs(240);
     loop {
         let b = member.get(&format!("/v1/sandboxes/{sid}")).await?;
         if b["id"] != sid.to_string() {
@@ -138,7 +138,12 @@ if test -n "$2"; then
   rm -f "$1".??? "$1.tar.gz"
 fi
 mkdir -p project .dev-cache/home
-test ! -L project && test ! -L .dev-cache
+test ! -L project && test ! -L .dev-cache && test ! -L .dev-cache/home
+if test -f /etc/goldenhoop/interactive-users; then
+  chmod 2770 project .dev-cache .dev-cache/home
+  find project .dev-cache -type d -exec chmod g+rwx,g+s {} +
+  find project .dev-cache -type f -exec chmod g+rw {} +
+fi
 df -Pk /workspace | awk 'NR==2 {print $2}' > "$1.capacity"
 : > ".$1.ready"
 "#,

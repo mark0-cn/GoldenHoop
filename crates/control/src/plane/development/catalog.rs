@@ -9,6 +9,7 @@ const MAX_TOTAL: i64 = 8 * 1024 * 1024 * 1024;
 pub(crate) struct Hub {
     pub(super) db: AnyPool,
     postgres: bool,
+    pub(in crate::plane) displays: std::collections::BTreeSet<String>,
     pub(super) locks: [tokio::sync::Mutex<()>; 64],
     pub(super) copies: Semaphore,
     pub(super) relays: Mutex<std::collections::HashMap<Uuid, tokio::sync::watch::Sender<()>>>,
@@ -83,6 +84,7 @@ impl Hub {
         Ok(Self {
             db,
             postgres,
+            displays: Default::default(),
             locks: std::array::from_fn(|_| tokio::sync::Mutex::new(())),
             copies: Semaphore::new(2),
             relays: Default::default(),
@@ -130,11 +132,17 @@ impl Hub {
         Ok(value)
     }
     pub(super) async fn attached(&self, sid: Uuid) -> Result<Option<Workspace>, Fault> {
-        let raw: Option<String> =
-            sqlx::query_scalar("SELECT record FROM workspaces WHERE sandbox=$1")
-                .bind(sid.to_string())
-                .fetch_optional(&self.db)
-                .await?;
+        // The original desktop ID remains the grant anchor after hibernation.
+        let query = if self.postgres {
+            "SELECT w.record FROM workspaces w WHERE w.sandbox=$1 OR EXISTS (
+               SELECT 1 FROM desktop_workspace_generations d WHERE d.sandbox_id=$1 AND d.workspace_id=w.sandbox)"
+        } else {
+            "SELECT record FROM workspaces WHERE sandbox=$1"
+        };
+        let raw: Option<String> = sqlx::query_scalar(query)
+            .bind(sid.to_string())
+            .fetch_optional(&self.db)
+            .await?;
         raw.as_deref().map(decode).transpose()
     }
     pub(super) async fn insert(&self, w: &Workspace) -> Result<Workspace, Fault> {
@@ -269,7 +277,7 @@ impl Hub {
         Ok(())
     }
 }
-fn encode(w: &Workspace) -> Result<String, Fault> {
+pub(super) fn encode(w: &Workspace) -> Result<String, Fault> {
     serde_json::to_string(w).map_err(|_| internal())
 }
 fn decode(raw: &str) -> Result<Workspace, Fault> {

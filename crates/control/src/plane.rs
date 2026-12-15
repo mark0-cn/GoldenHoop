@@ -548,6 +548,43 @@ impl Unified {
                 },
             });
         }
+        if self.members.iter().any(|m| m.direct.is_some()) {
+            use goldenhoop_protocol::AgentAction;
+            let profile = self.catalog_profile();
+            let allowed = self.dev_permit(true, development::Network::Offline).is_ok();
+            let eligible = report
+                .runtimes
+                .iter()
+                .any(|r| r.profile == profile && r.ready);
+            let desktop = config.dev.as_ref().is_some_and(|h| !h.displays.is_empty());
+            for (name, supported) in [
+                ("sandbox_launch", true),
+                ("workspace_variables", true),
+                ("workspace_versions", true),
+                (
+                    "workspace_resize",
+                    self.members.iter().any(|m| !m.catalog.is_empty()),
+                ),
+                ("development_desktop", desktop),
+            ] {
+                let ready = allowed && eligible && supported;
+                report.actions.push(AgentAction {
+                    id: name.into(),
+                    authorized: allowed,
+                    ready,
+                    profiles: if ready { vec![profile.into()] } else { vec![] },
+                    reason: if !allowed {
+                        Some("permission_denied".into())
+                    } else if !supported {
+                        Some("unsupported".into())
+                    } else if !eligible {
+                        Some("runtime_unavailable".into())
+                    } else {
+                        None
+                    },
+                });
+            }
+        }
         for a in &mut report.actions {
             if !a.authorized {
                 continue;
@@ -689,10 +726,15 @@ impl Unified {
         }
         if let Some(hub) = config.dev.as_ref()
             && req.method() == Method::POST
-            && let ["v1", "sandboxes", sid, action @ ("commands" | "sessions")] = parts.as_slice()
+            && let [
+                "v1",
+                "sandboxes",
+                sid,
+                action @ ("commands" | "sessions" | "jobs"),
+            ] = parts.as_slice()
         {
             let id = Uuid::parse_str(sid).map_err(|_| StatusCode::BAD_REQUEST)?;
-            req = match self.dev_command(hub, id, req, *action == "sessions").await {
+            req = match self.dev_command(hub, id, req, action).await {
                 Ok(req) => req,
                 Err(err) => return Ok(err.into_response()),
             };

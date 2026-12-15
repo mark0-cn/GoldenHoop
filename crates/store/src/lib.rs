@@ -150,6 +150,7 @@ pub struct StoredCodeRun {
     pub cancel_requested: bool,
 }
 
+mod workbench;
 mod worker_registry;
 pub use worker_registry::WorkerRole;
 

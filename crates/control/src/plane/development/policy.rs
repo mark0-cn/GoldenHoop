@@ -24,7 +24,7 @@ struct Change {
     #[serde(default)]
     remove: Vec<String>,
 }
-fn domain(text: &str) -> Result<String, Fault> {
+pub(super) fn domain(text: &str) -> Result<String, Fault> {
     let name = text.trim().trim_end_matches('.').to_ascii_lowercase();
     if !network::valid_name(&name)
         || name.parse::<IpAddr>().is_ok()

@@ -257,6 +257,9 @@ def shared_control(c, spec, plan):
     vm = json.loads(paths["firecrackerConfig"].read_bytes())
     placement = json.loads(paths["desktopPlacement"].read_bytes())
     expected = plan["installation_id"]
+    approved=cfg.get("desktop_environments",[])
+    c.require(isinstance(approved,list) and all(isinstance(n,str) and n in cfg.get("catalog",{}) for n in approved)
+              and len(approved)==len(set(approved)), "Graphical catalog does not match configured images")
     c.require(cfg["installation"] == expected == vm["installation_id"] == placement["scope"]["installation"],
               "The API, KVM manager and reservation namespace must belong to the same installation")
     c.require(placement["scope"]["eligibleNodes"].get(placement["node"])

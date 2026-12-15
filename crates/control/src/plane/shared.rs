@@ -11,6 +11,9 @@ struct Settings {
     images: BTreeMap<String, String>,
     #[serde(default)]
     catalog: BTreeMap<String, String>,
+    /// Names of supervised images built with the graphical session extension.
+    #[serde(default)]
+    desktop_environments: std::collections::BTreeSet<String>,
 }
 
 pub(crate) async fn router(
@@ -55,7 +58,15 @@ pub(crate) async fn router(
     {
         return Err("expected pinned cluster and desktop images".into());
     }
-    let hub = development::Hub::shared(&store, settings.public_ip)?;
+    if !settings
+        .desktop_environments
+        .iter()
+        .all(|name| name == "base" || member.catalog.contains_key(name))
+    {
+        return Err("unknown environment in the graphical catalog".into());
+    }
+    let mut hub = development::Hub::shared(&store, settings.public_ip)?;
+    hub.displays = settings.desktop_environments;
     let group = Unified {
         id,
         auth: BearerAuth::new(token)?,
@@ -72,7 +83,7 @@ pub(crate) async fn router(
             port,
         }],
         unified: None,
-        dev: group.has_development().then_some(hub),
+        dev: Some(hub),
         live: None,
     });
     let limit = Arc::new(Semaphore::new(256));
@@ -128,18 +139,30 @@ impl Unified {
         let command = post
             && matches!(
                 parts.as_slice(),
-                ["v1", "sandboxes", _, "commands" | "sessions"]
+                ["v1", "sandboxes", _, "commands" | "sessions" | "jobs"]
             );
         let environment = post && matches!(parts.as_slice(), ["v1", "environments", _, _]);
         let private = matches!(parts.as_slice(), ["internal", "preview-principal", _]);
-        let extension =
-            (get && matches!(
-                path.as_str(),
-                "/healthz" | "/v1/overview" | "/v1/capabilities" | "/v1/activity" | "/v1/api-keys"
-            )) || matches!(parts.as_slice(), ["v1", "dev-workspaces", ..])
-                || environment
-                || command
-                || private;
+        let workbench = matches!(
+            parts.as_slice(),
+            ["v1", "sandboxes", "launch" | "catalog"]
+                | ["v1", "sandbox-inventory"]
+                | ["v1", "sandboxes", _, "binding" | "lifecycle"]
+        );
+        let extension = workbench
+            || (get
+                && matches!(
+                    path.as_str(),
+                    "/healthz"
+                        | "/v1/overview"
+                        | "/v1/capabilities"
+                        | "/v1/activity"
+                        | "/v1/api-keys"
+                ))
+            || matches!(parts.as_slice(), ["v1", "dev-workspaces", ..])
+            || environment
+            || command
+            || private;
         if !extension {
             return Ok(api
                 .oneshot(req)
@@ -181,6 +204,15 @@ impl Unified {
             .clone();
         auth.set_sensitive(true);
         self.members[0].authorization = auth;
+        if workbench {
+            let mut out = self
+                .workbench(config, req, limit, &parts)
+                .await
+                .unwrap_or_else(IntoResponse::into_response);
+            out.headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            return Ok(out);
+        }
         if private {
             let id = Uuid::parse_str(parts[2]).map_err(|_| FORBIDDEN)?;
             if !get
@@ -196,7 +228,7 @@ impl Unified {
         if command {
             if let Some(hub) = config.dev.as_ref() {
                 let id = Uuid::parse_str(parts[2]).map_err(|_| StatusCode::BAD_REQUEST)?;
-                req = match self.dev_command(hub, id, req, parts[3] == "sessions").await {
+                req = match self.dev_command(hub, id, req, parts[3]).await {
                     Ok(req) => req,
                     Err(err) => return Ok(err.into_response()),
                 };
@@ -409,6 +441,8 @@ mod tests {
             "/v1/activity",
             "/v1/api-keys",
             "/v1/dev-workspaces",
+            "/v1/sandboxes/catalog",
+            "/v1/sandbox-inventory",
         ] {
             assert_eq!(
                 call(&api, &admin, Method::GET, path, Value::Null).await.0,
@@ -420,6 +454,17 @@ mod tests {
                 StatusCode::UNAUTHORIZED
             );
         }
+        for invalid in [
+            json!({"environment":"python","desktop":true}),
+            json!({"environment":"python","variables":{"PASSWORD":"never"}}),
+            json!({"environment":"missing"}),
+            json!({"environment":"base","working_directory":"/tmp"}),
+        ] {
+            let (status, _) =
+                call(&api, &admin, Method::POST, "/v1/sandboxes/launch", invalid).await;
+            assert!(status.is_client_error());
+        }
+        assert_eq!(store.installation_quota().await.unwrap().used.sandboxes, 0);
         let user = store
             .issue_api_key(
                 &CreateApiKey {
@@ -431,6 +476,18 @@ mod tests {
             )
             .await
             .unwrap();
+        assert_eq!(
+            call(
+                &api,
+                &user.token,
+                Method::POST,
+                "/v1/sandboxes/launch",
+                json!({"environment":"python"})
+            )
+            .await
+            .0,
+            StatusCode::FORBIDDEN
+        );
         let options = json!({"name":"hello","environment":"python","network":"offline"});
         assert_eq!(
             call(&api, &user.token, Method::GET, "/v1/api-keys", Value::Null)

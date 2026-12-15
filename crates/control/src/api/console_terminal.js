@@ -6,7 +6,7 @@ import { element, group, short } from "./ui.js";
 import { check, uuid } from "./provision.js";
 
 export async function openTerminal(box, {recipe, button, openPanel, streamEvents, post, request, until,
-  capable, onClose, encode, remember, login, notice}) {
+  capable, onClose, encode, remember, login, notice, embedded}) {
   const persistent = capable(box,"shell_sessions");
   const pty = persistent && capable(box,"pty");
   const host = group("term-screen");
@@ -150,7 +150,8 @@ export async function openTerminal(box, {recipe, button, openPanel, streamEvents
     }
     write("\r\x1b[2K$ "+line+(cursor===line.length?"":"\x1b["+(line.length-cursor)+"D"));
   }
-  const modal=document.getElementById("panel");
+  const modal=embedded?.container||document.getElementById("panel");
+  if(embedded){openPanel=(_title,...nodes)=>modal.replaceChildren(...nodes);onClose=embedded.onClose;}
   const full=button("放大",() => {
     full.textContent=modal.classList.toggle("expanded") ? "还原" : "放大";
     terminal.focus();
@@ -166,6 +167,7 @@ export async function openTerminal(box, {recipe, button, openPanel, streamEvents
       }),full)),host,description);
   modal.classList.add("terminal-panel");
   terminal.open(host);
+  embedded?.focus(()=>{if(!closed){fit.fit();terminal.focus();}});
   fit.fit();
   terminal.focus();
   const size=() => ({rows:Math.max(2,terminal.rows),columns:Math.max(10,terminal.cols)});
@@ -191,6 +193,7 @@ export async function openTerminal(box, {recipe, button, openPanel, streamEvents
     if (data.includes("\r") || data.includes("\x03") || buffer.length>=256) flush();
     else timer??=setTimeout(flush,12);
   });
+  if(embedded?.isClosed()){terminal.dispose();stop.abort();observer.disconnect();return}
   if (!persistent) {
     write("\x1b[36m"+box.profile+"\x1b[0m · 独立命令模式\r\n$ ");
     connected=true;status.textContent="就绪";return;
@@ -218,5 +221,5 @@ export async function openTerminal(box, {recipe, button, openPanel, streamEvents
     check(["pending","queued"].includes(job.state),"Shell 已结束，请重新连接。");
     return false;
   });
-  connected=true;status.textContent=pty?"已连接 · PTY":"已连接 · Shell";terminal.focus();
+  connected=true;status.textContent=pty?"已连接 · PTY":"已连接 · Shell";if(!embedded||embedded.isVisible())terminal.focus();
 }

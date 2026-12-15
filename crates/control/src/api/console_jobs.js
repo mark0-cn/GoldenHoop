@@ -11,7 +11,7 @@ function status(j) {
     ["expired","failed","revoked"].includes(j.phase)?"bad":j.phase==="succeeded"?"good":""));
 }
 
-export function jobBoard({request,post,button,form,panels,complete,confirmAction,streamEvents,notice,refresh,createSandbox,key}) {
+export function jobBoard({request,post,button,form,panels,complete,confirmAction,streamEvents,notice,refresh,createSandbox,key,variableFields}) {
   let filter="all", term="", pageCursor="";
   async function control(j,action){
     const title={approve:"批准执行",cancel:"取消任务",retry:"重试任务"}[action];
@@ -80,14 +80,22 @@ export function jobBoard({request,post,button,form,panels,complete,confirmAction
     runs.label.hidden=true;
     frequency.input.onchange=()=>{runs.label.hidden=frequency.input.value==="0";};
     const hint=element("small","命令由所选沙箱内的 /bin/sh 执行。重复任务在上一次成功后计时。请勿输入密码或令牌。");
+    const variables=variableFields(null,{},"仅本任务的变量");
+    const cwd=field("工作目录","","text",{required:false,placeholder:"默认使用沙箱工作目录"});
+    const seconds=field("命令超时（秒）","600","number",{min:1,max:86400});
+    const output=field("输出上限（KiB）","1024","number",{min:1,max:65536});
+    const context=element("details",null,"wb-fold");
+    context.append(element("summary","工作目录、环境变量与执行限制"),group("wb-stack",
+      cwd.label,variables.node,group("resource-fields",seconds.label,output.label),
+      element("small","变量会随待审批的命令一起保存，仅用于本任务，不影响已经运行的终端。")));
     let submission=key(), last="";
     const sheet=form([target,title,group("resource-fields",project.label,agent.label),command,hint,when,
-      group("resource-fields",frequency.label,runs.label),group("resource-fields",priority.label,gate.label),preempt],"提交任务",async()=>{
+      group("resource-fields",frequency.label,runs.label),group("resource-fields",priority.label,gate.label),preempt,context],"提交任务",async()=>{
         const origin=panels.current();
         const interval=Number(frequency.input.value);
         const spec={title:title.input.value.trim(),project:project.input.value.trim(),agent:agent.input.value.trim(),
           start_at:when.input.value?new Date(when.input.value).toISOString():null,interval_seconds:interval||null,runs:interval?Number(runs.input.value):1,
-          command:{argv:["/bin/sh","-lc",command.input.value],cwd:boxes.find(b=>b.id===target.input.value)?.metadata?.["goldenhoop.project"]?"/workspace/volumes/project":"/workspace"},approval:gate.input.value==="review",priority:Number(priority.input.value),preemptible:preempt.input.value==="yield"};
+          command:{argv:["/bin/sh","-lc",command.input.value],cwd:cwd.input.value.trim()||(boxes.find(b=>b.id===target.input.value)?.metadata?.["goldenhoop.project"]?"/workspace/volumes/project":"/workspace"),env:variables.value(),timeout_seconds:seconds.input.valueAsNumber,max_output_bytes:output.input.valueAsNumber*1024},approval:gate.input.value==="review",priority:Number(priority.input.value),preemptible:preempt.input.value==="yield"};
         const finish=(spec.start_at?Date.parse(spec.start_at):Date.now())+(spec.runs-1)*interval*1000;
         if(finish>=Date.parse(boxes.find(b=>b.id===target.input.value).expires_at))throw new Error("计划超过沙箱有效期，请减少执行次数或使用更长有效期的沙箱。");
         const fingerprint=JSON.stringify([spec,target.input.value]);
@@ -130,5 +138,5 @@ export function jobBoard({request,post,button,form,panels,complete,confirmAction
     if(page.next_cursor)pages.append(button("下一页",()=>{pageCursor=page.next_cursor;return refresh();}));
     return [actions,totals,group("box job-filter",input.label,state.label),list,pages];
   }
-  return {submit,view};
+  return {submit,view,inspect};
 }

@@ -29,10 +29,10 @@ fn live(phase: JobPhase) -> bool {
 
 fn validate(spec: &JobSpec) -> Result<(), ApiError> {
     goldenhoop_core::validate_command(&spec.command)?;
+    goldenhoop_core::variables::validate(&spec.command.env, 128)?;
     if [&spec.title, &spec.project, &spec.agent]
         .into_iter()
         .any(|s| s.trim().is_empty() || s.len() > 160 || s.chars().any(char::is_control))
-        || !spec.command.env.is_empty()
         || encode(&spec.command)?.len() > 16384
         || spec.priority > 9
         || !(1..=100).contains(&spec.runs)
@@ -747,6 +747,38 @@ mod tests {
         let mut tx = db.pool.begin().await.unwrap();
         read(&mut tx, id).await.unwrap().job
     }
+    #[tokio::test]
+    async fn jobs_freeze_reviewed_variables_and_reject_secret_values() {
+        let db = Store::memory().await.unwrap();
+        let id = ready(&db).await;
+        let mut request = spec();
+        request.command.env.insert("NODE_ENV".into(), "test".into());
+        request.approval = true;
+        let job = db.submit_job(id, &request, "vars", None).await.unwrap();
+        assert_eq!(
+            db.job_command(id, job.id, None).await.unwrap().env,
+            request.command.env
+        );
+        assert!(!serde_json::to_string(&job).unwrap().contains("NODE_ENV"));
+        request
+            .command
+            .env
+            .insert("NODE_ENV".into(), "production".into());
+        assert!(db.submit_job(id, &request, "vars", None).await.is_err());
+        request
+            .command
+            .env
+            .insert("MY_API_KEY".into(), "private".into());
+        assert_eq!(
+            db.submit_job(id, &request, "bad", None)
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::InvalidRequest
+        );
+        db.close().await;
+    }
+
     #[tokio::test]
     async fn timeline_is_bounded_and_omits_command_arguments() {
         let db = Store::memory().await.unwrap();

@@ -1,6 +1,11 @@
 import { badge, bytes, date, element, field, group, identifier, labels, select, short, table } from "./ui.js";
 import { projectCenter } from "./projects.js";
 import { jobBoard } from "./jobs.js";
+import { navigation,decorate } from "./navigation.js";
+import { operationCenter } from "./operations.js";
+import { workspaceUI } from "./workbench.js";
+import { launchForm,variableFields } from "./launch.js";
+import { developmentCenter } from "./projects.js";
 import { evaluation } from "./evaluation.js";
 import { panelNavigation } from "./panels.js";
 import { clusterInventory, snapshotView, overviewMonitor, liveCapacity } from "./inventory.js";
@@ -52,7 +57,7 @@ function instanceTabs() {
 const dialog = byId("panel");
 const content = byId("content");
 const body = byId("dialogBody");
-const links = [...document.querySelectorAll("nav a")];
+decorate();
 const navToggle = byId("navToggle");
 function setMenu(open) {
   navToggle.setAttribute("aria-expanded", String(open));
@@ -72,6 +77,7 @@ const key = () => crypto.randomUUID();
 let token = "";
 let health;
 let profiles = [];
+let access=null, workbench;
 function accountScope() {
   return health?.instances?.[0];
 }
@@ -132,7 +138,19 @@ function userMessage(error) {
   }
   if (error.name==="TimeoutError") return "服务响应超时。请刷新查看进度，已提交的操作可能仍在执行。";
   if (error instanceof TypeError && /fetch/i.test(error.message)) return "连接中断。请检查网络，刷新核对操作结果。";
-  return error.message || "操作未完成，请刷新检查服务状态。";
+  const known=[
+    [/Sandbox name or launch key/,"同名沙箱或请求已存在。请回到沙箱列表继续，或更换名称。"],
+    [/Workspace busy|Sandbox busy|launch in progress/,"沙箱正在执行上一项操作，可在后台操作中查看进度。"],
+    [/variable|non-secret|credentials or proxy/i,"环境变量名或值不符合要求，敏感信息请使用凭据绑定。"],
+    [/Waiting for the graphical|Display service|Graphical session/i,"桌面服务尚未就绪，请查看此沙箱的执行记录并重试。"],
+    [/Finish running commands|stop.*terminal/i,"保存前请结束正在运行的命令并关闭终端。"],
+    [/Workspace archive|storage budget/i,"项目归档超出容量。原沙箱仍在，请先清理缓存或下载重要文件。"],
+    [/Sandbox generation|Environment or sandbox changed|Workspace session changed/,"当前运行实例或设置已变化，请刷新后再操作。"],
+    [/Workspace operation did not finish|Unable to allocate/i,"启动或保存未完成，请检查配额、节点和沙箱状态。"],
+    [/quota_exceeded|quota exceeded|capacity is reserved/i,"可用资源不足，请先停止闲置实例或调整申请。"]
+  ];
+  const match=known.find(([pattern])=>pattern.test(error.message||""));
+  return match?.[1]||error.message || "操作未完成，请刷新检查服务状态。";
 }
 
 async function confirmAction(message, accept="确认") {
@@ -205,6 +223,7 @@ function form(fields, title, callback) {
   const cancel = element("button","取消","form-cancel");
   cancel.type = "button";
   cancel.onclick = panels.back;
+  form.method="post";form.setAttribute("aria-label",title);
   form.append(...fields.map(f => f.label || f), group("form-actions",cancel,submit));
   form.onsubmit = async e => {
     e.preventDefault();
@@ -388,6 +407,12 @@ function chooseEnvironment(defaults) {
 }
 
 async function createSandbox(defaults) {
+  if (health.shared_control && workbench) {
+    const approved=ownerFor(commandProfile());
+    const environment=defaults?.environment||Object.entries(approved?.catalog||{}).find(([,image])=>image===defaults?.image)?.[0]||
+      (defaults?.image===approved?.images?.[commandProfile()]?"base":undefined);
+    return workbench.create(defaults?.profile==="local-firecracker"?"desktop":defaults?.preset||"develop",{environment});
+  }
   if (health.kubernetes_only) return chooseEnvironment(defaults);
   const stillHere=panels.guard();
   const session = lifetime.signal;
@@ -489,7 +514,7 @@ function sandboxActions(box) {
   if (box.state === "running") {
     if (box.desktop?.phase === "active") {
       quick.append(button("打开桌面",() => desktopAction(box.desktop,"connect"),"terminal-action"));
-      more.append(button("休眠",async () => {await panels.close();return desktopAction(box.desktop,"hibernate");}));
+      if(capable(box,"memory_snapshot"))more.append(button("休眠",async () => {await panels.close();return desktopAction(box.desktop,"hibernate");}));
     }
     quick.append(button("终端", () => terminal(box), box.desktop ? "" : "terminal-action"), button("文件", () => files(box)));
     if (["local-gvisor","local-runc-dev","kubernetes-gvisor","kubernetes-kata"].includes(box.profile) && capable(box, "commands")) {
@@ -840,7 +865,7 @@ async function scheduledOverview() {
   const details=element("details","","workspace-history");
   details.append(element("summary","调度与运行环境详情"),runtimeTable());
   return [...(missing.length?[group("box in-progress",element("strong",missing.join("、")+" 暂时无法连接，列表和计数仅包含在线服务。"),button("重试",()=>refresh()))]:[]),
-    recentSandboxes(recent.items,recent),group("resources",capacity,host),
+    ...(!health.shared_control?[recentSandboxes(recent.items,recent)]:[]),group("resources",capacity,host),
     ...(nodes.enabled && summary.complete!==false?[launchRoom(nodes,summary.pools)]:[]),
     group("report-section",element("h2","启动与恢复耗时"),table(["类型","操作","样本","P50","P95"],timings.map(s=>[
       environmentLabel(s.profile),s.operation==="create"?"创建":"快照恢复",String(s.count),s.p50_ms+" ms",s.p95_ms+" ms"
@@ -985,7 +1010,7 @@ async function streamEvents(id, output, signal, read=request) {
   throw new Error("输出流中断，尚未确认执行结果。执行 ID " + id);
 }
 
-async function terminal(box,recipe) {
+async function terminal(box,recipe,embedded) {
   const login=lifetime.signal;
   const stillHere=panels.guard();
   const {openTerminal} = await import("./terminal.js");
@@ -998,10 +1023,11 @@ async function terminal(box,recipe) {
   await openTerminal(box,{recipe:environment,button,openPanel,streamEvents:(...args)=>streamEvents(...args,api),
     post:send,request:api,until,capable,notice,login,
     encode:base64,remember:(id,sandbox) => sessionExecutions.set(id,sandbox),
-    onClose:panels.onClose});
+    onClose:panels.onClose,embedded});
 }
 
 function newDesktop() {
+  if (health.shared_control && workbench) return workbench.create("desktop");
   const session = lifetime.signal;
   const send = (path, options) => {
     session.throwIfAborted();
@@ -1363,6 +1389,7 @@ const launching = new Set();
 // Retain the idempotency key while delivery is ambiguous. Only the same
 // identity, recipe and immutable image may reuse it after a reload.
 async function startEnvironment(name, image, runtime, control, custom) {
+  if(health.shared_control&&workbench)return workbench.create("develop",{environment:name,cpu_millis:custom?.cpu_millis,memory_mib:custom?.memory_bytes/1048576,ttl_seconds:custom?.ttl_seconds});
   const session=lifetime.signal;
   const title=environmentNames[name];
   const owner=ownerFor(runtime.id);
@@ -1997,7 +2024,19 @@ async function sandboxes() {
   return list;
 }
 
-const jobs=jobBoard({request,post,button,form,panels,complete,confirmAction,streamEvents,notice,refresh,createSandbox,key});
+const jobs=jobBoard({request,post,button,form,panels,complete,confirmAction,streamEvents,notice,refresh,createSandbox,key,variableFields});
+const operations=operationCenter({button,openPanel,panels,notice,userMessage,confirmAction});
+function makeWorkbench(){
+  return workspaceUI({
+    get health(){return health},get profiles(){return profiles},get access(){return access},login:lifetime.signal,
+    get interval(){return intervalSeconds},setIntervalSeconds(n){intervalSeconds=n;schedule()},
+    request,post,remove,collection,operation,complete,button,form,panels,openPanel,notice,refresh,perform,confirmAction,
+    until,check,uuid,key,base64,decode,root,copyButton,detail,terminal,jobs,streamEvents,center,capable,hostStatus:nodeStatus,developmentCenter,
+    desktopAction,previewServices,executionLog,timeline,handoff,capture,clone,removeSnapshot,memoryCopies,changeBox,
+    operations,userMessage,environmentNames,launchForm,profile,runtimeTable,legacyTemplates:templates,
+    legacySandboxes:sandboxes,legacyDesktop:desktops,createSandbox,sessionExecutions,sessionKeys
+  });
+}
 function center(){
   return projectCenter({request,post,remove,key,button,form,panels,complete,notice,confirmAction,refresh,development:health?.dev_workspaces,
     profiles,operation,terminal,files,createSandbox,preview:previewServices,jobs,copyButton,decode,check,
@@ -2005,11 +2044,14 @@ function center(){
       approved:health.instances?.flatMap(m=>Object.entries(m.images||{}))||[]})});
 }
 const views = {
-  projects:()=>center().view(),files:()=>center().fileCenter(),
+  projects:()=>center().view(),files:()=>workbench.storage(),
+  archives:()=>workbench.archives(),volumes:()=>workbench.volumes(),images:()=>workbench.images(),
+  client:()=>workbench.preferences(),sandbox:()=>workbench.detail(),
   jobs:jobs.view,
-  overview, sandboxes,
-  workspaces:desktops, snapshots, templates, cluster, pools:warmPools,
-  skill:()=>skillView({health,profiles,request,copyButton,environmentNames}), evaluation: () => evaluation({button,form,openPanel}), keys, audit, settings
+  overview, sandboxes:()=>workbench.list(),
+  workspaces:()=>health.shared_control?workbench.list("desktop"):desktops(),
+  snapshots, templates:()=>workbench.templates(), cluster, pools:warmPools,
+  skill:async()=>workbench.integrations(await skillView({health,profiles,request,copyButton,environmentNames})), evaluation: () => evaluation({button,form,openPanel}), keys, audit, settings
 };
 let intervalSeconds = 0;
 let timer;
@@ -2037,15 +2079,11 @@ async function refresh(quiet=false) {
   clearTimeout(timer);
   const view = ++activeView;
   const route = location.hash.slice(1);
-  const name = Object.hasOwn(views,route) ? route : "overview";
-  for (const link of links) {
-    if (link.hash === "#" + name) {
-      byId("heading").textContent = link.textContent;
-      link.setAttribute("aria-current","page");
-    } else link.removeAttribute("aria-current");
-  }
+  const {name,blocked}=navigation(route,access,health);
+  if(!quiet)workbench?.leaveUnless(route);
+  byId("shell").classList.toggle("in-sandbox",name==="sandbox");
   const create = byId("create");
-  create.textContent = name === "workspaces" ? "＋ 创建云电脑" : "＋ 创建沙箱";
+  create.textContent = name === "workspaces"&&!health.shared_control ? "＋ 创建云电脑" : "＋ 新建沙箱";
   create.onclick = () => perform(create,() => name === "workspaces" ? newDesktop() : createSandbox());
   if (!quiet) {
     create.hidden = true;
@@ -2062,7 +2100,8 @@ async function refresh(quiet=false) {
     health = identity;
     profiles = runtimes;
     updateSwitch();
-    let hideCreate = !["overview","sandboxes"].includes(name) || !runtimes.some(p => p.availability==="available");
+    if(blocked)throw new Error("此页面需要管理员权限。请返回沙箱，或用管理员令牌登录。");
+    let hideCreate = !(health.shared_control?["sandboxes","templates"]:["overview","sandboxes"]).includes(name) || !runtimes.some(p => p.availability==="available");
     if (name === "workspaces" && health.worker_ready) {
       const vm = profile("local-firecracker");
       if (vm?.availability === "available" && vm.capabilities.includes("memory_snapshot")) {
@@ -2074,7 +2113,7 @@ async function refresh(quiet=false) {
         hideCreate = !/^sha256:[0-9a-f]{64}$/.test(defaults?.image);
       }
     }
-    create.hidden=hideCreate;
+    create.hidden=hideCreate||access?.global_access===false||access?.actions?.some(a=>a.id==="sandbox_create"&&a.authorized===false);
     byId("version").textContent = "v" + identity.version;
     const placement = health.instances ? "统一控制台" : profiles.some(p => p.placement === "kubernetes") ? "集群实例" :
       profile("local-firecracker")?.capabilities.includes("memory_snapshot") ? "桌面实例" : "当前实例";
@@ -2085,6 +2124,7 @@ async function refresh(quiet=false) {
     if (view === activeView && !(quiet && skipUpdate())) {
       const open=quiet?[...content.querySelectorAll("details")].map(d=>d.open):[];
       content.replaceChildren(...nodes);
+      workbench?.mounted(route);
       if (quiet) content.querySelectorAll("details").forEach((d,i)=>{if (i<open.length) d.open=open[i];});
       return true;
     }
@@ -2104,6 +2144,7 @@ async function refresh(quiet=false) {
 
 function disconnect() {
   panels.reset();
+  workbench?.dispose();workbench=null;access=null;operations.clear();
   sessionExecutions.clear();
   sessionKeys.clear();
   catalogQuery="";
@@ -2141,6 +2182,9 @@ byId("authenticate").onsubmit = async event => {
     check(window.isSecureContext,"远程连接控制台需要 HTTPS。");
     health = await request("healthz");
     uuid(health.installation_id);
+    access=await request("v1/capabilities").catch(error=>{if(error.status===401)throw error;return null});
+    if(access&&access.installation_id!==health.installation_id)access=null;
+    workbench=makeWorkbench();
     byId("shell").hidden = false;
     byId("login").hidden = true;
     await refresh();
@@ -2164,6 +2208,7 @@ if (gateway.length) {
   const switcher = group("login-switch",element("small","两个实例使用独立令牌，请核对转发端口。"),other);
   byId("authenticate").append(switcher);
 }
+byId("account").onclick=()=>workbench?.account();
 byId("logout").onclick = disconnect;
 byId("refresh").onclick = event => perform(event.currentTarget,async ()=>{
   if (await refresh()) notice(byId("heading").textContent+"已刷新");

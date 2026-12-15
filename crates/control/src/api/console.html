@@ -10,7 +10,7 @@
 </head>
 <body>
 <section id="login">
-  <form id="authenticate">
+  <form id="authenticate" method="post">
     <div class="brand"><span class="mark"></span>GoldenHoop</div>
     <h1>连接控制台</h1>
     <code id="endpoint"></code>
@@ -23,33 +23,29 @@
 <div id="shell" hidden>
   <aside>
     <div class="brand"><span class="mark"></span>GoldenHoop</div>
-    <button id="navToggle" aria-controls="navigation" aria-expanded="false">菜单</button>
+    <button id="navToggle" type="button" aria-controls="navigation" aria-expanded="false">菜单</button>
     <nav id="navigation" aria-label="主导航">
-      <span class="nav-group">工作区</span>
-      <a href="#overview">运行概览</a>
-      <a href="#projects">开发工作区</a>
-      <a href="#jobs">任务中心</a>
-      <a href="#files">文件中心</a>
-      <a href="#sandboxes">沙箱</a>
-      <a href="#workspaces">云电脑</a>
-      <a href="#snapshots">快照</a>
-      <span class="nav-group">运行环境</span>
-      <a href="#templates">镜像与模板</a>
-      <a href="#cluster">集群与节点</a>
-      <a href="#pools">预热池</a>
-      <a href="#skill">Agent Skill</a>
-      <a href="#evaluation">Agent 评测</a>
-      <span class="nav-group">管理</span>
-      <a href="#keys">API 密钥</a>
-      <a href="#audit">审计日志</a>
-      <a href="#settings">实例设置</a>
+      <span class="nav-group">工作台</span>
+      <a href="#sandboxes" data-icon="box">沙箱</a>
+      <a href="#jobs" data-icon="tasks">任务中心</a>
+      <a href="#files" data-icon="folder">存储</a>
+      <a href="#templates" data-icon="layers">模板库</a>
+      <span class="nav-group">开发者</span>
+      <a href="#skill" data-icon="plug">Agent 接入</a>
+      <a href="#overview" id="adminNav" data-icon="settings" hidden>系统管理</a>
     </nav>
-    <footer><code id="version"></code><button id="logout">断开连接</button></footer>
+    <footer><code id="version"></code><button type="button" id="logout">断开连接</button></footer>
   </aside>
   <main>
-    <header><div class="page-title"><h1 id="heading"></h1><small id="identity"></small><span id="switch" hidden></span></div>
-      <div class="actions"><button id="refresh">刷新</button><button id="create" class="primary">＋ 创建沙箱</button></div>
+    <header class="workbench-header"><div class="page-title"><h1 id="heading" tabindex="-1"></h1><small id="identity"></small><span id="switch" hidden></span></div>
+      <div class="actions app-controls">
+        <button type="button" id="refresh" aria-label="刷新" data-icon="refresh"></button>
+        <button type="button" id="operations" aria-label="后台操作" data-icon="activity"><span id="operationCount" hidden></span></button>
+        <button type="button" id="account" aria-label="帮助与偏好设置" data-icon="help"></button>
+        <button type="button" id="create" class="primary">＋ 新建沙箱</button>
+      </div>
     </header>
+    <div id="sections" class="workbench-sections" hidden></div>
     <div id="notice" role="status" aria-live="polite"></div>
     <section id="content"></section>
   </main>

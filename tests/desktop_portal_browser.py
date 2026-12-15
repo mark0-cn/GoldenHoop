@@ -175,12 +175,12 @@ def panel_navigation(page, server_url, token):
     expect(heading).to_contain_text("检查依赖")
     page.keyboard.press("Escape")
     expect(page.locator("#panel")).to_be_hidden()
-    navigate("projects")
+    page.evaluate("location.hash='projects'")
     expect(page.locator("#content")).to_contain_text("持久卷环境")
     navigate("files")
     expect(page.locator("#content")).to_contain_text("浏览文件")
     dev_enabled=True
-    navigate("projects")
+    page.evaluate("location.hash='projects'")
     page.get_by_role("button",name="扩容",exact=True).click()
     page.get_by_label("扩容后的工作目录").select_option("1536")
     page.get_by_role("button",name="立即扩容",exact=True).click()
@@ -340,6 +340,8 @@ def console_states(browser, assets, server_url, token):
              "ui.js": "console_ui.js", "panels.js": "console_panels.js", "inventory.js": "console_inventory.js", "skill.js": "console_skill.js", "evaluation.js": "console_evaluation.js","jobs.js":"console_jobs.js","projects.js":"console_projects.js",
              "quota.js": "console_quota.js", "choices.js": "console_choices.js",
              "provision.js": "desktop_provision.js"}
+    for module in ("workbench","navigation","launch","explorer","agent","operations","desk"):
+        files[module+".js"]="console_"+module+".js"
     unexpected = []
     requests = []
     native = {"id": "local-firecracker", "availability": "available", "capabilities": ["memory_snapshot"]}
@@ -363,6 +365,8 @@ def console_states(browser, assets, server_url, token):
         if url.path.startswith("/console/"):
             path = assets / files[url.path[len("/console/"):]]
             mime = {".js": "text/javascript", ".css": "text/css", ".html": "text/html"}[path.suffix]
+            if path.name == "console.css":
+                return route.fulfill(body=path.read_bytes()+b"\n"+(assets/"console_workbench.css").read_bytes(),content_type=mime)
             return route.fulfill(path=path, content_type=mime + "; charset=utf-8")
         if url.path == "/favicon.ico":
             return route.fulfill(status=404)
@@ -374,6 +378,9 @@ def console_states(browser, assets, server_url, token):
                 info["instances"]=[{"kind":"sandbox","port":17891,"installation_id":instance,
                                     "profiles":["local-gvisor"],"catalog":{"python":digest}}]
             return route.fulfill(json=info)
+        if url.path == "/v1/capabilities":
+            return route.fulfill(json={"schema_version":1,"installation_id":instance,"administrator":True,
+                                       "global_access":True,"actions":[],"permissions":["read","write","execute"]})
         if url.path == "/v1/profiles":
             return route.fulfill(json=profiles)
         if selecting:

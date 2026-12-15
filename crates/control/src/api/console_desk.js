@@ -1,0 +1,290 @@
+// Interactive sandbox detail. Each running terminal owns an independent session.
+import {element,group,badge,short,date,bytes,table} from "./ui.js";
+import {icon,tabControl} from "./navigation.js";
+import {explorer} from "./explorer.js";
+
+function linkedButton(ctx,title,glyph,fn,cls=""){
+  const button=ctx.button(title,fn,"wb-icon "+cls);
+  button.prepend(icon(glyph));
+  return button;
+}
+
+function terminals(ctx,r,pane){
+  const {button,notice,login,userMessage}=ctx;
+  const list=group("session-tabs"),display=group("session-display");
+  let stopped=false,number=0,live=null;
+  const slots=new Set();
+  const plus=linkedButton(ctx,"添加终端","plus",spawn,"wb-link");
+  pane.append(group("session-toolbar",list,plus),display);
+  function switchTo(slot){
+    live=slot;
+    for(const s of slots){
+      s.container.hidden=s!==slot;
+      s.title.setAttribute("aria-pressed",String(s===slot));
+    }
+    slot.focus?.();
+  }
+  async function close(slot,selectNext=true){
+    if(!slots.has(slot))return;
+    slots.delete(slot);
+    slot.closed=true;slot.pill.remove();slot.container.remove();
+    if(live===slot)live=null;
+    if(selectNext&&!live){
+      if(slots.size)switchTo([...slots].at(-1));
+      else display.replaceChildren(group("idle-terminal",element("p","终端已关闭，沙箱仍在运行。"),
+        button("打开终端",spawn)));
+    }
+    plus.disabled=false;
+    await slot.cleanup?.();
+  }
+  async function spawn(){
+    if(stopped)return;
+    if(slots.size>=4){notice("当前页面最多同时打开 4 个终端。",true);return}
+    if(!slots.size)display.replaceChildren();
+    const slot={container:group("term-embedded"),closed:false};
+    const title="终端 "+(++number);
+    slot.title=button(title,()=>switchTo(slot));
+    const closeButton=button("",()=>close(slot),"wb-close");
+    closeButton.append(icon("close"));closeButton.setAttribute("aria-label","关闭"+title);
+    slot.pill=group("session-pill",slot.title,closeButton);
+    list.append(slot.pill);display.append(slot.container);
+    slots.add(slot);switchTo(slot);
+    try{
+      await ctx.terminal(r.box,r.environment,{
+        container:slot.container,onClose(fn){slot.cleanup=fn;if(slot.closed||stopped)fn().catch(()=>{});},
+        focus(fn){slot.focus=fn},isClosed:()=>slot.closed||stopped,isVisible:()=>live===slot&&!pane.hidden
+      });
+    }catch(error){
+      if(slot.closed||login.aborted)return;
+      slot.container.replaceChildren(group("box wb-stack",element("p",userMessage(error),"error"),
+        button("重新连接",async()=>{await close(slot);await spawn()})));
+    }
+  }
+  return {show(){if(!slots.size&&!number)spawn();else live?.focus?.()},
+    async closeAll(){await Promise.all([...slots].map(s=>close(s,false)))},
+    dispose(){stopped=true;for(const slot of slots)close(slot,false).catch(()=>{})}};
+}
+
+function displayPanel(ctx,r,pane){
+  const {button,check,request,post}=ctx;
+  let rfb=null,channel=null,revision=0,closed=false;
+  const host=group("rfb-screen");
+  const status=element("span","尚未连接","term-state");
+  status.setAttribute("role","status");
+  const sync=button("重新连接",attach);
+  const input=button("切换为只读",()=>control(rfb?.viewOnly));
+  input.disabled=true;
+  const external=button("新窗口与录像",()=>ctx.desktopAction(r.desktop,"connect"));
+  const full=button("全屏",async()=>{if(document.fullscreenElement)await document.exitFullscreen();else await pane.requestFullscreen()});
+  pane.append(group("row desktop-toolbar",status,group("actions",input,sync,external,document.fullscreenEnabled?full:null)),host);
+  function control(active){
+    if(!rfb)return;
+    rfb.viewOnly=!active;
+    input.textContent=active?"切换为只读":"接管操作";
+    input.setAttribute("aria-pressed",String(active));
+    if(active){channel?.postMessage("focus");rfb.focus()}
+  }
+  function dispose(){
+    ++revision;closed=true;channel?.close();rfb?.disconnect();rfb=null;
+  }
+  async function attach(){
+    const seq=++revision;
+    sync.hidden=true;input.disabled=true;status.textContent="正在连接桌面…";
+    rfb?.disconnect();channel?.close();host.replaceChildren();
+    try{
+      const wid=ctx.uuid(r.desktop.workspace_id);
+      const current=await request("v1/workspaces/"+wid+"/desktop");
+      check(current.workspace_id===wid&&current.sandbox_id===r.box.id&&current.generation===r.desktop.generation,"桌面实例已变化，请刷新。");
+      const path="v1/workspaces/"+wid+"/desktop/"+current.generation+"/";
+      const {default:RFB}=await import(new URL("desktop-assets/novnc/core/rfb.js",ctx.root).href);
+      if(closed||revision!==seq)return;
+      const {ticket}=await post(path+"tickets");
+      check(/^[a-f0-9]{64}$/.test(ticket),"无法签发桌面连接票据。");
+      const res=await fetch(new URL(path+"exchange",ctx.root),{
+        method:"POST",credentials:"same-origin",redirect:"error",cache:"no-store",
+        headers:{"Content-Type":"application/json"},body:JSON.stringify({ticket}),signal:AbortSignal.any([ctx.login,AbortSignal.timeout(15000)])
+      });
+      check(res.status===204,"连接票据已失效，请重试。");
+      if(closed||revision!==seq)return;
+      const socket=new URL(path+"socket",ctx.root);
+      socket.protocol=ctx.root.protocol==="https:"?"wss:":"ws:";
+      channel=globalThis.BroadcastChannel?new BroadcastChannel("goldenhoop-focus-"+new URL(path+"viewer",ctx.root).pathname):null;
+      if(channel)channel.onmessage=({data})=>{if(data==="focus")control(false)};
+      rfb=new RFB(host,socket.href,{shared:true});
+      rfb.scaleViewport=true;
+      const timer=setTimeout(()=>{if(seq===revision&&!closed&&input.disabled){rfb?.disconnect();sync.hidden=false;status.textContent="连接超时，可以重试。"}},30000);
+      rfb.addEventListener("connect",()=>{
+        clearTimeout(timer);if(seq!==revision)return;
+        status.textContent="已连接";input.disabled=false;control(true);
+      });
+      rfb.addEventListener("disconnect",()=>{
+        clearTimeout(timer);if(seq!==revision||closed)return;
+        channel?.close();rfb=null;sync.hidden=false;input.disabled=true;status.textContent="桌面已断开，点击重新连接。";
+      });
+    }catch(error){if(seq===revision&&!closed){sync.hidden=false;status.textContent=ctx.userMessage(error)}}
+  }
+  return {show(){if(revision===0)attach();else if(rfb&&!rfb.viewOnly)rfb.focus()},dispose};
+}
+
+function previews(ctx,r,pane){
+  const box=r.box,path="v1/sandboxes/"+box.id;
+  let running=false,ended=false,last="";
+  const name={80:"HTTP",3000:"Web",5173:"Vite",8000:"HTTP",8080:"HTTP",8787:"VS Code",8888:"Jupyter"};
+  const ports=group("wb-stack");
+  const actions=group("actions",ctx.button("刷新端口",()=>poll(true)),ctx.button("链接与分享",()=>ctx.previewServices({...box,devWorkspace:!!r.work})));
+  pane.append(group("row",element("h3","运行中的服务"),actions),ports);
+  async function open(port){
+    const tab=window.open("about:blank","_blank");
+    ctx.check(tab,"浏览器拦截了新标签页，请允许弹窗。");tab.opener=null;
+    try{
+      const grant=await ctx.post(path+"/interactive-previews",{port,ttl_seconds:600});
+      const u=new URL(grant.url);
+      ctx.check(u.protocol===ctx.root.protocol&&(u.hostname===ctx.root.hostname||ctx.root.hostname==="localhost"&&u.hostname==="127.0.0.1")&&u.origin!==ctx.root.origin&&Number(u.port)>=1024&&
+        !u.username&&!u.password&&u.pathname==="/_goldenhoop/open"&&/^#[a-f0-9]{64}$/.test(u.hash),"预览地址不可信。");
+      if(ended||ctx.login.aborted||tab.closed){
+        tab.close();if(!ctx.login.aborted)await ctx.remove(path+"/interactive-previews/"+ctx.uuid(grant.id));return;
+      }
+      tab.location.replace(u.href);
+      ctx.notice("交互预览已打开，链接有效期为 10 分钟。");
+    }catch(error){tab.close();throw error}
+  }
+  async function poll(force=false){
+    if(ended||running||document.hidden||ctx.login.aborted)return;
+    running=true;
+    try{
+      const data=await ctx.post(path+"/preview",{action:"ports"});
+      if(ended)return;
+      ctx.check(data.kind==="ports"&&Array.isArray(data.ports),"未返回端口列表。");
+      const visible=data.ports.filter(v=>Number.isInteger(v)&&v>=1024&&v<=65535&&![31808,31809,5900].includes(v));
+      const hash=visible.join();
+      if(!force&&hash===last&&ports.childNodes.length)return;
+      const rows=visible.map(port=>[String(port),name[port]||"应用服务",ctx.button("打开应用",()=>open(port),"terminal-action")]);
+      ports.replaceChildren(table(["端口","服务","访问"],rows,"尚未发现服务。启动应用后，新端口会自动出现在这里。"));
+      if(last!==hash&&visible.length&&pane.hidden)ctx.notice("发现运行中的端口 "+visible.slice(0,3).join("、")+"，可在「预览」中打开。");
+      last=hash;
+    }catch(error){
+      if(!ended){ports.replaceChildren(element("p",ctx.userMessage(error),"error"));last="retry"}
+    }finally{running=false}
+  }
+  return {poll,dispose(){ended=true}};
+}
+
+export function sandboxDesk(ctx,current,preferred){
+  let r=current,alive=true,started=false,taskTimer=null;
+  const {button,can,admin,openPanel,check,notice}=ctx;
+  const node=group("wb-stack sandbox-desk");
+  const back=linkedButton(ctx,"我的沙箱","arrow",async()=>{if(!files||await files.dirtyGuard())ctx.toList()},"wb-link");
+  const head=group("desk-lead",back,badge(r.state),
+    element("small",(ctx.environmentNames[r.environment]||r.environment)+" · "+(r.graphical?"图形桌面 · ":"")+(r.mode==="memory"?"可休眠":r.mode==="files"?"保留项目":r.mode==="volume"?"持久卷":"临时使用")));
+  const action=group("actions");
+  const run=r.state==="running"&&r.box?.state==="running";
+  if(run)action.append(linkedButton(ctx,"连接 Agent","plug",()=>ctx.connect(r),"terminal-action"));
+  action.append(linkedButton(ctx,"设置","settings",()=>ctx.config(r)));
+  if(run&&can("write")){
+    if(r.mode==="files")action.append(button("保存并停止",()=>ctx.act(r,"close")));
+    if(r.mode==="memory")action.append(button("休眠",()=>ctx.act(r,"hibernate")));
+    if(r.mode==="temporary")action.append(button("停止并删除",()=>ctx.act(r,"terminate"),"danger"));
+  }
+  const alert=group("desk-alerts");
+  node.append(group("row desk-tools",head,action),alert);
+  let files,terminal,desktop,preview;
+  const view={id:r.id,sid:r.box?.id,state:r.state,node,update(next){r=next;},dirty:()=>!!files?.dirty(),prepareLeave:async()=>{
+    if(!files)return true;
+    if(!await files.dirtyGuard())return false;
+    desktop?.dispose();
+    await terminal?.closeAll();
+    return true;
+  },dispose(){
+    if(!alive)return;
+    alive=false;clearInterval(taskTimer);files?.dispose();terminal?.dispose();desktop?.dispose();preview?.dispose();
+  }};
+  if(!run){
+    const body=group("box wb-stack",element("h2",r.name),badge(r.state));
+    if(r.state==="stopped")body.append(element("p","启动后可继续使用已保存的文件。"),button("启动沙箱",()=>ctx.act(r,"open"),"primary"));
+    else if(r.state==="hibernated")body.append(element("p","程序和文件已保存，可从休眠处继续。"),button("唤醒沙箱",()=>ctx.act(r,"resume"),"primary"));
+    else body.append(element("p",r.box?.reason||"此实例暂不可操作，请查看运行记录。"),button("刷新状态",()=>ctx.refresh()));
+    node.append(body);
+    view.mount=()=>{};
+    return view;
+  }
+  const ui=group("work-split");
+  const right=group("workspace-area");
+  const panes=new Map();
+  const pages=[];
+  const add=(key,name)=>{pages.push([key,name]);const p=group("desk-pane pane-"+key);panes.set(key,p);return p};
+  const term=can("execute")&&ctx.capable(r.box,"commands")?add("terminal","终端"):null;
+  const editor=add("editor","编辑器");
+  const graph=ctx.hasViewer(r)&&can("execute")?add("desktop","桌面"):null;
+  const port=can("execute")&&["kubernetes-gvisor","kubernetes-kata","local-gvisor","local-runc-dev"].includes(r.box.profile)?add("preview","预览"):null;
+  let activeTab=panes.has(preferred)?preferred:pages[0][0];
+  const tabs=tabControl("沙箱工具",pages,activate);
+  const toggle=linkedButton(ctx,"文件","folder",()=>{
+    const hidden=ui.classList.toggle("no-files");
+    toggle.setAttribute("aria-expanded",String(!hidden));
+  });
+  toggle.setAttribute("aria-expanded","true");
+  function activate(id){
+    activeTab=id;tabs.select(id);
+    for(const [k,v] of panes)v.hidden=k!==id;
+    if(id==="terminal")terminal?.show();
+    if(id==="desktop")desktop?.show();
+    if(id==="preview")preview?.poll(true);
+  }
+  files=explorer(ctx,r,()=>activate("editor"));
+  if(term)terminal=terminals(ctx,r,term);
+  if(graph)desktop=displayPanel(ctx,r,graph);
+  if(port)preview=previews(ctx,r,port);
+  const extra=group("actions",toggle);
+  if(r.environment==="vscode"&&r.work)extra.append(button("打开 VS Code",async()=>(await ctx.devTools()).editor(r.work)));
+  if(r.work&&r.network==="allowlist"&&can("network"))extra.append(button("联网管理",async()=>(await ctx.devTools()).manageNetwork(r.work)));
+  right.append(group("row desk-tabs",tabs.tabs,extra));
+  for(const [k,v] of panes){tabs.bind(k,v);v.hidden=k!==activeTab;right.append(v)}
+  editor.append(files.editor);
+  ui.append(files.side,right);node.append(ui);
+  const commands=group("actions");
+  const cap=r.resources;
+  const monitor=group("desk-status",element("span",cap?cap.cpu_millis/1000+" 核 · "+bytes(cap.memory_bytes):"资源待确认"),
+    r.work?.workspace_mib?element("span","工作目录 "+bytes(r.work.workspace_mib*2**20)):null,
+    r.expires?element("span","到期 "+date(r.expires)):null,
+    r.work?.saved_at?element("span","保存于 "+date(r.work.saved_at)):null);
+  if(can("execute"))commands.append(button("新建任务",()=>ctx.jobs.submit(r.box)));
+  commands.append(button("执行日志",()=>ctx.executionLog(r.box)),button("任务时间线",()=>ctx.timeline(r.box.id,r.box.profile)));
+  if(port)commands.append(button("端口",()=>activate("preview")));
+  if(r.work&&r.mode!=="memory"){
+    if(r.mode==="files")commands.append(button("保存版本",()=>ctx.act(r,"save")),button("保存记录",async()=>(await ctx.devTools()).versions(r.work)));
+    if(r.environment!=="base")commands.append(button("扩容",async()=>(await ctx.devTools()).expand(r.work)));
+  }
+  if(r.work)commands.append(button("环境变量",()=>ctx.vars(r)));
+  if(admin())commands.append(button("人工接管",()=>ctx.handoff(r.box)));
+  node.append(group("box desk-dock",commands,monitor));
+  let clock=0,loading=false;
+  async function poll(){
+    if(!alive||loading||document.hidden||ctx.login.aborted)return;
+    loading=true;
+    try{
+      const notices=[];
+      if(r.expires&&Date.parse(r.expires)-Date.now()<=180000){
+        const remaining=Math.max(0,Math.ceil((Date.parse(r.expires)-Date.now())/60000));
+        const prompt=remaining?"本次计算还剩约 "+remaining+" 分钟，请及时保存。":"实例已到期，请刷新核实回收情况。";
+        notices.push(group("row",element("span",prompt),remaining&&r.mode==="files"?button("保存版本",()=>ctx.act(r,"save")):null,
+          remaining&&r.mode==="memory"?button("休眠",()=>ctx.act(r,"hibernate")):null,button("刷新状态",()=>ctx.refresh())));
+      }
+      if(r.work&&r.network==="allowlist"&&can("network")){
+        const policy=await ctx.request("v1/dev-workspaces/"+ctx.uuid(r.id)+"/allowlist");
+        const hosts=policy.blocked.filter(h=>!policy.added.includes(h));
+        if(hosts.length)notices.push(group("row",element("span","最近拦截了 "+hosts.slice(-2).join("、")),button("核对并放行",async()=>(await ctx.devTools()).manageNetwork(r.work))));
+      }
+      if(alive&&alert.textContent!==notices.map(x=>x.textContent).join(""))alert.replaceChildren(...notices);
+      if(preview&&(activeTab==="preview"||clock++%3===0))await preview.poll();
+    }catch(error){if(![403,404].includes(error.status)&&alive)alert.replaceChildren(element("p",ctx.userMessage(error),"error"))}
+    finally{loading=false}
+  }
+  view.mount=()=>{
+    if(started)return;
+    started=true;
+    activate(activeTab);files.refresh();poll();
+    taskTimer=setInterval(poll,6500);
+    if(preferred==="agent")ctx.connect(r);
+  };
+  return view;
+}
