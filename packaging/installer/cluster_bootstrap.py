@@ -1418,8 +1418,11 @@ def verify_ready(service, bind, token, instance):
             health = services.fetch(bind, token, "/healthz", child)
             if health and health.get("installation_id") == instance and health.get("worker_ready") is True:
                 profiles = services.fetch(bind, token, "/v1/profiles", child)
-                return isinstance(profiles, list) and len(profiles) == 1 and profiles[0]["id"] == "kubernetes-gvisor" and (
-                    profiles[0]["availability"] == "available")
+                expected = {"kubernetes-gvisor"}
+                if health.get("shared_control") is True:
+                    expected.add("local-firecracker")
+                return (isinstance(profiles, list) and len(profiles) == len(expected)
+                        and {p["id"] for p in profiles if p["availability"] == "available"} == expected)
     except (OSError, ValueError):
         return False
     return False
@@ -1493,6 +1496,25 @@ test "$(awk 'NR>2 {print $1}' /proc/net/dev)" = 'lo:'""")
     return {"sandbox": sandbox, "pod_uid": pod_uid, "guest_marker": True, "loopback_only": True,
             "cri_runtime": "io.containerd.runsc.v1", "pod_pid_limit": pod_pid_limit,
             "cri_states": cri_states, "cleanup": "complete"}
+
+
+def install_desktop_manager(plan, state, assets, installation, image):
+    """Use the committed PostgreSQL identity for the node. Never create a desktop database."""
+    prepare_desktop_node()
+    source = assets / "desktop" / "goldenhoop-desktop"
+    placement = ROOT / "desktop-scheduler" / "placement.json"
+    result = run(["bash", source / "install.sh", "--kubernetes-placement", placement,
+                  "--control-installation", installation], timeout=1200)
+    node = json.loads(result.stdout)
+    require(node["mode"] == "kubernetes-node" and node["installation_id"] == installation
+            and node["version"] == plan["version"], "KVM node identity or bundle version changed")
+    vm = read(installed_private_file(node["firecrackerConfig"]))
+    settings = state / "control.json"
+    keep(settings, serial({"installation":installation, "public_ip":plan["host"]["address"],
+                           "images":{"kubernetes-gvisor":image,"local-firecracker":vm["image"]},
+                           "catalog":plan.get("environments",{})}) + b"\n")
+    return {"controlConfig":str(settings), **{k:node[k] for k in
+            ("desktopPlacement","desktopAssets","firecrackerConfig")}}
 
 
 def install_service(kube, config, plan, state, source, assets, owner, dependencies):
@@ -1577,6 +1599,8 @@ def install_service(kube, config, plan, state, source, assets, owner, dependenci
     service = state / "service.json"
     port = plan["ports"]["api"]
     private = {k: v for k, v in spec.items() if k != "journalUrlFile"}
+    if plan.get("shared_control"):
+        private.update(install_desktop_manager(plan, state, assets, instance, agent))
     if plan["mode"] == "k3s" and (not service.exists() or "nodeObserverDir" in read(service)):
         private.update(install_node_observer(kube, state, owner, n, instance, node))
     keep(service, serial({**private, "bind": f"127.0.0.1:{port}", "tokenFile": str(token),
@@ -1594,16 +1618,20 @@ def install_service(kube, config, plan, state, source, assets, owner, dependenci
     folder = apply_scope(kube, config, bundle, state, n, scope, role="service", service=service)
     unit_name = name + "-service.service"
     unit_after = after + [nodeservice, opsservice]
+    if plan.get("shared_control"):
+        unit_after.append(f"goldenhoop-firecracker@{instance}.service")
     if not plan["external_storage"]:
         unit_after += [name + "-postgres.service", name + "-s3.service"]
     systemd_start(unit_name, [sys.executable, "-IB", bundle / "bin/goldenhoop-cluster.py", "--serve-from", folder,
                               "--service-files", service], after=unit_after, path=Path(kube.base[0]).parent)
     wait(lambda: verify_ready(unit_name, ("127.0.0.1", port), bearer, instance),
-         470, "未读到当前 API/worker 的已验证 gVisor profile；请查看本安装的 systemd 单元。")
+         950 if plan.get("shared_control") else 470, "未读到当前 API/worker 的已验证 gVisor profile；请查看本安装的 systemd 单元。")
     receipt = {"installation_id": instance, "cluster": kube.identity(), "namespace_uid": ns_uid, "mode": plan["mode"],
                "runtime_class": name, "runtime_handler": "runsc-loopback", "node": node["name"],
                "agent": agent, "guard": guard, "endpoint": f"http://127.0.0.1:{port}", "token_file": str(token),
                "service": unit_name, "worker_ready": True}
+    if plan.get("shared_control"):
+        receipt["control_plane"] = "shared"
     if plan.get("environments"):
         receipt["environments"] = plan["environments"]
     recovery.checkpoint(c, state, 11)
@@ -1702,6 +1730,14 @@ def read_plan(args):
         require(values["metadataUrlFile"] != values["journalUrlFile"], "请分别选择元数据库和分配数据库。")
         evidence = {k: digest_file(Path(v)) if k.endswith("File") else v for k, v in values.items()}
         target["external_setup"] = hashlib.sha256(serial(evidence)).hexdigest()
+    if getattr(args, "shared_control", False):
+        require(args.mode == "k3s" and Path("/dev/kvm").is_char_device(),
+                "Shared control requires a dedicated Kubernetes KVM node")
+        receipt = Path("/etc/goldenhoop-desktop/install.json")
+        if os.path.lexists(receipt):
+            require(read(installed_private_file(receipt)).get("control_installation"),
+                    "Existing standalone desktop must be drained and migrated separately")
+        target["shared_control"] = True
     if getattr(args, "environment_catalog", None):
         catalog = read(installed_private_file(args.environment_catalog))
         allowed = {"python", "nodejs", "rust", "browser", "office", "ai-coding", "data-analysis", "vscode"}
@@ -1984,6 +2020,7 @@ def main():
     parser.add_argument("--cri-socket", default="/run/containerd/containerd.sock")
     parser.add_argument("--storage-class", default="local-path")
     parser.add_argument("--external-storage")
+    parser.add_argument("--shared-control", action="store_true")
     parser.add_argument("--environment-catalog", type=Path, help="Root-owned JSON mapping approved environments to digest-pinned supervised images")
     parser.add_argument("--bundle", type=Path)
     parser.add_argument("--assets", type=Path)

@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use sqlx::{AnyConnection, PgPool, postgres::PgPoolOptions};
 
-use crate::{ApiError, ErrorCode, db};
+use crate::{ApiError, ErrorCode, WorkerRole, db};
 
 // This two-integer session lock is distinct from the one-integer
 // installation write lock. The database itself scopes both locks.
@@ -14,12 +14,13 @@ const OWNS_SESSION: &str = "SELECT EXISTS(SELECT FROM pg_catalog.pg_locks l
              WHERE l.pid=$1 AND (EXTRACT(EPOCH FROM a.backend_start)*1000000)::bigint=$2
              AND a.datname=pg_catalog.current_database() AND l.locktype='advisory'
              AND l.classid=CAST($3 AS oid) AND l.objid=CAST($4 AS oid) AND l.objsubid=2
-             AND l.mode='ExclusiveLock' AND l.granted)";
+             AND l.mode='ExclusiveLock' AND l.granted AND ($4=1 OR EXISTS(SELECT 1 FROM pg_catalog.pg_locks f WHERE f.pid=l.pid AND f.locktype='advisory' AND f.classid=l.classid AND f.objid=1 AND f.objsubid=2 AND f.granted AND f.mode='ShareLock')))";
 
 /// A catalog reader can reconnect, but it can never acquire the worker lock
 /// or stand in for the original writer. The start timestamp prevents PID reuse.
 #[derive(Clone)]
 pub(crate) struct WorkerObserver {
+    pub(crate) role: WorkerRole,
     owner: crate::MetadataPool,
     catalog: PgPool,
     pid: i32,
@@ -27,7 +28,11 @@ pub(crate) struct WorkerObserver {
 }
 
 impl WorkerObserver {
-    pub(crate) async fn open(owner: crate::MetadataPool, url: &str) -> Result<Self, ApiError> {
+    pub(crate) async fn open(
+        owner: crate::MetadataPool,
+        url: &str,
+        role: WorkerRole,
+    ) -> Result<Self, ApiError> {
         let (pid, started_us) = sqlx::query_as(
             "SELECT pid, (EXTRACT(EPOCH FROM backend_start) * 1000000)::bigint
              FROM pg_catalog.pg_stat_activity WHERE pid=pg_catalog.pg_backend_pid()",
@@ -49,6 +54,7 @@ impl WorkerObserver {
             .await
             .map_err(db)?;
         Ok(Self {
+            role,
             owner,
             catalog,
             pid,
@@ -108,7 +114,7 @@ impl WorkerObserver {
             .bind(self.pid)
             .bind(self.started_us)
             .bind(WORKER_LOCK_CLASS)
-            .bind(WORKER_LOCK_ID)
+            .bind(self.role.lock_id())
             .fetch_one(connection)
             .await
             .map_err(db)?;
@@ -122,7 +128,7 @@ impl WorkerObserver {
             .bind(self.pid)
             .bind(self.started_us)
             .bind(WORKER_LOCK_CLASS)
-            .bind(WORKER_LOCK_ID)
+            .bind(self.role.lock_id())
             .fetch_one(&self.catalog);
         let owns = tokio::time::timeout(Duration::from_secs(2), query)
             .await
@@ -144,23 +150,38 @@ impl WorkerObserver {
 
 pub(crate) async fn acquire_worker_session(
     connection: &mut AnyConnection,
+    role: WorkerRole,
 ) -> Result<bool, sqlx::Error> {
+    if role != WorkerRole::Exclusive {
+        let shared: bool =
+            sqlx::query_scalar("SELECT pg_catalog.pg_try_advisory_lock_shared($1,$2)")
+                .bind(WORKER_LOCK_CLASS)
+                .bind(WORKER_LOCK_ID)
+                .fetch_one(&mut *connection)
+                .await?;
+        if !shared {
+            return Ok(false);
+        }
+    }
     sqlx::query_scalar("SELECT pg_catalog.pg_try_advisory_lock($1,$2)")
         .bind(WORKER_LOCK_CLASS)
-        .bind(WORKER_LOCK_ID)
+        .bind(role.lock_id())
         .fetch_one(connection)
         .await
 }
 
-pub(crate) async fn verify_worker_session(connection: &mut AnyConnection) -> Result<(), ApiError> {
+pub(crate) async fn verify_worker_session(
+    connection: &mut AnyConnection,
+    role: WorkerRole,
+) -> Result<(), ApiError> {
     let owns: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_locks
          WHERE pid=pg_catalog.pg_backend_pid() AND locktype='advisory'
          AND classid=CAST($1 AS oid) AND objid=CAST($2 AS oid) AND objsubid=2
-         AND mode='ExclusiveLock' AND granted)",
+         AND mode='ExclusiveLock' AND granted AND ($2=1 OR EXISTS(SELECT 1 FROM pg_catalog.pg_locks f WHERE f.pid=pg_catalog.pg_backend_pid() AND f.locktype='advisory' AND f.classid=CAST($1 AS oid) AND f.objid=1 AND f.objsubid=2 AND f.granted AND f.mode='ShareLock')))",
     )
     .bind(WORKER_LOCK_CLASS)
-    .bind(WORKER_LOCK_ID)
+    .bind(role.lock_id())
     .fetch_one(connection)
     .await
     .map_err(db)?;

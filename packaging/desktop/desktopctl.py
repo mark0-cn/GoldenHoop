@@ -276,6 +276,9 @@ def profile_ok(profiles, both):
 def ready():
     state = marked()
     i = identity((ETC / "installation-id").read_text().strip())
+    if "control_installation" in state:
+        need(i == state["control_installation"] and namespace_ready(), "KVM node manager is not ready")
+        return {"installation_id":i, "version":state["version"], **endpoint(state)}
     health = http("/healthz")
     need(health["installation_id"] == i and health["version"] == state["version"] and health["worker_ready"],
          "API version, worker readiness or installation identity mismatch")
@@ -292,6 +295,10 @@ def ready():
 
 
 def endpoint(state):
+    if "control_installation" in state:
+        return {"mode":"kubernetes-node","firecrackerConfig":str(ETC/"firecracker.json"),
+                "desktopPlacement":str(ETC/"kubernetes.json"),
+                "desktopAssets":str(OPT/state["version"]/"viewer.json")}
     if state["commands_only"]:
         return {"mode":"commands-only", "endpoint":ORIGIN}
     return {"mode":"both" if state["both"] else "firecracker", "workbench":ORIGIN+"/desktop/"}
@@ -323,7 +330,7 @@ def payload_mode(name):
     return 0o400 if name.startswith("boot/") else 0o444
 
 
-def units(dest, image, i=None, both=None, commands_only=False, scheduled=False):
+def units(dest, image, i=None, both=None, commands_only=False, scheduled=False, node_only=False):
     daemon = dest / "bin/goldenhoopd"
     common = f"Type=notify\nNotifyAccess=main\nUMask=0077\nKillSignal=SIGINT\nRestart=on-failure\nRestartSec=2s\n"
     enabled = "\n[Install]\nWantedBy=multi-user.target\n"
@@ -343,6 +350,9 @@ def units(dest, image, i=None, both=None, commands_only=False, scheduled=False):
     exact = "/usr/local/libexec/goldenhoop-firecracker manage-installed --installation %i --config /etc/goldenhoop/%i/firecracker.json"
     need(service.count(exact) == 1, "unrecognized supervisor unit")
     service = service.replace(exact, f"{dest}/bin/goldenhoop-firecracker manage-installed --installation {i} --config {config}")
+    if node_only:
+        need(scheduled and not both and not commands_only, "node manager requires Kubernetes desktop placement")
+        return {manager:service}
     runtime = "firecracker" if both is None else f"both --agent-image {both}"
     worker = (f"[Unit]\nDescription=GoldenHoop desktop worker\nAfter={API} {manager}\nRequires={API} {manager}\n"
               + "[Service]\n" + common + "User=root\nTimeoutStartSec=900s\nTimeoutStopSec=120s\n"
@@ -412,13 +422,14 @@ def api_port_free():
         raise
 
 
-def free_instance():
+def free_instance(node_only=False):
     for p in (ETC, OPT, STATE, API_DATA, Path("/var/lib/private/goldenhoop-desktop-api"),
               COMMAND, UNITS/API, UNITS/WORKER):
         need(not exists(p), f"existing path belongs to another or unrecognized installation: {p}")
     for unit in (API, WORKER):
         need(unit_property(unit, "LoadState") == "not-found", "existing systemd unit: " + unit)
-    poll(api_port_free, 70, f"API port {ADDRESS} did not become free after shutdown")
+    if not node_only:
+        poll(api_port_free, 70, f"API port {ADDRESS} did not become free after shutdown")
 
 
 def namespace_ready():
@@ -426,12 +437,16 @@ def namespace_ready():
     return p.is_file() and json.loads(p.read_bytes())["phase"] == "active" and (NATIVE/"manager.sock").is_socket()
 
 
-def install(src, check, both, commands_only=False, placement=None):
+def install(src, check, both, commands_only=False, placement=None, control_installation=None):
     need(not (both and commands_only), "command-only mode cannot enable the Docker runtime")
     requirements(both)
     manifest = metadata(src)
     desired = {"product":"goldenhoop-desktop", "version":manifest["version"], "manifest":sha(src / MANIFEST),
                "both":both, "commands_only":commands_only}
+    node_only = control_installation is not None
+    if node_only:
+        need(placement, "a shared installation requires --kubernetes-placement")
+        desired["control_installation"] = identity(control_installation)
     if placement:
         need(not both and not commands_only, "scheduled desktops require a dedicated worker")
         trusted_parent(placement)
@@ -441,7 +456,7 @@ def install(src, check, both, commands_only=False, placement=None):
         desired["placement_sha256"] = hashlib.sha256(document(scheduler)).hexdigest()
     fresh = not exists(ETC / MARKER)
     if fresh:
-        free_instance()
+        free_instance(node_only)
         for root in (Path("/opt"), Path("/var/lib")):
             need(shutil.disk_usage(root).free >= (3 if root == Path("/opt") else 12)*1024**3,
                  "insufficient free disk at " + str(root))
@@ -467,20 +482,23 @@ def install(src, check, both, commands_only=False, placement=None):
     private_dir(STATE)
     ensure_assets(src, dest, manifest)
     put(dest/MANIFEST, (src/MANIFEST).read_bytes(), 0o444)
-    token = ETC/"token"
-    if not exists(token):
-        put(token, (secrets.token_hex(32)+"\n").encode(), 0o600)
-    need(stat.S_IMODE(safe_regular(token).st_mode) == 0o600 and re.fullmatch("[0-9a-f]{64}\n", token.read_text()),
-         "existing bootstrap token has unsafe permissions or format")
     image = "sha256:"+manifest["files"]["boot/rootfs.ext4"]["sha256"]
-    put(UNITS/API, units(dest, image, commands_only=commands_only)[API].encode(), 0o644)
     put(COMMAND, f'#!/bin/sh\nexec /usr/bin/python3 -IB {dest}/desktopctl.py "$@"\n'.encode(), 0o755)
-    sc("daemon-reload")
-    validate_loaded(API)
-    sc("enable", "--now", API)
-    health = http("/healthz")
-    need(health["version"] == manifest["version"], "API did not start with the bundled version")
-    i = identity(health["installation_id"])
+    if node_only:
+        i = desired["control_installation"]
+    else:
+        token = ETC/"token"
+        if not exists(token):
+            put(token, (secrets.token_hex(32)+"\n").encode(), 0o600)
+        need(stat.S_IMODE(safe_regular(token).st_mode) == 0o600 and re.fullmatch("[0-9a-f]{64}\n", token.read_text()),
+             "existing bootstrap token has unsafe permissions or format")
+        put(UNITS/API, units(dest, image, commands_only=commands_only)[API].encode(), 0o644)
+        sc("daemon-reload")
+        validate_loaded(API)
+        sc("enable", "--now", API)
+        health = http("/healthz")
+        need(health["version"] == manifest["version"], "API did not start with the bundled version")
+        i = identity(health["installation_id"])
     if not exists(ETC/"installation-id"):
         u = MANAGER.format(i)
         need(unit_property(u, "FragmentPath") in ("", str(UNITS/"goldenhoop-firecracker@.service"))
@@ -491,15 +509,16 @@ def install(src, check, both, commands_only=False, placement=None):
     if placement:
         scheduler["scope"]["installation"] = i
         put(ETC/"kubernetes.json", document(scheduler), 0o600)
-    for unit, content in units(dest, image, i, both, commands_only, bool(placement)).items():
+    for unit, content in units(dest, image, i, both, commands_only, bool(placement), node_only).items():
         put(UNITS/unit, content.encode(), 0o644)
     sc("daemon-reload")
-    for unit in (MANAGER.format(i), WORKER):
+    for unit in ([MANAGER.format(i)] if node_only else [MANAGER.format(i), WORKER]):
         validate_loaded(unit)
     sc("enable", "--now", MANAGER.format(i))
     # A freshly provisioned supervisor intentionally restarts after depositing its namespace descriptor.
     poll(namespace_ready, 180, "native supervisor readiness")
-    sc("enable", "--now", WORKER, timeout=910)
+    if not node_only:
+        sc("enable", "--now", WORKER, timeout=910)
     return ready()
 
 
@@ -516,7 +535,10 @@ def check_installed():
     conf_file = ETC/"firecracker.json"
     need(stat.S_IMODE(safe_regular(conf_file).st_mode) == 0o600 and conf_file.read_bytes() == document(cfg),
          "Firecracker config differs from this installation")
-    need(stat.S_IMODE(safe_regular(ETC/"token").st_mode) == 0o600, "unsafe bootstrap token permissions")
+    if "control_installation" in r:
+        need(r["control_installation"] == i and "placement_sha256" in r, "changed shared control identity")
+    else:
+        need(stat.S_IMODE(safe_regular(ETC/"token").st_mode) == 0o600, "unsafe bootstrap token permissions")
     for name, row in m["files"].items():
         path = dest/name
         trusted_parent(path)
@@ -530,7 +552,7 @@ def check_installed():
         need(scheduler["scope"].pop("installation")==i and
              hashlib.sha256(document(scheduler)).hexdigest()==r["placement_sha256"],
              "desktop Kubernetes placement identity changed")
-    for name, value in units(dest,cfg["image"],i,r["both"],r["commands_only"],"placement_sha256" in r).items():
+    for name, value in units(dest,cfg["image"],i,r["both"],r["commands_only"],"placement_sha256" in r,"control_installation" in r).items():
         p = UNITS/name
         safe_regular(p)
         need(p.read_bytes() == value.encode(), "changed systemd unit: " + name)
@@ -542,6 +564,10 @@ def repair():
     # Never issue a restart, reinstall or delete a sandbox to recover a service.
     i = check_installed()
     requirements(marked()["both"])
+    if "control_installation" in marked():
+        sc("start", MANAGER.format(i))
+        poll(namespace_ready, 180, "node supervisor namespace")
+        return ready()
     sc("start", API)
     sc("start", MANAGER.format(i))
     poll(namespace_ready, 180, "original supervisor namespace")
@@ -725,7 +751,7 @@ def uninstall():
     trusted_parent(supervisor)
     need(stat.S_IMODE(safe_regular(supervisor).st_mode)==payload_mode("bin/goldenhoop-firecracker")
          and sha(supervisor)==cfg["supervisor"]["sha256"], "changed supervisor; refusing retirement")
-    expected = units(dest, image, i, receipt["both"],receipt["commands_only"],"placement_sha256" in receipt)
+    expected = units(dest, image, i, receipt["both"],receipt["commands_only"],"placement_sha256" in receipt, "control_installation" in receipt)
     for unit, body in expected.items():
         if exists(UNITS/unit):
             safe_regular(UNITS/unit)
@@ -737,6 +763,11 @@ def uninstall():
         need(value["installation"] == i, "different supervisor installation")
         return value["phase"]
     mgr = MANAGER.format(i)
+    if "control_installation" in receipt and not exists(ETC/"retiring"):
+        need(receipt["control_installation"] == i and phase() == "drained"
+             and unit_property(mgr,"ActiveState")=="inactive",
+             "drain the shared node and stop the manager before retirement")
+        put(ETC/"retiring", (i+"\n").encode(), 0o600)
     if not exists(ETC/"retiring"):
         quiet_database()
         sc("stop", WORKER, API, timeout=180)
@@ -758,7 +789,7 @@ def uninstall():
                   (sc("show", mgr, "-p", "ActiveState", "--value") == "inactive"
                    and sc("show", mgr, "-p", "NFileDescriptorStore", "--value") == "0"))
     poll(retired, 120, "systemd native retirement and descriptor release")
-    for unit in (WORKER, API, mgr):
+    for unit in ([mgr] if "control_installation" in receipt else [WORKER, API, mgr]):
         if exists(UNITS/unit):
             sc("disable", unit)
             (UNITS/unit).unlink()
@@ -1127,6 +1158,7 @@ def main(argv=None):
     subs = parser.add_subparsers(dest="action", required=True)
     p = subs.add_parser("install")
     p.add_argument("--check", action="store_true", help="read-only verification and preflight")
+    p.add_argument("--control-installation", help="PostgreSQL installation UUID. Install only the KVM node manager")
     p.add_argument("--kubernetes-placement", type=Path, help="private scheduler settings for this dedicated KVM node")
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--both", metavar="AGENT_IMAGE_ID", help="also enable the already configured local Docker runtime")
@@ -1152,7 +1184,9 @@ def main(argv=None):
     os.umask(0o077)
     with lock():
         if args.action == "install":
-            result = install(Path(__file__).resolve().parent, args.check, args.both, args.commands_only, args.kubernetes_placement)
+            result = install(Path(__file__).resolve().parent, args.check, args.both, args.commands_only, args.kubernetes_placement, args.control_installation)
+        elif args.action in ("smoke", "network", "prepare-restart", "prepare-handoff", "archive-checkpoint", "fetch-checkpoint") and "control_installation" in marked():
+            raise ValueError("Use the shared control API for workloads. This installation owns only the KVM node manager.")
         elif args.action == "doctor":
             check_installed()
             requirements(marked()["both"])

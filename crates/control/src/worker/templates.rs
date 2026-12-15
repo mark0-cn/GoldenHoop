@@ -37,6 +37,14 @@ impl Worker {
             *offset = offset.wrapping_add(1);
         }
         for id in work {
+            if self.store.worker_role() != goldenhoop_store::WorkerRole::Exclusive
+                && !self
+                    .store
+                    .worker_role()
+                    .accepts(&self.store.template_version(id).await?.pin.source.profile)
+            {
+                continue;
+            }
             let Ok(template_permit) = self.template_concurrency.clone().try_acquire_owned() else {
                 break;
             };

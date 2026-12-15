@@ -193,7 +193,13 @@ impl Worker {
 
     async fn reconcile_volume(&self, id: Uuid) -> Result<(), ApiError> {
         let stored = self.store.managed_volume(id).await?;
-        if !stored.reserved || stored.phase == VolumeState::Ready {
+        if !self
+            .store
+            .worker_role()
+            .accepts(&stored.request.spec.profile)
+            || !stored.reserved
+            || stored.phase == VolumeState::Ready
+        {
             return Ok(());
         }
         let provider = self

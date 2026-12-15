@@ -125,7 +125,7 @@ impl Store {
             ));
         }
         let now = Utc::now();
-        let worker = worker(&mut tx, now).await?;
+        let worker = worker(&mut tx, now, &pool.spec.template.profile).await?;
         let profile = worker
             .profiles
             .iter()
@@ -213,7 +213,7 @@ impl Store {
             .map(|row| {
                 let spec: CreateSandboxPool = decode(row.try_get("spec").map_err(db)?)?;
                 Ok((uuid(row.try_get("id").map_err(db)?)?, spec.template))
-            })
+            }).filter(|entry: &Result<(Uuid,CreateSandbox),ApiError>|!matches!(entry,Ok((_,s)) if !self.worker_role().accepts(&s.profile)))
             .collect()
     }
 
@@ -246,7 +246,7 @@ impl Store {
             tx.commit().await.map_err(db)?;
             return Ok(());
         }
-        let registered = worker(&mut tx, now).await?;
+        let registered = worker(&mut tx, now, &pool.spec.template.profile).await?;
         if registered.id != worker_id {
             tx.commit().await.map_err(db)?;
             return Ok(());
@@ -319,8 +319,20 @@ impl Store {
         let mut tx = self.begin_resource_write(id).await?;
         let now = Utc::now();
         let age = now.timestamp_millis() - observed_at.timestamp_millis();
+        let profile: Option<String> = sqlx::query_scalar(
+            "SELECT json_extract(payload,'$.profile') FROM sandboxes WHERE id=$1",
+        )
+        .bind(id.to_string())
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db)?;
         if !(-READY_WINDOW_MS..=READY_WINDOW_MS).contains(&age)
-            || worker(&mut tx, now).await?.id != worker_id
+            || !workers(&mut tx, now).await?.iter().any(|w| {
+                w.id == worker_id
+                    && w.profiles.iter().any(|p| {
+                        Some(&p.id) == profile.as_ref() && self.worker_role().accepts(&p.id)
+                    })
+            })
         {
             tx.commit().await.map_err(db)?;
             return Ok(());
@@ -547,12 +559,32 @@ fn uuid(value: &str) -> Result<Uuid, ApiError> {
     Uuid::parse_str(value).map_err(|_| internal())
 }
 
-async fn worker(tx: &mut Tx<'_>, now: DateTime<Utc>) -> Result<WorkerRegistration, ApiError> {
-    let value = sqlx::query_scalar("SELECT value FROM meta WHERE key='worker'")
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(db)?;
-    current_worker(value, now)
+async fn workers(tx: &mut Tx<'_>, now: DateTime<Utc>) -> Result<Vec<WorkerRegistration>, ApiError> {
+    let values: Vec<String> =
+        sqlx::query_scalar("SELECT value FROM meta WHERE key IN ('worker','worker.desktop')")
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(db)?;
+    let mut workers = Vec::new();
+    for value in values {
+        let w: WorkerRegistration = decode(&value)?;
+        if Store::is_worker_heartbeat_current(w.heartbeat, now) {
+            workers.push(w);
+        }
+    }
+    Ok(workers)
+}
+
+async fn worker(
+    tx: &mut Tx<'_>,
+    now: DateTime<Utc>,
+    profile: &str,
+) -> Result<WorkerRegistration, ApiError> {
+    workers(tx, now)
+        .await?
+        .into_iter()
+        .find(|w| w.profiles.iter().any(|p| p.id == profile))
+        .ok_or_else(|| ApiError::new(ErrorCode::BackendUnavailable, "pool worker is unavailable"))
 }
 
 async fn read(tx: &mut Tx<'_>, id: Uuid) -> Result<PoolRecord, ApiError> {
@@ -632,11 +664,7 @@ async fn pool_statuses(
     if records.is_empty() {
         return Ok(Vec::new());
     }
-    let registration = match worker(tx, now).await {
-        Ok(value) => Some(value),
-        Err(error) if error.code == ErrorCode::BackendUnavailable => None,
-        Err(error) => return Err(error),
-    };
+    let registrations = workers(tx, now).await?;
     let tuples = (0..records.len())
         .map(|i| {
             let k = 3 + i * 3;
@@ -665,9 +693,9 @@ async fn pool_statuses(
         .bind(now.timestamp_millis() - READY_WINDOW_MS)
         .bind(now.timestamp_millis());
     for (id, record) in &records {
-        let owner = registration
-            .as_ref()
-            .filter(|w| {
+        let owner = registrations
+            .iter()
+            .find(|w| {
                 record.retired_at.is_none()
                     && w.profiles.iter().any(|profile| {
                         profile.id == record.spec.template.profile

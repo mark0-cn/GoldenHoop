@@ -13,6 +13,9 @@ use std::io::Read;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod gateway;
 mod metadata;
+#[cfg(any(target_os = "linux", test))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod plane;
 mod service;
 #[cfg(target_os = "linux")]
 mod upgrade;
@@ -161,6 +164,15 @@ enum Role {
         output: PathBuf,
     },
     Api {
+        /// Single installation catalog for Kubernetes sandboxes and the desktop node.
+        #[cfg(target_os = "linux")]
+        #[arg(
+            long,
+            env = "GOLDENHOOP_CONTROL_CONFIG",
+            requires = "desktop_assets",
+            conflicts_with = "disable_desktop"
+        )]
+        control_config: Option<PathBuf>,
         #[arg(long, default_value = "127.0.0.1:8080")]
         bind: SocketAddr,
         /// Public browser origin trusted for desktop ticket exchange (HTTPS, or loopback HTTP).
@@ -191,6 +203,9 @@ enum Role {
         systemd_credential: Option<String>,
     },
     Worker {
+        /// Join the shared Kubernetes control plane. The runtime fixes the worker role.
+        #[arg(long, env = "GOLDENHOOP_SHARED_WORKER")]
+        shared_worker: bool,
         /// Wait for the current PostgreSQL worker to release its advisory lock.
         #[arg(long)]
         standby: bool,
@@ -295,6 +310,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             result?;
         }
         Role::Api {
+            #[cfg(target_os = "linux")]
+            control_config,
             bind,
             desktop_origin,
             desktop_assets,
@@ -343,6 +360,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             if let Some(image) = desktop_image {
                 router = router.merge(api::desktop_portal_routes(&image)?);
             }
+            #[cfg(target_os = "linux")]
+            if let Some(path) = control_config {
+                if !cfg!(feature = "kubernetes")
+                    || !metadata.is_postgres()
+                    || std::env::var_os("GOLDENHOOP_POD_READY_DIR").is_some()
+                {
+                    return Err("shared control requires a Kubernetes build and a PostgreSQL API outside a single-worker pod".into());
+                }
+                router = plane::shared::router(
+                    router,
+                    store.clone(),
+                    &token,
+                    &path,
+                    listener.local_addr()?.port(),
+                )
+                .await?;
+            }
             if let Some(dir) = std::env::var_os("GOLDENHOOP_POD_READY_DIR") {
                 if !metadata.is_postgres() {
                     return Err("pod-local ownership requires PostgreSQL".into());
@@ -367,6 +401,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             result?;
         }
         Role::Worker {
+            shared_worker,
             standby,
             runtime,
             firecracker_config,
@@ -394,7 +429,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             {
                 return Err("PostgreSQL workers require --artifact-backend s3".into());
             }
-            if metadata.is_postgres() && native {
+            use goldenhoop_store::WorkerRole;
+            let role=match (shared_worker, metadata.is_postgres(), &runtime) {
+                (false,_,_)=>WorkerRole::Exclusive,
+                (true,true,RuntimeSelection::Kubernetes)=>WorkerRole::Kubernetes,
+                (true,true,RuntimeSelection::Firecracker) if cfg!(all(target_os="linux",target_arch="x86_64",feature="kubernetes")) && std::env::var_os("GOLDENHOOP_DESKTOP_PLACEMENT").is_some()=>WorkerRole::DesktopNode,
+                _=>return Err("shared workers require PostgreSQL and either Kubernetes or a Kubernetes-scheduled Firecracker node".into()),
+            };
+            if metadata.is_postgres() && native && role != WorkerRole::DesktopNode {
                 return Err("local Firecracker image coordination requires SQLite metadata".into());
             }
             let local_owner = std::env::var_os("GOLDENHOOP_POD_READY_DIR").map(PathBuf::from);
@@ -426,7 +468,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 candidate.close().await;
             }
             let (store, lock) = metadata
-                .open_worker_when_available(standby, local_owner.as_deref())
+                .open_worker_when_available(standby, role, local_owner.as_deref())
                 .await?;
             let artifacts = (*artifacts).connect(&metadata, store.installation_id())?;
             let network_options = network_config

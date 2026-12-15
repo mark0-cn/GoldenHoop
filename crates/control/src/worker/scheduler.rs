@@ -157,7 +157,9 @@ impl Maintenance {
         self.next_scan = now + MAINTENANCE_PERIOD;
         if now >= self.next_slow_scan {
             self.next_slow_scan = now + Duration::from_secs(1);
-            if let Ok(permit) = self.job_slots.clone().try_acquire_owned() {
+            if worker.store.worker_role() != goldenhoop_store::WorkerRole::DesktopNode
+                && let Ok(permit) = self.job_slots.clone().try_acquire_owned()
+            {
                 let worker = worker.clone();
                 tasks.spawn(async move {
                     let _permit = permit;
@@ -196,7 +198,9 @@ impl Maintenance {
         {
             report("template_work_scan_failed", &error);
         }
-        if let Err(error) = worker.store.settle_network_policy_changes().await {
+        if worker.store.worker_role() != goldenhoop_store::WorkerRole::DesktopNode
+            && let Err(error) = worker.store.settle_network_policy_changes().await
+        {
             report("network_policy_change_settlement_failed", &error);
         }
     }

@@ -39,7 +39,7 @@ impl Histogram {
     }
 }
 
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
 pub(crate) struct QueueSample {
     pub depth: usize,
     pub limit: usize,
@@ -49,7 +49,7 @@ pub(crate) struct QueueSample {
     pub reduced: bool,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 pub(crate) struct Sample {
     pub histograms: BTreeMap<String, Histogram>,
     #[serde(default)]

@@ -603,7 +603,7 @@ async fn health(State(app): State<AppState>) -> Json<HealthStatus> {
     Json(HealthStatus {
         version: env!("CARGO_PKG_VERSION"),
         installation_id: app.store.installation_id(),
-        worker_ready: app.store.worker().await.is_ok(),
+        worker_ready: app.store.registered_workers().await.is_ok(),
     })
 }
 #[utoipa::path(get,path="/v1/capabilities",operation_id="discoverCapabilities",
@@ -624,8 +624,8 @@ async fn capabilities(
     } else {
         None
     };
-    if let Ok(worker) = app.store.worker().await {
-        for p in &worker.profiles {
+    if let Ok(profiles) = app.store.runtime_profiles().await {
+        for p in &profiles {
             report.add(p, quota.as_ref().map(|q| &q.available), &[]);
         }
     }
@@ -639,7 +639,7 @@ async fn capabilities(
         (status = "default", description = "Request rejected or a backend is unavailable", body = ApiError))
 )]
 async fn profiles(State(app): State<AppState>) -> Result<Json<Vec<RuntimeProfile>>, HttpError> {
-    Ok(Json(app.store.worker().await?.profiles))
+    Ok(Json(app.store.runtime_profiles().await?))
 }
 async fn profile(
     app: &App,
@@ -648,9 +648,8 @@ async fn profile(
 ) -> Result<RuntimeProfile, ApiError> {
     let profile = app
         .store
-        .worker()
+        .runtime_profiles()
         .await?
-        .profiles
         .into_iter()
         .find(|profile| profile.id == id)
         .ok_or_else(|| {
@@ -1023,14 +1022,25 @@ fn private_endpoint(url: &str) -> Result<reqwest::Url, ApiError> {
     Ok(endpoint)
 }
 
+mod targets;
+use targets::WorkerTarget;
+
 async fn worker_call<T: serde::de::DeserializeOwned>(
     app: &App,
     route: &str,
+    request: &(impl WorkerTarget + serde::Serialize + Sync),
+) -> Result<T, ApiError> {
+    let worker = request.resolve(&app.store).await?;
+    call_selected(app, &worker, route, request).await
+}
+
+async fn call_selected<T: serde::de::DeserializeOwned>(
+    app: &App,
+    worker: &goldenhoop_store::WorkerRegistration,
+    route: &str,
     request: &(impl serde::Serialize + Sync),
 ) -> Result<T, ApiError> {
-    let request = worker_request(app, reqwest::Method::POST, route)
-        .await?
-        .json(request);
+    let request = worker_request(app, worker, reqwest::Method::POST, route)?.json(request);
     worker_response(request).await?.json().await.map_err(|_| {
         ApiError::new(
             ErrorCode::BackendUnavailable,
@@ -1039,12 +1049,12 @@ async fn worker_call<T: serde::de::DeserializeOwned>(
     })
 }
 
-async fn worker_request(
+fn worker_request(
     app: &App,
+    worker: &goldenhoop_store::WorkerRegistration,
     method: reqwest::Method,
     route: &str,
 ) -> Result<reqwest::RequestBuilder, ApiError> {
-    let worker = app.store.worker().await?;
     let endpoint = private_endpoint(&worker.endpoint)?;
     Ok(app
         .worker_client

@@ -159,6 +159,7 @@ impl Worker {
         offset: &mut usize,
     ) -> Result<(), ApiError> {
         let mut work = self.store.snapshot_work().await?;
+        work.retain(|row| self.store.worker_role().accepts(&row.source_handle.profile));
         // A Pending acknowledgement releases this RPC task's permit while the
         // native producer still owns its copy worker. Keep later capture
         // intents queued until the original in-flight capture is settled.

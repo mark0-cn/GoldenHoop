@@ -243,6 +243,23 @@ A managed installation selects the local execution route. Adding a Ready K3s age
 
 In **Cluster and nodes**, check each command route. Only matching nodes with a recent capacity sample contribute to the estimate. Kubernetes still decides placement. For an acceptance check, schedule new tasks on both nodes and confirm the actual Pod bindings. A hibernated native desktop still needs its original verified host and disk.
 
+### Share one control plane across sandboxes and desktops
+
+On an Ubuntu 24.04 x86-64 KVM node, open **Kubernetes** in the installer and choose **5 Use Kubernetes to schedule sandboxes and resumable desktops**. The host needs cgroup v2, systemd 254 or later and a working `/dev/kvm`. Load a trusted development image archive if you need environments such as Python or Rust. Use the cluster API token for the whole installation. The HTTPS entry point uses your selected server IP.
+
+| Action | Owner |
+| --- | --- |
+| Sign in, manage projects, issue keys and edit quota | One API records revisions, operations, grants, workspace state and quota in PostgreSQL |
+| Start a command or development sandbox | The Kubernetes worker submits a gVisor workload |
+| Start or restore a desktop | The desktop worker waits for a reservation Pod to bind to the designated Kubernetes node and verifies its identity before the node's Firecracker manager can use KVM |
+| View a desktop or preview an app | The HTTPS gateway forwards to one API and manages browser connections and temporary preview links |
+
+Edit quota once in the overview. Commands, development workloads, desktops and idle warm slots all reserve capacity until cleanup completes. Each desktop must also fit the KVM node. PostgreSQL holds the hibernation record. Memory and disk snapshots still require the original node storage. Back up the snapshot files as well.
+
+This mode runs one API and two execution processes on the same host. Each role has one active worker. If a worker disappears, the other role can continue. Check `shared_control` and `profiles_ready` in `/healthz` and the installation ID in `/v1/quota`. Expect both `kubernetes-gvisor` and `local-firecracker`. The latter names the node executor. The scheduler binding is still mandatory.
+
+**Existing installations** should verify backups and drain workloads first. The installer does not import the old gateway and desktop SQLite records or extend old grants. Keep original installation IDs intact. Once scoped workers claim the database, it refuses an exclusive worker. Rollback requires matching pre-cutover services, metadata and node storage.
+
 ## Verify the installation
 
 In the client shell, set `profile` to the public profile from the table (for example, `kubernetes-gvisor`). First check the API identity, worker heartbeat and selected profile:

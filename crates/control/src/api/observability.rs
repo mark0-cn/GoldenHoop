@@ -44,8 +44,10 @@ pub(super) async fn live() -> StatusCode {
         (status = "default", description = "Authorization failure", body = ApiError))
 )]
 pub(super) async fn ready(State(app): State<AppState>) -> StatusCode {
-    match tokio::time::timeout(SAMPLE_DEADLINE, app.store.worker()).await {
-        Ok(Ok(_)) => StatusCode::NO_CONTENT,
+    match tokio::time::timeout(SAMPLE_DEADLINE, app.store.worker_heartbeat()).await {
+        Ok(Ok(Some(last))) if Store::is_worker_heartbeat_current(last, Utc::now()) => {
+            StatusCode::NO_CONTENT
+        }
         _ => StatusCode::SERVICE_UNAVAILABLE,
     }
 }
@@ -174,10 +176,7 @@ pub(super) async fn metrics(State(app): State<AppState>) -> Result<impl IntoResp
         operations.oldest_cleanup_ms as f64 / 1000.0,
     );
     let (worker, nodes, disk) = tokio::join!(
-        tokio::time::timeout(
-            SAMPLE_DEADLINE,
-            super::worker_call::<Sample>(&app, "/internal/metrics", &())
-        ),
+        tokio::time::timeout(SAMPLE_DEADLINE, worker_samples(&app)),
         tokio::time::timeout(SAMPLE_DEADLINE, super::nodes::usage()),
         tokio::time::timeout(
             SAMPLE_DEADLINE,
@@ -250,6 +249,42 @@ fn write_histogram(body: &mut String, kind: &str, labels: &str, h: &Histogram) {
         h.total_ms as f64 / 1000.0
     )
     .unwrap();
+}
+
+async fn worker_samples(app: &super::App) -> Result<Sample, ApiError> {
+    let workers = app.store.registered_workers().await?;
+    let samples = futures_util::future::try_join_all(
+        workers
+            .iter()
+            .map(|worker| super::call_selected::<Sample>(app, worker, "/internal/metrics", &())),
+    )
+    .await?;
+    let mut total = Sample::default();
+    for sample in samples {
+        total.cleanup_failures = total
+            .cleanup_failures
+            .saturating_add(sample.cleanup_failures);
+        total.residues = total.residues.saturating_add(sample.residues);
+        total.checkpoint_disk = total.checkpoint_disk.or(sample.checkpoint_disk);
+        for (name, q) in sample.queues {
+            let out = total.queues.entry(name).or_default();
+            out.depth = out.depth.saturating_add(q.depth);
+            out.active = out.active.saturating_add(q.active);
+            out.limit = out.limit.saturating_add(q.limit);
+            out.reduced |= q.reduced;
+        }
+        for (name, h) in sample.histograms {
+            let out = total.histograms.entry(name).or_default();
+            out.count = out.count.saturating_add(h.count);
+            out.failures = out.failures.saturating_add(h.failures);
+            out.total_ms = out.total_ms.saturating_add(h.total_ms);
+            out.buckets.resize(LATENCY_MILLIS.len(), 0);
+            for (slot, n) in out.buckets.iter_mut().zip(h.buckets) {
+                *slot = slot.saturating_add(n);
+            }
+        }
+    }
+    Ok(total)
 }
 
 fn render_worker(body: &mut String, sample: Sample) {

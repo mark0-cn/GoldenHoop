@@ -29,7 +29,7 @@ fn owner_kind(resource: &str) -> Option<FleetResource> {
     }
 }
 
-fn digest_ref(reference: &str) -> bool {
+pub(super) fn digest_ref(reference: &str) -> bool {
     reference
         .rsplit_once("@sha256:")
         .is_some_and(|(name, sha)| {
@@ -145,7 +145,7 @@ impl Unified {
             })
     }
 
-    fn store(&self) -> Result<&Store, StatusCode> {
+    pub(super) fn store(&self) -> Result<&Store, StatusCode> {
         self.routing.as_ref().ok_or(UNAVAILABLE)
     }
     fn worker(&self, id: Uuid) -> Result<&Member, StatusCode> {
@@ -311,6 +311,13 @@ impl Unified {
         req: Request<Body>,
         limit: Arc<Semaphore>,
     ) -> Result<Response, StatusCode> {
+        if let [member] = self.members.as_slice()
+            && member.direct.is_some()
+        {
+            // The native sandbox operation already stores its own idempotency
+            // record. No fleet assignment exists inside one installation.
+            return member.direct_request(req).await;
+        }
         let (head, body) = req.into_parts();
         if head.headers.get_all("idempotency-key").iter().count() != 1 {
             return Err(StatusCode::BAD_REQUEST);

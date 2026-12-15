@@ -483,3 +483,133 @@ async fn postgres_shared_recovery() {
     );
     store.close().await;
 }
+
+#[tokio::test]
+#[ignore = "requires a fresh disposable PostgreSQL database"]
+async fn shared_control_plane() {
+    use goldenhoop_store::{WorkClass, WorkerRole};
+    let url = std::env::var("GOLDENHOOP_TEST_PLANE_URL").expect("private test database");
+    let api = Store::open_postgres(&url).await.unwrap();
+    let old = Store::open_postgres_worker(&url).await.unwrap();
+    assert!(
+        Store::open_postgres_worker_for(&url, WorkerRole::Kubernetes)
+            .await
+            .is_err()
+    );
+    old.close().await;
+    let kube = Store::open_postgres_worker_for(&url, WorkerRole::Kubernetes)
+        .await
+        .unwrap();
+    let node = Store::open_postgres_worker_for(&url, WorkerRole::DesktopNode)
+        .await
+        .unwrap();
+    assert!(
+        Store::open_postgres_worker_for(&url, WorkerRole::Kubernetes)
+            .await
+            .is_err()
+    );
+    assert!(
+        Store::open_postgres_worker_for(&url, WorkerRole::DesktopNode)
+            .await
+            .is_err()
+    );
+    assert!(Store::open_postgres_worker(&url).await.is_err());
+    let register = |id: &str| WorkerRegistration {
+        id: Uuid::new_v4(),
+        endpoint: "http://127.0.0.1:1234".into(),
+        token: "test".into(),
+        heartbeat: Utc::now(),
+        profiles: vec![RuntimeProfile {
+            id: id.into(),
+            ..profile()
+        }],
+    };
+    let a = register("kubernetes-gvisor");
+    let b = register("local-firecracker");
+    kube.register_worker(&a).await.unwrap();
+    node.register_worker(&b).await.unwrap();
+    assert!(node.register_worker(&a).await.is_err());
+    assert!(kube.register_worker(&b).await.is_err());
+    assert_eq!(api.runtime_profiles().await.unwrap().len(), 2);
+    let mut q = api.installation_quota().await.unwrap();
+    q.limits.max_sandboxes = 2;
+    api.update_installation_quota(&UpdateInstallationQuota {
+        installation_id: q.installation_id,
+        expected_revision: q.revision,
+        limits: q.limits,
+    })
+    .await
+    .unwrap();
+    let create =
+        |r: &WorkerRegistration| CreateSandbox::new(&r.profiles[0].id, "fixture@sha256:shared");
+    let (x, y) = (create(&a), create(&b));
+    let first = api
+        .create_sandbox(&a.profiles[0], &x, "first")
+        .await
+        .unwrap()
+        .sandbox
+        .id;
+    let peer = Store::open_postgres(&url).await.unwrap();
+    let (one, two) = tokio::join!(
+        api.create_sandbox(&a.profiles[0], &x, "contender-a"),
+        peer.create_sandbox(&b.profiles[0], &y, "contender-b")
+    );
+    let (failed, second) = match (one, two) {
+        (Err(err), Ok(created)) => (err, created.sandbox.id),
+        (Ok(_), Err(err)) => {
+            q.limits.max_sandboxes = 3;
+            let revision = api.installation_quota().await.unwrap().revision;
+            api.update_installation_quota(&UpdateInstallationQuota {
+                installation_id: q.installation_id,
+                expected_revision: revision,
+                limits: q.limits,
+            })
+            .await
+            .unwrap();
+            (
+                err,
+                api.create_sandbox(&b.profiles[0], &y, "second")
+                    .await
+                    .unwrap()
+                    .sandbox
+                    .id,
+            )
+        }
+        _ => panic!("one contender must win the last slot"),
+    };
+    assert_eq!(failed.code, ErrorCode::QuotaExceeded);
+    assert_eq!(
+        api.installation_quota().await.unwrap().available.sandboxes,
+        0
+    );
+    assert_eq!(api.worker_for_sandbox(first).await.unwrap().id, a.id);
+    assert_eq!(api.worker_for_sandbox(second).await.unwrap().id, b.id);
+    for class in [WorkClass::Lifecycle, WorkClass::Inspection] {
+        let tasks = kube.work_page(class, None, 32).await.unwrap();
+        assert!(tasks.contains(&first) && !tasks.contains(&second));
+        assert_eq!(node.work_page(class, None, 1).await.unwrap(), vec![second]);
+    }
+    for class in [WorkClass::Command, WorkClass::Cleanup, WorkClass::Artifact] {
+        assert!(node.work_page(class, None, 8).await.unwrap().is_empty());
+    }
+    let stale = WorkerRegistration {
+        heartbeat: Utc::now() - chrono::Duration::seconds(15),
+        ..b.clone()
+    };
+    node.register_worker(&stale).await.unwrap();
+    assert!(api.worker_for_sandbox(second).await.is_err());
+    assert_eq!(api.worker_for_sandbox(first).await.unwrap().id, a.id);
+    node.close().await;
+    let successor = Store::open_postgres_worker_for(&url, WorkerRole::DesktopNode)
+        .await
+        .unwrap();
+    let new = register("local-firecracker");
+    successor.register_worker(&new).await.unwrap();
+    assert_eq!(api.worker_for_sandbox(second).await.unwrap().id, new.id);
+    kube.check_worker_ownership().await.unwrap();
+    successor.close().await;
+    kube.close().await;
+    assert!(Store::open_postgres_worker(&url).await.is_err());
+    peer.close().await;
+    api.close().await;
+}

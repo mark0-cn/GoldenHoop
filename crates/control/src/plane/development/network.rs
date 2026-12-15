@@ -52,7 +52,7 @@ impl Hub {
 }
 
 impl Unified {
-    pub(in crate::gateway::unified) async fn dev_command(
+    pub(in crate::plane) async fn dev_command(
         &self,
         hub: &Hub,
         id: Uuid,

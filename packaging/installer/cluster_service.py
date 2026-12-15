@@ -27,6 +27,7 @@ FIELDS = {"bind", "metadataUrlFile", "tokenFile", "workerConfig", "s3Endpoint", 
           "s3AccessKeyFile", "s3SecretKeyFile"}
 WORKER = {"scope", "isolation", "writerKubeconfig", "readerKubeconfig", "journalUrlFile", "routes",
           "nodeCa", "certificate", "key"}
+SHARED_FILES = {"controlConfig", "desktopAssets", "desktopPlacement", "firecrackerConfig"}
 BIND_KEY = "installer_kubernetes_service_v1"
 
 
@@ -243,9 +244,32 @@ def observer_environment(c, spec, plan):
             "GOLDENHOOP_NODE_OBSERVER_NAMESPACE":plan["namespace"]}
 
 
+def shared_control(c, spec, plan):
+    """Bind the two execution roles to one API, installation and pinned inventory."""
+    if not SHARED_FILES.intersection(spec):
+        return {}
+    c.require(SHARED_FILES.issubset(spec) and plan["backend"] == "gvisor",
+              "Shared control requires gVisor, the desktop assets and both node configuration files")
+    paths = {name: Path(c.protected_file(spec[name], private=name != "desktopAssets"))
+             for name in SHARED_FILES}
+    c.require(len(set(paths.values())) == len(paths), "Shared configuration files must be distinct")
+    cfg = json.loads(paths["controlConfig"].read_bytes())
+    vm = json.loads(paths["firecrackerConfig"].read_bytes())
+    placement = json.loads(paths["desktopPlacement"].read_bytes())
+    expected = plan["installation_id"]
+    c.require(cfg["installation"] == expected == vm["installation_id"] == placement["scope"]["installation"],
+              "The API, KVM manager and reservation namespace must belong to the same installation")
+    c.require(placement["scope"]["eligibleNodes"].get(placement["node"])
+              and cfg["images"]["local-firecracker"] == vm["image"]
+              and vm["image"] == "sha256:" + vm["desktop_rootfs_sha256"],
+              "Desktop image or Kubernetes node identity differs from the control inventory")
+    return {"control_plane": "shared", "control_files": {
+        name: c.file_digest(path) for name, path in paths.items()}}
+
+
 def inspect(c, path, scope, plan, *, port_check=True):
     spec = json.loads(Path(c.protected_file(str(path),private=True)).read_bytes())
-    c.require(isinstance(spec,dict) and set(spec) in (FIELDS,FIELDS | {"nodeObserverDir","clusterUid"}) and all(isinstance(s,str) and s.isprintable() for s in spec.values()),
+    c.require(isinstance(spec,dict) and set(spec) in (FIELDS,FIELDS | {"nodeObserverDir","clusterUid"},FIELDS | SHARED_FILES,FIELDS | SHARED_FILES | {"nodeObserverDir","clusterUid"}) and all(isinstance(s,str) and s.isprintable() for s in spec.values()),
               "Service JSON requires precisely: " + ", ".join(sorted(FIELDS)))
     observer_environment(c, spec, plan)
     addr = address(c,spec["bind"],local=True)
@@ -281,6 +305,7 @@ def inspect(c, path, scope, plan, *, port_check=True):
                 "scoped_service_accounts_verified":True,"placement_tables":tables,"authenticated_node_routes":count,
                 "bucket_head_verified":True,"worker_configuration_sha256":c.digest(worker),
                 "routes_sha256":c.file_digest(Path(worker["routes"])), "service_spec_sha256":c.digest(spec)}
+    reviewed.update(shared_control(c, spec, plan))
     return reviewed,spec,meta
 
 
@@ -293,8 +318,19 @@ def bind(c, url, expected):
 
 def commands(binary,spec):
     base=[str(binary),"--postgres-url-file",spec["metadataUrlFile"]]
-    return (base+["api","--bind",spec["bind"],"--token-file",spec["tokenFile"]],
-            base+["worker","--runtime","kubernetes","--kubernetes-config",spec["workerConfig"]])
+    api=base+["api","--bind",spec["bind"],"--token-file",spec["tokenFile"]]
+    worker=base+["worker","--runtime","kubernetes","--kubernetes-config",spec["workerConfig"]]
+    if "controlConfig" in spec:
+        control=json.loads(Path(spec["controlConfig"]).read_bytes())
+        api+=["--control-config",spec["controlConfig"],"--desktop-assets",spec["desktopAssets"],
+              "--desktop-origin","http://"+spec["bind"],"--desktop-image",control["images"]["local-firecracker"]]
+        worker.append("--shared-worker")
+    return api,worker
+
+
+def node_command(binary,spec):
+    return [str(binary),"--postgres-url-file",spec["metadataUrlFile"],"worker","--shared-worker",
+            "--runtime","firecracker","--firecracker-config",spec["firecrackerConfig"]]
 
 
 def owns_listener(pid, addr):
@@ -371,19 +407,29 @@ def run(c, folder, plan, scope, path, *, check=False):
         c.require(health["installation_id"]==plan["installation_id"] and health["worker_ready"] is False,
                   "Metadata identity changed or another worker is already registered")
         start(worker,{**base,**artifacts})
+        expected={"kubernetes-"+plan["backend"]}
+        if "controlConfig" in spec:
+            c.require(health.get("shared_control") is True,"Shared API did not confirm its control mode")
+            expected.add("local-firecracker")
+            start(node_command(binary,spec),{**base,**artifacts,"GOLDENHOOP_DESKTOP_PLACEMENT":spec["desktopPlacement"]})
         def available():
             h=fetch(addr,token,"/healthz",children[0].pid)
             if not h or h.get("installation_id")!=plan["installation_id"] or h.get("worker_ready") is not True:
                 return None
             profiles=fetch(addr,token,"/v1/profiles",children[0].pid)
-            if isinstance(profiles,list) and len(profiles)==1 and profiles[0].get("id")=="kubernetes-"+plan["backend"] and profiles[0].get("availability")=="available":
+            if (isinstance(profiles,list) and len(profiles)==len(expected)
+                    and {p.get("id") for p in profiles if p.get("availability")=="available"}==expected):
                 return True
             return None
-        await_state(available,420,"Worker did not publish the selected available runtime profile")
+        # The KVM node performs a full capture and restore before registration.
+        await_state(available,900 if "controlConfig" in spec else 420,
+                    "Worker did not publish the selected available runtime profile")
         receipt={"installation_id":plan["installation_id"],"namespace_uid":plan["namespace_uid"],"backend":plan["backend"],
                  "plan_sha256":c.digest(plan),"api_identity_verified":True,"private_api_bind":spec["bind"],
                  "worker_ready":True,"available_profile":"kubernetes-"+plan["backend"],"public_workload_probe":"not_run",
                  "observed_at":datetime.datetime.now(datetime.timezone.utc).isoformat()}
+        if "controlConfig" in spec:
+            receipt.update(control_plane="shared", available_profiles=sorted(expected))
         name="service-observation-"+str(uuid4())+".json"
         c.save(folder/name,receipt)
         print(json.dumps({"observation":name,**receipt}),flush=True)
