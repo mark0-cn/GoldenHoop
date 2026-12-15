@@ -265,3 +265,9 @@ button:disabled:not([aria-busy=true]){cursor:not-allowed}
 .job-targets{display:grid;gap:8px;max-height:260px;overflow:auto;min-width:0}
 .job-targets .wb-switch {justify-content:flex-start;gap:10px}
 .job-targets .wb-switch span {overflow-wrap:anywhere}
+
+.launch-room .capacity-note { grid-column:1 / -1; border-top:1px solid var(--border); padding-top:12px; }
+@media (max-width:640px) {
+  .launch-room { grid-template-columns:1fr; }
+  .launch-room .fact + .fact { border-inline-start:0; padding-inline-start:0; border-top:1px solid var(--border); padding-top:14px; }
+}

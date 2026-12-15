@@ -30,6 +30,7 @@ pub(crate) async fn router(
     if settings.installation != id || !settings.public_ip.is_private() || port < 1024 {
         return Err("control plane identity, address or port mismatch".into());
     }
+    let api = api.layer(axum::Extension(goldenhoop_control::api::SharedControl));
     let member = Member {
         port,
         installation: id,

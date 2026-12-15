@@ -223,8 +223,10 @@ NetworkAction: TypeAlias = Literal["deny", "allow"]
 class NodeMetrics(TypedDict):
     cpu_millis: int
     cpu_total_millis: int
+    desktop_available: NotRequired[int | None]
     desktop_installation_id: NotRequired[str | None]
     desktop_limit: NotRequired[int | None]
+    desktop_reserved: NotRequired[int | None]
     disk_total_bytes: NotRequired[int | None]
     disk_used_bytes: NotRequired[int | None]
     kvm_available: NotRequired[bool | None]

@@ -857,7 +857,7 @@ async function scheduledOverview() {
       slot.append(card(status));
       return slot;
     });
-    openPanel("管理配额",element("small",health.shared_control?"沙箱、云电脑和预热实例共用此配额。资源回收完成后，名额会自动恢复。":"分别调整各类任务的资源上限。"),...cards);
+    openPanel("管理配额",element("small",health.shared_control?"所有沙箱和预热实例共用此配额。资源回收完成后，名额会自动恢复。":"分别调整各类任务的资源上限。"),...cards);
   }
   const capacity=summary.complete===false ?
     group("box capacity",element("h2","总配额暂不可用"),element("p","仅显示已连接服务的任务。"),button("查看可用服务配额",allocations)):
@@ -1711,7 +1711,7 @@ function launchRoom(nodes,quotas) {
   const quota=owner?quotas.find(q=>q.installation_id===owner.installation_id):quotas[0];
   const desktop=profile("local-firecracker");
   return liveCapacity(nodes,quotas,quota?.available?reservable(quota):null,
-    desktop?.availability==="available" && desktop.capabilities.includes("memory_snapshot"));
+    desktop?.availability==="available" && desktop.capabilities.includes("memory_snapshot"),health.shared_control);
 }
 
 async function cluster() {
@@ -1728,11 +1728,11 @@ async function cluster() {
   pools.href="#pools";
   const workload=group("box cluster-work",group("section-title",element("h2","工作负载"),pools),
     element("p",(summary.complete===false?"部分服务离线，仅统计在线任务。":"")+"运行中 "+recent.running+" · 等待或启动中 "+pending),
-    element("small","沙箱和云电脑共享节点。两项估算不能相加，实际创建还需通过调度和资源检查。"));
+    element("small","实际创建还需通过调度和资源检查。预热实例在被领取前也会占用资源。"));
   if (pending) workload.dataset.pending="true";
   const details=element("details","","workspace-history");
   details.append(element("summary","运行环境与调度详情"),runtimeTable());
-  return [...(isCluster?[clusterInventory(nodes,{button,openPanel,copyButton,refresh,quotas})]:[]),
+  return [...(isCluster?[clusterInventory(nodes,{button,openPanel,copyButton,refresh,quotas,shared:health.shared_control})]:[]),
     ...(isCluster && nodes.enabled && summary.complete!==false?[launchRoom(nodes,quotas)]:[]),workload,details];
 }
 

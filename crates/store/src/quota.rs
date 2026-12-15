@@ -194,6 +194,20 @@ impl Store {
         Ok(status)
     }
 
+    /// Native VM reservations in the shared installation. Include idle warm
+    /// slots and pending cleanup, but never count graphical gVisor sessions.
+    pub async fn firecracker_reservations(&self) -> Result<QuotaResources, ApiError> {
+        let used = sqlx::query_as(
+            "SELECT COUNT(*),CAST(COALESCE(SUM(cpu_millis),0) AS BIGINT),
+             CAST(COALESCE(SUM(memory_bytes),0) AS BIGINT),CAST(COALESCE(SUM(pids),0) AS BIGINT)
+             FROM sandboxes WHERE cleanup<>'complete' AND json_extract(payload,'$.profile')='local-firecracker'",
+        )
+        .fetch_one(&self.pool)
+        .await
+        .map_err(db)?;
+        charges(used)
+    }
+
     /// Commit all dimensions atomically. Operators can lower a ceiling to the
     /// current reservation but cannot evict existing sandboxes through this API.
     pub async fn update_installation_quota(

@@ -162,7 +162,7 @@ python -B scripts/updates.py --force
 python -B scripts/updates.py --watch --interval-hours 12
 ```
 
-The default interval is 24 hours. An on-demand agent checks at the next use after the interval expires. The third command stays in the foreground until interrupted. Set `GOLDENHOOP_SKILL_CHECK_HOURS` to a value between 1 and 720. Checks compare public digests and local changes without sending an API key or replacing files. Exit code 0 means a match, 10 means differences and 1 means verification failed. Verify the same-origin manifest, archive and individual SHA-256 values before approving any replacement.
+The default interval is 24 hours. An on-demand agent checks at the next use after the interval expires. The third command stays in the foreground until interrupted. Interrupted transfers and invalid manifests leave the last successful check time unchanged. Watch mode retries after five minutes. Set `GOLDENHOOP_SKILL_CHECK_HOURS` to a value between 1 and 720. Checks compare public digests and local changes without sending an API key or replacing files. Exit code 0 means a match, 10 means differences and 1 means verification failed. Verify the same-origin manifest, archive and individual SHA-256 values before approving any replacement.
 
 ## Connect an MCP client
 
@@ -330,6 +330,10 @@ Repeat `--agent` for additional trusted local executables. Read the first line o
 The verifier supports `text_equals`, `sha256` and `expected_total`. For an XLSX file, supply `cell: B12` for a cached numeric cell in the first worksheet or use the last numeric cell by default. Open `results/report.json` in the console's Agent evaluation view to inspect success rate, duration, tool calls, failures and cleanup. Individual trial directories hold results and traces.
 
 ## Cluster capacity
+
+Under **System administration → Cluster and nodes**, administrators can see separate estimates for regular sandboxes and hibernating desktops. Both draw on one quota. A development sandbox with a graphical display still counts as a regular sandbox. Warm instances and pending cleanup continue to consume quota.
+
+For example, if the shared budget allows six regular sandboxes and the node has two available VM slots, it can start at most two hibernating desktops. The estimates cannot be added together. Scheduling and actual resource usage can reduce availability. If there is no estimate, check the node and the desktop worker. The shared API checks the registered worker, installation, node identity, boot ID and pool before showing its capacity.
 
 Use the [fleet gateway](fleet.md) to spread new work across installations. The steps below affect placement within a Kubernetes cluster.
 

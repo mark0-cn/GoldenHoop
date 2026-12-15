@@ -490,7 +490,7 @@ impl Root {
         &self,
         id: Uuid,
         intent_sha256: &str,
-    ) -> Result<(File, Identity)> {
+    ) -> Result<(crate::file_lock::ProcessLock, Identity)> {
         if self.continuation_exists(id)? {
             return Err(invalid(
                 "checkpoint continuation witness already exists; original claim must be reconciled",
@@ -512,7 +512,7 @@ impl Root {
         let identity = Identity::of(&file)?;
         let lease = self.continuation_mutex(id, &identity, intent_sha256)?;
         fs2::FileExt::try_lock_exclusive(&lease)?;
-        Ok((lease, identity))
+        Ok((crate::file_lock::ProcessLock::held(lease), identity))
     }
     pub(super) fn continuation_mutex(
         &self,
@@ -671,15 +671,15 @@ impl Root {
         }
         Ok(serde_json::from_slice(&bytes)?)
     }
-    pub fn quota(&self, exclusive: bool) -> Result<File> {
+    pub fn quota(&self, exclusive: bool) -> Result<crate::file_lock::ProcessLock> {
         self.lock_quota(exclusive, Duration::ZERO)
     }
-    pub fn producer_quota(&self) -> Result<File> {
+    pub fn producer_quota(&self) -> Result<crate::file_lock::ProcessLock> {
         // Observers can poll again; the sole producer cannot replay a capture.
         // Wait only for this metadata lock, before doing any durable writes.
         self.lock_quota(true, Duration::from_secs(5))
     }
-    fn lock_quota(&self, exclusive: bool, wait: Duration) -> Result<File> {
+    fn lock_quota(&self, exclusive: bool, wait: Duration) -> Result<crate::file_lock::ProcessLock> {
         let f = child(&self.directory, "quota.lock", exclusive)?
             .ok_or_else(|| invalid("checkpoint quota lock missing; no replacement is created"))?;
         metadata_file(&f)?;
@@ -698,7 +698,7 @@ impl Root {
             return Err(invalid("checkpoint quota binding differs").into());
         }
         lock_file(&f, exclusive, wait)?;
-        Ok(f)
+        Ok(crate::file_lock::ProcessLock::held(f))
     }
     pub fn ensure_job_lock(&self, id: Uuid, intent_sha256: &str) -> Result<Identity> {
         self.current()?;
@@ -760,10 +760,10 @@ impl Root {
         expected: &Identity,
         intent_sha256: &str,
         exclusive: bool,
-    ) -> Result<File> {
+    ) -> Result<crate::file_lock::ProcessLock> {
         let f = self.job_mutex(id, expected, intent_sha256, exclusive)?;
         lock_file(&f, exclusive, Duration::ZERO)?;
-        Ok(f)
+        Ok(crate::file_lock::ProcessLock::held(f))
     }
     pub fn recover(&self) -> Result<()> {
         self.recover_selected(&[])

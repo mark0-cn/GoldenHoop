@@ -240,7 +240,7 @@ pub(super) struct Root {
     role: RootRole,
 }
 pub(super) struct QuotaGuard {
-    file: File,
+    lock: crate::file_lock::ProcessLock,
     binding: Binding,
     exclusive: bool,
 }
@@ -437,6 +437,7 @@ impl Root {
             return Err(invalid("native volume quota binding differs").into());
         }
         lock(&file, exclusive)?;
+        let lock = crate::file_lock::ProcessLock::held(file);
         // An older cached root may have inspected the binding immediately
         // before another process acquired this mutex and upgraded the store.
         self.current()?;
@@ -447,7 +448,7 @@ impl Root {
             return Err(invalid("native quota mutex changed during admission").into());
         }
         Ok(QuotaGuard {
-            file,
+            lock,
             binding: self.binding.clone(),
             exclusive,
         })
@@ -458,7 +459,7 @@ impl Root {
             || self.binding.format != 1
             || !guard.exclusive
             || guard.binding != self.binding
-            || BackingIdentity::of(&guard.file)? != self.binding.quota
+            || BackingIdentity::of(guard.lock.file())? != self.binding.quota
         {
             return Err(
                 invalid("native root upgrade lacks its original format1 quota guard").into(),

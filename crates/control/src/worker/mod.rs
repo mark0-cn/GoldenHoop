@@ -267,6 +267,10 @@ impl Worker {
                     "native runtime installation identity must match the worker store",
                 ));
             }
+            #[cfg(all(target_arch = "x86_64", feature = "kubernetes"))]
+            if desktop_placement.is_some() && cfg.desktop_rootfs_sha256.is_some() {
+                metrics.set_desktop(cfg.clone());
+            }
             let driver = Arc::new(FirecrackerDriver::connect(cfg).map_err(|_| unavailable())?);
             let observed = driver.probe().await;
             drivers.insert(observed.id.clone(), driver);
@@ -499,6 +503,10 @@ impl Worker {
             )
             .route("/internal/diagnostics", post(diagnostics))
             .route("/internal/metrics", post(metrics::read))
+            .route(
+                "/internal/desktop-capacity",
+                post(metrics::desktop_capacity),
+            )
             .route("/internal/wake", post(scheduler::wake))
             .route("/internal/artifact-content", post(artifacts::content))
             .fallback(not_found)

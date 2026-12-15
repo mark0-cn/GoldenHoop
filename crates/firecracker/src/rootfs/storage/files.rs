@@ -360,7 +360,7 @@ impl Directory {
     pub fn installation(&self) -> Uuid {
         self.binding.installation
     }
-    pub fn quota(&self, exclusive: bool) -> Result<File> {
+    pub fn quota(&self, exclusive: bool) -> Result<crate::file_lock::ProcessLock> {
         let file = child(&self.file, "quota.lock", exclusive)?
             .ok_or_else(|| invalid("rootfs quota lock missing; no replacement created"))?;
         metadata_file(&file)?;
@@ -371,7 +371,7 @@ impl Directory {
             return Err(invalid("rootfs quota identity differs").into());
         }
         lock(&file, exclusive)?;
-        Ok(file)
+        Ok(crate::file_lock::ProcessLock::held(file))
     }
     pub fn read_json<T: serde::de::DeserializeOwned>(&self, name: &str) -> Result<T> {
         let mut file =

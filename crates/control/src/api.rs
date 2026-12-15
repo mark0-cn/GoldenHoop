@@ -49,6 +49,11 @@ mod templates;
 mod volumes;
 mod wake;
 
+/// Router marker for a single installation with the Kubernetes and KVM
+/// workers sharing the same control database and quota.
+#[derive(Clone, Copy)]
+pub struct SharedControl;
+
 struct App {
     admission: Arc<crate::admission::Admission>,
     store: Store,

@@ -2,6 +2,7 @@
 //! machine from every worker, so only the installation-pinned node with
 //! this kernel's boot ID may receive host data.
 use super::{Node, Usage};
+use crate::worker::metrics::DesktopCapacity;
 use serde_json::Value;
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
@@ -23,6 +24,12 @@ pub(super) struct NodeMetrics {
     /// Native upper bound for the default 1 core / 512 MiB desktop.
     desktop_limit: Option<u32>,
     desktop_installation_id: Option<Uuid>,
+    /// Native VM reservations only, including prewarmed and uncollected instances.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    desktop_reserved: Option<u64>,
+    /// Remaining default VM slots before shared quota and node pressure checks.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    desktop_available: Option<u32>,
 }
 
 impl NodeMetrics {
@@ -39,6 +46,8 @@ impl NodeMetrics {
             kvm_available: None,
             desktop_limit: None,
             desktop_installation_id: None,
+            desktop_reserved: None,
+            desktop_available: None,
         })
     }
 }
@@ -150,6 +159,59 @@ fn identity_matches(node: &Value, uid: Uuid, boot: Option<Uuid>) -> bool {
         })
 }
 
+pub(super) enum DesktopSource {
+    Skip,
+    Separate,
+    Shared(Option<DesktopCapacity>),
+}
+
+pub(super) async fn registered_desktop(app: &super::App) -> Option<DesktopCapacity> {
+    use goldenhoop_protocol::Availability;
+    let worker = app
+        .store
+        .worker_for_profile("local-firecracker")
+        .await
+        .ok()?;
+    if !worker
+        .profiles
+        .iter()
+        .any(|p| p.id == "local-firecracker" && p.availability == Availability::Available)
+    {
+        return None;
+    }
+    let sample = super::call_selected::<Option<DesktopCapacity>>(
+        app,
+        &worker,
+        "/internal/desktop-capacity",
+        &(),
+    )
+    .await
+    .ok()??;
+    (sample.worker == worker.id
+        && sample.installation == app.store.installation_id()
+        && sample.available <= sample.limit)
+        .then_some(sample)
+}
+
+fn native_pool(entry: &Value) -> Option<&str> {
+    entry["metadata"]["labels"]["goldenhoop.io.node-restriction.kubernetes.io/firecracker-pool"]
+        .as_str()
+        .filter(|p| !p.is_empty())
+}
+
+impl DesktopSource {
+    fn verified(&self, entry: &Value, uid: Uuid) -> Option<&DesktopCapacity> {
+        let Self::Shared(Some(sample)) = self else {
+            return None;
+        };
+        (sample.uid == uid
+            && entry["metadata"]["name"] == sample.node
+            && native_pool(entry) == Some(sample.pool.as_str())
+            && identity_matches(entry, uid, Some(sample.boot)))
+        .then_some(sample)
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn desktop(pool: &str, name: &str, uid: Uuid) -> Option<(Uuid, u32)> {
     use goldenhoop_firecracker::lifecycle::DriverConfig;
@@ -179,14 +241,18 @@ fn desktop(pool: &str, name: &str, uid: Uuid) -> Option<(Uuid, u32)> {
     Some((cfg.installation_id, cfg.guest_limit(1000, 512 << 20)))
 }
 
-async fn sample(entry: &Value, uid: Uuid) -> Option<NodeMetrics> {
+async fn sample(entry: &Value, uid: Uuid, source: &DesktopSource) -> Option<NodeMetrics> {
     let (cpu_millis, cpu_total_millis) = cpu().await?;
     let (memory_used_bytes, memory_total_bytes) =
         memory(&tokio::fs::read_to_string("/proc/meminfo").await.ok()?)?;
     #[cfg(target_os = "linux")]
     let (kvm_available, limits) = {
         let name = entry["metadata"]["name"].as_str()?.to_owned();
-        let pool=entry["metadata"]["labels"]["goldenhoop.io.node-restriction.kubernetes.io/firecracker-pool"].as_str().map(str::to_owned);
+        // Only older federated deployments can combine a separate installation
+        // with the API node. Never consult that path in a shared deployment.
+        let pool = native_pool(entry)
+            .filter(|_| matches!(source, DesktopSource::Separate))
+            .map(str::to_owned);
         tokio::task::spawn_blocking(move || {
             (
                 goldenhoop_firecracker::kvm::device_available(),
@@ -205,7 +271,9 @@ async fn sample(entry: &Value, uid: Uuid) -> Option<NodeMetrics> {
         .await
         .ok()
         .flatten();
-    let (desktop_installation_id, desktop_limit) = limits.unzip();
+    let shared = source.verified(entry, uid);
+    let (desktop_installation_id, desktop_limit) =
+        shared.map(|s| (s.installation, s.limit)).or(limits).unzip();
     Some(NodeMetrics {
         source: "host",
         sampled_at: chrono::Utc::now(),
@@ -220,10 +288,18 @@ async fn sample(entry: &Value, uid: Uuid) -> Option<NodeMetrics> {
         kvm_available,
         desktop_limit,
         desktop_installation_id,
+        desktop_reserved: shared.map(|s| s.reserved),
+        desktop_available: shared.map(|s| s.available),
     })
 }
 
-pub(super) async fn attach(node: &mut Node, entry: &Value, uid: Uuid, details: bool) {
+pub(super) async fn attach(
+    node: &mut Node,
+    entry: &Value,
+    uid: Uuid,
+    details: bool,
+    desktop: &DesktopSource,
+) {
     if entry["metadata"]["uid"] != uid.to_string() {
         return;
     }
@@ -235,7 +311,7 @@ pub(super) async fn attach(node: &mut Node, entry: &Value, uid: Uuid, details: b
     if !identity_matches(entry, uid, boot) {
         return;
     }
-    if let Some(m) = sample(entry, uid).await {
+    if let Some(m) = sample(entry, uid, desktop).await {
         node.monitor_state = "active";
         node.usage = Some(Usage {
             count: 1,
@@ -297,6 +373,40 @@ mod tests {
         );
         assert_eq!(memory("MemTotal: 70 kB"), None);
         assert_eq!(memory("MemTotal: 100 kB\nMemAvailable: 101 kB"), None);
+    }
+
+    #[test]
+    fn shared_capacity_belongs_to_one_boot_of_the_selected_pool_member() {
+        let uid = Uuid::new_v4();
+        let boot = Uuid::new_v4();
+        let cap = DesktopSource::Shared(Some(DesktopCapacity {
+            installation: Uuid::new_v4(),
+            worker: Uuid::new_v4(),
+            node: "worker".into(),
+            uid,
+            boot,
+            pool: "pool-a".into(),
+            limit: 4,
+            reserved: 1,
+            available: 2,
+        }));
+        let entry = serde_json::json!({
+            "metadata":{"name":"worker","uid":uid,"labels":{"goldenhoop.io.node-restriction.kubernetes.io/firecracker-pool":"pool-a"}},
+            "status":{"nodeInfo":{"bootID":boot}}
+        });
+        assert_eq!(cap.verified(&entry, uid).unwrap().available, 2);
+        assert!(cap.verified(&entry, Uuid::new_v4()).is_none());
+        assert!(DesktopSource::Shared(None).verified(&entry, uid).is_none());
+        for pointer in [
+            "/metadata/name",
+            "/metadata/uid",
+            "/metadata/labels/goldenhoop.io.node-restriction.kubernetes.io~1firecracker-pool",
+            "/status/nodeInfo/bootID",
+        ] {
+            let mut other = entry.clone();
+            *other.pointer_mut(pointer).unwrap() = serde_json::json!(Uuid::new_v4());
+            assert!(cap.verified(&other, uid).is_none());
+        }
     }
 
     #[test]

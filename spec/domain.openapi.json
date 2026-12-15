@@ -9001,6 +9001,15 @@
             "format": "int64",
             "minimum": 0
           },
+          "desktop_available": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Remaining default VM slots before shared quota and node pressure checks.",
+            "minimum": 0
+          },
           "desktop_installation_id": {
             "type": [
               "string",
@@ -9015,6 +9024,15 @@
             ],
             "format": "int32",
             "description": "Native upper bound for the default 1 core / 512 MiB desktop.",
+            "minimum": 0
+          },
+          "desktop_reserved": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Native VM reservations only, including prewarmed and uncollected instances.",
             "minimum": 0
           },
           "disk_total_bytes": {

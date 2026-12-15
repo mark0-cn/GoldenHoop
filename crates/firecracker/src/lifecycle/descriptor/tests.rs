@@ -46,7 +46,9 @@ fn send_many(stream: &UnixStream, file: &File, count: usize, tag: u8) {
 #[tokio::test]
 async fn actual_rights_transfer_keeps_the_file_and_atomically_sets_cloexec() {
     let (sender, receiver) = UnixStream::pair().unwrap();
-    let mut source = tempfile::tempfile().unwrap();
+    // Keep the inode linked through the final /proc scan. A concurrent test
+    // can reuse an unlinked inode as soon as the last descriptor is closed.
+    let (mut source, _path) = tempfile::NamedTempFile::new().unwrap().into_parts();
     source
         .write_all(b"independent kernel file authority")
         .unwrap();
