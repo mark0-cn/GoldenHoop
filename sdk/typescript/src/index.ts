@@ -16,6 +16,58 @@ export type Command = Wire.CommandSpec;
 export type Workspace = Wire.DesktopLifecycleState;
 type Created = Wire.SandboxCreated;
 export type EnvironmentOptions = {cpu_millis?:number; memory_bytes?:number; ttl_seconds?:number};
+
+/** A high-level request. Only the server chooses a verified runtime and image. */
+export interface LaunchSandbox {
+  environment:string;
+  name?:string;
+  desktop?:boolean;
+  persistence?:"files"|"temporary"|"memory";
+  network?:"offline"|"allowlist"|"public";
+  ttl_seconds?:number;
+  cpu_millis?:number;
+  memory_mib?:number;
+  workspace_mib?:number;
+  working_directory?:string;
+  variables?:Record<string,string>;
+  template_variables?:Record<string,string>;
+  connections?:Record<string,Id>;
+  labels?:Record<string,string>;
+  startup?:string;
+  allow_hosts?:string[];
+  resolution?:"1024x768"|"1280x720"|"1600x900";
+  idle_seconds?:number;
+  retention_seconds?:number;
+}
+export interface SandboxBinding {
+  id:Id;
+  sandbox_id:Id|null;
+  desktop_workspace_id:Id|null;
+  generation:number;
+  name:string;
+  environment:string;
+  desktop:boolean;
+  persistence:NonNullable<LaunchSandbox["persistence"]>;
+  state:string;
+  startup_execution:Id|null;
+}
+export type SandboxAction = "open"|"display"|"save"|"close"|"hibernate"|"resume"|"abandon"|"terminate"|"delete"|"discard";
+export type SandboxPreset = {id:Id;name:string;version:number;team:boolean;definition:LaunchSandbox};
+export type SandboxCatalog = {environments:{name:string;ready:boolean;desktop:boolean;hibernate:boolean;online_resize:boolean}[];
+  can_create:boolean;can_network:boolean;service_connections:boolean;allowlist:string[];max_archive_bytes:number;history:number};
+export type SandboxItem = {binding:SandboxBinding;settings:Json;settings_revision:number;version:number;
+  expires_at:string|null;workspace_mib:number|null;ready:boolean};
+function checkBinding(row:SandboxBinding, expected?:Id):SandboxBinding {
+  check(!!row && (!expected||row.id===id(expected)) && Number.isSafeInteger(row.generation)&&row.generation>=0 &&
+    typeof row.environment==="string" && !!row.environment && typeof row.name==="string" && typeof row.state==="string" &&
+    typeof row.desktop==="boolean" && ["temporary","files","memory"].includes(row.persistence) &&
+    (row.persistence!=="memory"||row.desktop) && (row.state!=="running"||!!row.sandbox_id),"Invalid sandbox binding");
+  id(row.id);
+  if(row.sandbox_id!==null){id(row.sandbox_id);check(row.generation>0,"Invalid run generation");}
+  if(row.desktop_workspace_id!==null){id(row.desktop_workspace_id);check(row.desktop,"Unexpected desktop binding");}
+  if(row.startup_execution!==null)id(row.startup_execution);
+  return row;
+}
 function page(resource:string,after?:Id,sandbox?:Id) {
   const params=new URLSearchParams({limit:"50"});
   if (after) params.set("after",id(after));
@@ -157,7 +209,8 @@ export class Client {
     }
     const events = path.includes("/events?");
     if (events) headers.set("Accept", "text/event-stream");
-    const timeout = AbortSignal.timeout(path.includes("/files/content?") ? 120000 : events ? 60000 : 30000);
+    const longOperation=path==="v1/sandboxes/launch"||path.endsWith("/lifecycle")||path.startsWith("v1/dev-workspaces/");
+    const timeout = AbortSignal.timeout(longOperation ? 430000 : path.includes("/files/content?") ? 120000 : events ? 60000 : 30000);
     const signal = deadline ? AbortSignal.any([timeout, deadline]) : timeout;
     const options: RequestInit & {duplex?: "half"} = {
       method, headers, body: upload ?? JSON.stringify(body), redirect: "error", signal,
@@ -182,6 +235,71 @@ export class Client {
       throw new TransportError();
     }
   }
+  /** Environment and network choices reflect the authenticated installation. */
+  sandboxCatalog(){return this.request<SandboxCatalog>("v1/sandboxes/catalog");}
+  async sandboxInventory(){
+    const data=await this.request<{items:SandboxItem[]}>("v1/sandbox-inventory");
+    check(Array.isArray(data?.items),"Missing sandbox inventory");
+    const seen=new Set<string>();
+    for(const row of data.items){
+      const b=checkBinding(row.binding);
+      check(!seen.has(b.id),"Duplicate sandbox binding");
+      seen.add(b.id);
+    }
+    return data;
+  }
+  /** Keep key for the whole launch attempt. A replay does not start another sandbox. */
+  async launchSandbox(spec:LaunchSandbox,key:string){
+    check(typeof key==="string" && key.length>0,"A stable launch key is required");
+    const b=checkBinding(await this.request<SandboxBinding>("v1/sandboxes/launch","POST",spec,key));
+    check(b.environment===spec.environment && b.persistence===(spec.persistence??"temporary") &&
+          (!spec.name||spec.name===b.name) && (!spec.desktop||b.desktop),"Unexpected launch result");
+    return b;
+  }
+  async sandboxBinding(logicalId:Id){
+    return checkBinding(await this.request<SandboxBinding>("v1/sandboxes/"+id(logicalId)+"/binding"),logicalId);
+  }
+  /** Poll sandboxBinding during asynchronous transitions. Never retarget a stale write. */
+  async sandboxAction(current:SandboxBinding,action:SandboxAction,discardUnsaved=false){
+    const b=checkBinding(current);
+    const destructive=["abandon","delete","terminate","discard"].includes(action);
+    check(!destructive||discardUnsaved===true,"Explicit discard confirmation required");
+    const result=await this.request<SandboxBinding|undefined>("v1/sandboxes/"+b.id+"/lifecycle","POST",
+      {action,generation:b.generation,sandbox_id:b.sandbox_id,discard_unsaved:discardUnsaved});
+    if(result===undefined&&destructive&&action!=="discard")return undefined;
+    check(result!==undefined,"Missing sandbox transition");
+    checkBinding(result,b.id);
+    check(result.generation>b.generation||(result.generation===b.generation &&
+          (!result.sandbox_id||!b.sandbox_id||b.sandbox_id===result.sandbox_id)),"Unexpected sandbox generation");
+    return result;
+  }
+  async setSandboxVariables(current:SandboxBinding,variables:Record<string,string>,expectedRevision:number,connections?:Record<string,Id>){
+    const b=checkBinding(current);
+    const result=await this.request<{id:Id;generation:number;sandbox_id:Id|null;settings_revision:number;
+      variables:Record<string,string>;connections:Record<string,Id>}>("v1/sandboxes/"+b.id+"/variables","PUT",
+      {generation:b.generation,sandbox_id:b.sandbox_id,expected_revision:expectedRevision,variables,connections});
+    check(result.id===b.id && result.generation===b.generation && result.sandbox_id===b.sandbox_id &&
+          [expectedRevision,expectedRevision+1].includes(result.settings_revision) &&
+          Object.keys(result.variables??{}).length===Object.keys(variables).length &&
+          Object.entries(variables).every(([name,value])=>result.variables[name]===value),"Variable update mismatch");
+    return result;
+  }
+  sandboxPresets(presetId?:Id){
+    return this.request<{items:SandboxPreset[];can_publish:boolean;can_publish_team:boolean}>("v1/sandbox-presets"+(presetId===undefined?"":"/"+id(presetId)));
+  }
+  async publishSandboxPreset(presetId:Id,spec:{name:string;team:boolean;expected_version:number;definition:LaunchSandbox}){
+    const saved=await this.request<SandboxPreset>("v1/sandbox-presets/"+id(presetId),"PUT",spec);
+    check(saved.id===presetId&&saved.version===spec.expected_version+1&&saved.team===spec.team&&saved.name===spec.name,"Preset mismatch");
+    return saved;
+  }
+  removeSandboxPreset(presetId:Id,version:number){
+    check(Number.isSafeInteger(version)&&version>0,"Invalid preset version");
+    return this.request<void>("v1/sandbox-presets/"+id(presetId)+"/"+version,"DELETE");
+  }
+  sandboxConnections(){
+    return this.request<{configured:boolean;items:{id:Id;name:string;host:string;prefix:string;methods:string[]}[]}>("v1/sandbox-connections");
+  }
+
   profiles() { return this.request<Profile[]>("v1/profiles"); }
   projects(after?:Id) {return this.request<Wire.ProjectPage>("v1/projects?limit=50"+(after?"&after="+id(after):""));}
   async registerProject(volume:Id,spec:Wire.ProjectSpec) {

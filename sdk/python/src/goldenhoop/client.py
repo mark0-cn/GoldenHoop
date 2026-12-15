@@ -23,7 +23,8 @@ from ._protocol import CreateIsolatedSession
 from ._isolated import check_scope, check_isolated_created
 from ._network import policy_state, policy_request, policy_change
 from . import protocol as wire
-from . import _discovery
+from . import _discovery, _workbench
+from ._workbench import SandboxBinding
 from . import _credentials, _desktop, _snapshots
 from . import _desktop_actions as _actions
 from ._protocol import CreateSnapshot, RestoreSnapshot
@@ -97,6 +98,70 @@ class Client(CodeClientMixin, TemplateClientMixin):
         import os
         return cls(os.environ["GOLDENHOOP_ENDPOINT"], os.environ["GOLDENHOOP_API_TOKEN"],
                    ca_file=os.environ.get("GOLDENHOOP_CA_FILE"))
+
+    def sandbox_catalog(self) -> dict:
+        """Read the installation's actual environment, network and display choices."""
+        return self._request("GET", "v1/sandboxes/catalog")
+
+    def sandbox_inventory(self) -> dict:
+        """Return durable sandboxes and saved projects for this caller."""
+        result = self._request("GET", "v1/sandbox-inventory")
+        return _workbench.inventory(result)
+
+    def launch_sandbox(self, environment: str, *, key: str, **options) -> SandboxBinding:
+        """Launch one sandbox. Reuse the same key and options after a transport failure."""
+        if not key:
+            raise ValueError("a stable launch key is required")
+        spec = dict(environment=environment, **options)
+        result = self._request("POST", "v1/sandboxes/launch", spec, key=key, timeout=430)
+        return _workbench.launched(result, spec)
+
+    def sandbox_binding(self, logical_id: str) -> SandboxBinding:
+        """Resolve the current run. A stopped logical sandbox has no sandbox_id."""
+        result = self._request("GET", "v1/sandboxes/" + _workbench.checked_id(logical_id) + "/binding")
+        return _workbench.binding(result, logical_id)
+
+    def sandbox_action(self, current: SandboxBinding, action: str, *, discard_unsaved=False) -> SandboxBinding | None:
+        """Act on a specific observed run. Poll sandbox_binding after asynchronous transitions."""
+        spec = _workbench.change(current, action, discard_unsaved)
+        result = self._request("POST", f"v1/sandboxes/{current['id']}/lifecycle", spec, timeout=430)
+        return _workbench.after(current, action, result)
+
+    def set_sandbox_variables(self, current: SandboxBinding, variables: dict[str, str], *,
+                              expected_revision: int, connections: dict[str, str] | None = None) -> dict:
+        """Replace non-secret variables for future processes, retaining bindings unless supplied."""
+        _workbench.binding(current)
+        body = dict(generation=current["generation"], sandbox_id=current["sandbox_id"],
+                    variables=variables, expected_revision=expected_revision)
+        if connections is not None:
+            body["connections"] = connections
+        result = self._request("PUT", f"v1/sandboxes/{current['id']}/variables", body)
+        return _workbench.saved(current, expected_revision, variables, result)
+
+    def sandbox_presets(self, preset_id: str | None = None) -> dict:
+        """List accessible presets or one preset's retained versions."""
+        suffix = "" if preset_id is None else "/" + _workbench.checked_id(preset_id)
+        return self._request("GET", "v1/sandbox-presets" + suffix)
+
+    def publish_sandbox_preset(self, preset_id: str, name: str, definition: dict, *,
+                               expected_version: int, team: bool = False) -> dict:
+        """Save a reviewed configuration only. Team publication requires separate authority."""
+        spec = dict(name=name, team=team, expected_version=expected_version, definition=definition)
+        record = self._request("PUT", "v1/sandbox-presets/" + _workbench.checked_id(preset_id), spec)
+        if (not isinstance(record, dict) or record.get("id") != preset_id or record.get("team") != team
+                or record.get("name") != name or record.get("version") != expected_version + 1):
+            raise ProtocolError("unexpected sandbox preset")
+        return record
+
+    def remove_sandbox_preset(self, preset_id: str, *, version: int):
+        """Delete all retained versions only when the latest version matches."""
+        if type(version) is not int or version <= 0:
+            raise ValueError("a positive version is required")
+        return self._request("DELETE", f"v1/sandbox-presets/{_workbench.checked_id(preset_id)}/{version}")
+
+    def sandbox_connections(self) -> dict:
+        """List service references without returning the private credentials."""
+        return self._request("GET", "v1/sandbox-connections")
 
     def jobs(self, sandbox_id: str | None = None, *, after: str | None = None) -> wire.JobPage:
         """Read a page of persistent jobs and execution receipts."""

@@ -14,6 +14,7 @@ mod backup;
 mod code;
 mod dev;
 mod windows;
+mod workbench;
 mod workspace;
 use code::CodeCommand;
 mod sessions;
@@ -110,6 +111,12 @@ impl ScopeArgs {
 enum Command {
     /// Operate a KubeVirt Windows guest with a prepared disk and independent Kubernetes credentials.
     Windows(windows::Options),
+    /// Launch a named environment, enable its desktop, or reopen a durable sandbox.
+    #[command(name = "sandbox")]
+    Workbench {
+        #[command(subcommand)]
+        command: workbench::Action,
+    },
     /// Work inside a persistent remote development workspace.
     Dev {
         #[command(subcommand)]
@@ -160,6 +167,10 @@ enum Command {
         /// Limit this server to remote tools for a single development workspace.
         #[arg(long, conflicts_with = "clients")]
         workspace: Option<Uuid>,
+        /// Bind this tool server to a single physical sandbox. No global
+        /// catalog, automatic replacement, host transfer or allocation tools.
+        #[arg(long,conflicts_with_all=["clients","workspace"])]
+        sandbox: Option<Uuid>,
         #[arg(long, conflicts_with_all=["check","clients"])]
         config: bool,
         #[arg(long, conflicts_with = "clients")]
@@ -274,6 +285,7 @@ async fn run(args: Args) -> CliResult<u8> {
     if let Command::Mcp {
         config: true,
         workspace,
+        sandbox,
         ..
     } = &args.command
     {
@@ -284,6 +296,9 @@ async fn run(args: Args) -> CliResult<u8> {
         ];
         if let Some(id) = workspace {
             command.extend(["--workspace".into(), id.to_string()]);
+        }
+        if let Some(id) = sandbox {
+            command.extend(["--sandbox".into(), id.to_string()]);
         }
         print_json(&serde_json::json!({"mcpServers":{"goldenhoop":{
             "command":"goldenhoop","args":command}}}))?;
@@ -304,6 +319,7 @@ async fn run(args: Args) -> CliResult<u8> {
         | Command::Catalog { .. }
         | Command::Capacity(_)
         | Command::Backup(_) => unreachable!(),
+        Command::Workbench { command } => return workbench::run(&client, command).await,
         Command::Dev { command } => return dev::run(&client, command).await,
         Command::Workspace { command } => return workspace::run(&client, command).await,
         Command::Profiles => print_json(&client.profiles().await?)?,
@@ -335,15 +351,24 @@ async fn run(args: Args) -> CliResult<u8> {
         Command::Mcp {
             check: true,
             workspace,
+            sandbox,
             ..
         } => {
+            if let Some(id) = sandbox {
+                let status = client.sandbox(id).await?;
+                if status.id != id || status.state != SandboxState::Running {
+                    return Err("bound sandbox is not running".into());
+                }
+            }
             let profiles = client.profiles().await?;
             let report = client.capabilities().await?;
             print_json(
-                &serde_json::json!({"profiles":profiles,"tools":mcp::bound_tools(mcp::allowed(&report),workspace),"capabilities":report}),
+                &serde_json::json!({"profiles":profiles,"tools":mcp::bound_tools(mcp::allowed(&report),workspace,sandbox),"capabilities":report}),
             )?;
         }
-        Command::Mcp { workspace, .. } => mcp::serve(&client, workspace).await?,
+        Command::Mcp {
+            workspace, sandbox, ..
+        } => mcp::serve(&client, workspace, sandbox).await?,
         Command::Fork {
             snapshot,
             count,

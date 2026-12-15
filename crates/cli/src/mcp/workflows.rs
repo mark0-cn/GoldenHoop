@@ -41,6 +41,11 @@ fn enabled(name: &str, report: &AgentCapabilities, transfer: bool) -> bool {
         "profiles" | "capabilities" | "operation_get" | "sandbox_get" | "execution_get" => true,
         "nodes" | "quota" | "sandbox_list" | "batch_get" => global,
         "sandbox_diagnostics" => has(Capability::Diagnostics),
+        "sandbox_catalog" | "sandbox_inventory" | "sandbox_binding" | "sandbox_presets" => {
+            global && access(KeyPermission::Read) && report.action("sandbox_launch").is_some()
+        }
+        "sandbox_lifecycle" => supported("sandbox_launch"),
+        "sandbox_variables" => supported("workspace_variables"),
         n if n.starts_with("dev_") => supported("dev_workspace"),
         "preview_revoke" => supported("preview_link"),
         "sandbox_destroy" => supported("sandbox_terminate"),
@@ -188,6 +193,40 @@ pub(super) async fn call(
     let spec = || args["spec"].clone();
     let v = match name {
         "capabilities" => json!(client.capabilities().await?),
+        "sandbox_catalog" => client.sandbox_catalog().await?,
+        "sandbox_inventory" => client.sandbox_inventory().await?,
+        "sandbox_presets" => client.sandbox_presets(None).await?,
+        "sandbox_launch" => {
+            let input: LaunchSandbox =
+                serde_json::from_value(spec()).map_err(|_| "invalid launch spec")?;
+            if !input.connections.is_empty() {
+                return Err("bind service credentials from the console".into());
+            }
+            json!(client.launch_sandbox(&input, key()?).await?)
+        }
+        "sandbox_binding" => json!(client.sandbox_binding(id("logical_id")?).await?),
+        "sandbox_lifecycle" => {
+            let change: SandboxAction =
+                serde_json::from_value(spec()).map_err(|_| "invalid lifecycle change")?;
+            if !matches!(
+                change.action.as_str(),
+                "open" | "display" | "save" | "close" | "hibernate" | "resume"
+            ) || change.discard_unsaved
+            {
+                return Err("use the console to confirm destructive transitions".into());
+            }
+            json!(client.sandbox_action(id("logical_id")?, &change).await?)
+        }
+        "sandbox_variables" => {
+            let change: SandboxVariables =
+                serde_json::from_value(spec()).map_err(|_| "invalid environment change")?;
+            if change.connections.is_some() {
+                return Err("bind service credentials from the console".into());
+            }
+            client
+                .set_sandbox_variables(id("logical_id")?, &change)
+                .await?
+        }
         "dev_list" => client.dev_workspaces().await?,
         "dev_open" => json!(client.open_dev_workspace(id("workspace_id")?).await?),
         "dev_capacity" | "dev_resize" => {
