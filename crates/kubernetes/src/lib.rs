@@ -106,9 +106,9 @@ pub use reservation::nvidia_admission::{
     NvidiaAdmissionError, NvidiaAdmissionReceipt, verify_nvidia_admission,
 };
 pub use reservation::{
-    AllocationPhase, AllocationSpec, AllocationStatus, Isolation, NativePodBinding, NativePodExit,
-    Outcome, PodAllocation, PodTerminationReceipt, ReconcileError, Reconciler, Scope,
-    allocation_crd,
+    AllocationPhase, AllocationSpec, AllocationStatus, InitCancellation, Isolation,
+    NativePodBinding, NativePodExit, Outcome, PodAllocation, PodTerminationReceipt, ReconcileError,
+    Reconciler, Scope, allocation_crd,
 };
 #[cfg(feature = "postgres")]
 pub use volume::{

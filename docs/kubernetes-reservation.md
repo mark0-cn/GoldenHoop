@@ -684,3 +684,9 @@ restarts the worker after native submission, and checks original
 membership, separate workspaces and exact collection. The pool test
 waits for the worker lease to go stale and then claims the same original
 Pod after restart, checking concurrent claims and retirement.
+
+## Cancellation before the workload starts
+
+A replenishing warm pool can be retired before the runtime guard finishes. For a deleting, supervised gVisor Pod without a native binding, GPU or volume mounts, the operator can record `termination.initCancelled`. The original Pod must be terminal. Its kubelet must report the current generation, failed initialization, no Pod sandbox, a failed guard and a waiting workload with no container ID, image ID, restart or prior state. The original authenticated node must also confirm an empty runtime inventory for that Pod UID. The operator persists the receipt before releasing the Pod. No exit code is inferred from the failed guard.
+
+Upgrade the GoldenHoop PodAllocation CRD, operator and controller as a coordinated change. Review the generated CRD against the installed schema and verify its UID and resource version before applying it. Existing exit receipts remain valid. If the node cannot be reached, the generation is stale, or the workload may have run, keep the reservation until the normal closure checks succeed. Do not manually remove the finalizers.

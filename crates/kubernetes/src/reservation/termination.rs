@@ -5,7 +5,8 @@ pub(crate) const EXIT_FINALIZER: &str = "goldenhoop.io/native-exit";
 pub(crate) const EXIT_MODE: &str = "containerd-gvisor-v1";
 
 /// Evidence for the original Pod, persisted before releasing its hold.
-/// An absent exit is reserved for a positively observed unbound deleting Pod.
+/// Scheduled workloads require an actual exit, or a separate attested
+/// cancellation during initialization before a workload identity existed.
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PodTerminationReceipt {
@@ -13,6 +14,20 @@ pub struct PodTerminationReceipt {
     pub pod_uid: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit: Option<NativePodExit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub init_cancelled: Option<InitCancellation>,
+}
+
+/// The kubelet has finished a deleting Pod without initializing the workload.
+/// An authenticated observation of the original node also confirmed no
+/// sandbox or container remained. This is deliberately not an exit code.
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct InitCancellation {
+    #[schemars(length(max = 253))]
+    pub node_name: String,
+    #[schemars(range(min = 1))]
+    pub observed_generation: i64,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
@@ -61,9 +76,15 @@ impl PodTerminationReceipt {
     pub(crate) fn matches(&self, uid: &str, node: Option<&str>) -> bool {
         self.pod_uid == uid
             && Uuid::parse_str(uid).is_ok_and(|id| !id.is_nil() && id.to_string() == uid)
-            && match &self.exit {
-                None => node.is_none(),
-                Some(exit) => {
+            && match (&self.exit, &self.init_cancelled) {
+                (None, None) => node.is_none(),
+                (Some(_), Some(_)) => false,
+                (None, Some(cancel)) => {
+                    node == Some(cancel.node_name.as_str())
+                        && dns_name(&cancel.node_name)
+                        && cancel.observed_generation > 0
+                }
+                (Some(exit), None) => {
                     Some(exit.node_name.as_str()) == node
                         && dns_name(&exit.node_name)
                         && exit.container_id.len() == 64
@@ -73,6 +94,85 @@ impl PodTerminationReceipt {
                 }
             }
     }
+}
+
+/// This is only a candidate until the trusted node has also observed
+/// the original UID. A failed phase, a missing container, or a zero CRI
+/// sample on its own never authorizes release.
+fn init_cancellation(pod: &Pod, node: &str) -> Option<PodTerminationReceipt> {
+    use crate::guard::GUARD_NAME;
+    pod.metadata.deletion_timestamp.as_ref()?;
+    let spec = pod.spec.as_ref()?;
+    let status = pod.status.as_ref()?;
+    let generation = pod.metadata.generation.filter(|n| *n > 0)?;
+    if spec.node_name.as_deref() != Some(node)
+        || spec.restart_policy.as_deref() != Some("Never")
+        || !matches!(spec.init_containers.as_deref(),Some([guard]) if guard.name==GUARD_NAME)
+        || status.observed_generation != Some(generation)
+        || status.phase.as_deref() != Some("Failed")
+    {
+        return None;
+    }
+    let conditions = status.conditions.as_ref()?;
+    for (kind, reason) in [
+        ("Initialized", "ContainersNotInitialized"),
+        ("PodReadyToStartContainers", "PodSandboxNotReady"),
+    ] {
+        let mut matching = conditions.iter().filter(|c| c.type_ == kind);
+        let c = matching.next()?;
+        if matching.next().is_some()
+            || c.status != "False"
+            || c.reason.as_deref() != Some(reason)
+            || c.observed_generation != Some(generation)
+        {
+            return None;
+        }
+    }
+    let [guard] = status.init_container_statuses.as_deref()? else {
+        return None;
+    };
+    let [workload] = status.container_statuses.as_deref()? else {
+        return None;
+    };
+    if guard.name != GUARD_NAME
+        || guard.ready
+        || guard.restart_count != 0
+        || guard.state.as_ref()?.terminated.as_ref()?.exit_code == 0
+        || workload.name != CONTAINER
+        || workload.ready
+        || workload.started != Some(false)
+        || workload.restart_count != 0
+        || workload.container_id.is_some()
+        || !workload.image_id.is_empty()
+        || workload
+            .last_state
+            .as_ref()
+            .is_some_and(|v| v.running.is_some() || v.terminated.is_some() || v.waiting.is_some())
+        || status
+            .ephemeral_container_statuses
+            .as_ref()
+            .is_some_and(|s| !s.is_empty())
+    {
+        return None;
+    }
+    let state = workload.state.as_ref()?;
+    if state.waiting.as_ref()?.reason.as_deref() != Some("PodInitializing")
+        || state.running.is_some()
+        || state.terminated.is_some()
+    {
+        return None;
+    }
+    let receipt = PodTerminationReceipt {
+        pod_uid: pod.uid()?,
+        exit: None,
+        init_cancelled: Some(InitCancellation {
+            node_name: node.into(),
+            observed_generation: generation,
+        }),
+    };
+    receipt
+        .matches(&receipt.pod_uid, Some(node))
+        .then_some(receipt)
 }
 
 /// Build the expected observation from the API. Kubernetes refuses binding a
@@ -120,7 +220,11 @@ pub(crate) fn terminal_receipt(
     } else {
         None
     };
-    let receipt = PodTerminationReceipt { pod_uid: uid, exit };
+    let receipt = PodTerminationReceipt {
+        pod_uid: uid,
+        exit,
+        init_cancelled: None,
+    };
     receipt
         .matches(&receipt.pod_uid, recorded_node)
         .then_some(receipt)
@@ -202,7 +306,21 @@ impl Reconciler {
             return Ok(());
         }
         let mut status = allocation.status.clone().ok_or(ReconcileError::Intent)?;
-        let Some(receipt) = terminal_receipt(pod, status.node_name.as_deref()) else {
+        let candidate = terminal_receipt(pod, status.node_name.as_deref()).or_else(|| {
+            let spec = &allocation.spec;
+            if status.native_binding.is_some()
+                || spec.isolation != Isolation::Gvisor
+                || !spec.activate
+                || !spec.supervised_agent
+                || spec.loopback_guard_image.is_none()
+                || spec.gpu_count.is_some()
+                || !spec.volume_mounts.is_empty()
+            {
+                return None;
+            }
+            init_cancellation(pod, status.node_name.as_deref()?)
+        });
+        let Some(receipt) = candidate else {
             return Ok(());
         };
         let pod_version = pod
@@ -216,7 +334,34 @@ impl Reconciler {
             Some(saved) if saved != &receipt => return Err(ReconcileError::Ownership),
             Some(_) => {}
             None => {
-                if receipt.exit.is_some() {
+                if let Some(cancel) = &receipt.init_cancelled {
+                    #[cfg(not(target_os = "linux"))]
+                    {
+                        let _ = cancel;
+                        return Ok(());
+                    }
+                    #[cfg(target_os = "linux")]
+                    {
+                        let Some(router) = self.node_router.as_ref() else {
+                            return Ok(());
+                        };
+                        let allocation_uid = allocation.uid().ok_or(ReconcileError::Ownership)?;
+                        let uid = Uuid::parse_str(&receipt.pod_uid)
+                            .map_err(|_| ReconcileError::Ownership)?;
+                        if router
+                            .confirm_cancelled_init(
+                                &pod.name_any(),
+                                &allocation_uid,
+                                uid,
+                                &cancel.node_name,
+                            )
+                            .await
+                            .is_err()
+                        {
+                            return Ok(());
+                        }
+                    }
+                } else if receipt.exit.is_some() {
                     #[cfg(not(target_os = "linux"))]
                     return Ok(());
                     #[cfg(target_os = "linux")]
@@ -260,5 +405,72 @@ impl Reconciler {
         )
         .await?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod cancelled_tests {
+    use super::*;
+    fn candidate() -> serde_json::Value {
+        json!({
+            "metadata":{"uid":Uuid::new_v4(),"generation":3,"deletionTimestamp":"2026-12-15T09:00:00Z"},
+            "spec":{"nodeName":"node-a","restartPolicy":"Never",
+                "initContainers":[{"name":"goldenhoop-runtime-guard"}],"containers":[{"name":"workload"}]},
+            "status":{"phase":"Failed","observedGeneration":3,
+                "conditions":[
+                    {"type":"Initialized","status":"False","reason":"ContainersNotInitialized","observedGeneration":3},
+                    {"type":"PodReadyToStartContainers","status":"False","reason":"PodSandboxNotReady","observedGeneration":3}
+                ],
+                "containerStatuses":[{"name":"workload","imageID":"","image":"test","ready":false,"restartCount":0,"started":false,
+                    "lastState":{},"state":{"waiting":{"reason":"PodInitializing"}}}],
+                "initContainerStatuses":[{"name":"goldenhoop-runtime-guard","imageID":"","image":"guard",
+                    "ready":false,"restartCount":0,"started":false,"state":{"terminated":{"exitCode":137,"reason":"ContainerStatusUnknown"}}}]
+            }
+        })
+    }
+    #[test]
+    fn terminal_guard_cancellation_never_invents_an_exit_status() {
+        let pod: Pod = serde_json::from_value(candidate()).unwrap();
+        assert!(terminal_receipt(&pod, Some("node-a")).is_none());
+        assert!(init_cancellation(&pod, "node-b").is_none());
+        let proof = init_cancellation(&pod, "node-a").unwrap();
+        assert!(proof.exit.is_none());
+        assert!(proof.matches(&pod.uid().unwrap(), Some("node-a")));
+        assert!(!proof.matches(&pod.uid().unwrap(), None));
+        assert_eq!(proof.init_cancelled.unwrap().observed_generation, 3);
+    }
+    #[test]
+    fn incomplete_stale_or_previously_started_pods_stay_held() {
+        for (field, value) in [
+            ("/metadata/deletionTimestamp", json!(null)),
+            ("/status/phase", json!("Pending")),
+            ("/status/observedGeneration", json!(2)),
+            ("/status/conditions/1/observedGeneration", json!(2)),
+            ("/status/conditions/0/status", json!("True")),
+            ("/status/conditions/1/status", json!("Unknown")),
+            ("/status/containerStatuses/0/started", json!(true)),
+            ("/status/containerStatuses/0/restartCount", json!(1)),
+            (
+                "/status/containerStatuses/0/imageID",
+                json!("image@sha256:abc"),
+            ),
+            (
+                "/status/containerStatuses/0/lastState",
+                json!({"terminated":{"exitCode":0}}),
+            ),
+            (
+                "/status/initContainerStatuses/0/state/terminated/exitCode",
+                json!(0),
+            ),
+            (
+                "/status/containerStatuses/0/state/waiting/reason",
+                json!("CrashLoopBackOff"),
+            ),
+        ] {
+            let mut input = candidate();
+            *input.pointer_mut(field).unwrap() = value;
+            let pod: Pod = serde_json::from_value(input).unwrap();
+            assert!(init_cancellation(&pod, "node-a").is_none(), "{field}");
+        }
     }
 }
