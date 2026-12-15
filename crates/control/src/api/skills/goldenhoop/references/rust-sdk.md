@@ -15,3 +15,19 @@ assert_eq!(output.execution.exit_code, Some(0));
 upload_file、upload_resumable、resume_download 保留流式传输和校验。会话使用 create_session、session_control、wait_session_control 和 session_socket。桌面用 Desktop::connect 或 Desktop::connect_or_resume。
 
 用 `lease.is_owned()` 确认资源归属。幂等重放得到的句柄只借用沙箱，关闭句柄不会终止原任务。收到 `SandboxObservation` 时用原操作 ID 继续查询。读取统一配额用 `quota_report()`，单实例限额变更需带该成员的版本。
+
+## 统一沙箱
+
+```rust
+use goldenhoop_client::{LaunchSandbox, SandboxPersistence};
+let mut spec = LaunchSandbox::new("rust");
+spec.persistence = SandboxPersistence::Files;
+let started = client.launch_sandbox(&spec, launch_key).await?;
+let current = client.sandbox_binding(started.id).await?;
+if current.state == "running" && current.sandbox_id == started.sandbox_id {
+    let run_id = current.sandbox_id.ok_or("no current run")?;
+    let sandbox = client.sandbox(run_id).await?;
+}
+```
+
+先核实环境和授权，重试沿用 launch_key。保存时用 `client.sandbox_action(current.id, &current.action("save")).await?`。修改变量用 set_sandbox_variables 和 SandboxVariables。

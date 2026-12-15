@@ -11,8 +11,22 @@ function status(j) {
     ["expired","failed","revoked"].includes(j.phase)?"bad":j.phase==="succeeded"?"good":""));
 }
 
-export function jobBoard({request,post,button,form,panels,complete,confirmAction,streamEvents,notice,refresh,createSandbox,key}) {
-  let filter="all", term="", pageCursor="";
+export function jobBoard({request,post,button,form,panels,complete,confirmAction,streamEvents,notice,refresh,createSandbox,key,variableFields,capabilities,targets,shared,background}) {
+  let filter="all", term="", pageCursor="",section="all";
+  const global=()=>capabilities()?.global_access!==false;
+  const execute=()=>{
+    const grant=capabilities();
+    if(!grant||grant.administrator)return true;
+    if(Array.isArray(grant.permissions))return grant.permissions.includes("execute");
+    // Older discovery responses include actions only. Respect an explicit
+    // job decision before considering their general execution capability.
+    const action=id=>grant.actions?.find(a=>a.id===id);
+    return (action("job_submit")||action("sandbox_exec"))?.authorized===true;
+  };
+  const manage=()=>capabilities()?.administrator!==false;
+  const initial=()=>{filter="all";term="";pageCursor="";section="all"};
+  const eligible=async()=>shared()?(await targets()).filter(r=>r.state==="running"&&r.box).map(r=>({...r.box,display:r.name})):
+    (await request("v1/sandbox-overview")).items.filter(b=>b.state==="running");
   async function control(j,action){
     const title={approve:"批准执行",cancel:"取消任务",retry:"重试任务"}[action];
     const parent=panels.current();
@@ -24,7 +38,14 @@ export function jobBoard({request,post,button,form,panels,complete,confirmAction
     const output=async a=>{
       const pre=element("pre","","terminal");
       const controller=new AbortController();
-      panels.open("执行输出 · "+short(a.execution_id),pre);
+      const download=button("导出日志",()=>{
+        const link=element("a");
+        link.href=URL.createObjectURL(new Blob([pre.textContent],{type:"text/plain;charset=utf-8"}));
+        link.download="execution-"+a.execution_id+".log";
+        link.click();setTimeout(()=>URL.revokeObjectURL(link.href),15000);
+        notice("已导出当前日志");
+      });
+      panels.open("执行输出 · "+short(a.execution_id),group("actions",download),pre);
       panels.onClose(()=>controller.abort());
       const execution=await request("v1/executions/"+a.execution_id);
       if(execution.sandbox_id!==j.sandbox_id)throw new Error("执行与工作区不匹配。");
@@ -43,13 +64,13 @@ export function jobBoard({request,post,button,form,panels,complete,confirmAction
       if(!active())return;
       panels.open("核对命令",element("small","以下内容由提交者提供。请核对目标、命令和频率后再批准。"),
         element("p","目标 "+j.sandbox_id+" · 共 "+j.runs+" 次"),element("pre",JSON.stringify(spec,null,2)),
-        ...(j.phase==="awaiting_approval"?[button("批准执行",()=>control(j,"approve"),"primary")]:[]));
+        ...(j.phase==="awaiting_approval"&&manage()?[button("批准执行",()=>control(j,"approve"),"primary")]:[]));
     }));
-    if(["scheduled","running","awaiting_approval"].includes(j.phase))
+    if(execute()&&["scheduled","running","awaiting_approval"].includes(j.phase))
       operations.append(button("取消任务",()=>control(j,"cancel"),"danger"));
-    if(["failed","cancelled"].includes(j.phase))operations.append(button("重试任务",()=>control(j,"retry"),"primary"));
+    if(execute()&&["failed","cancelled"].includes(j.phase))operations.append(button("重试任务",()=>control(j,"retry"),"primary"));
     panels.open("任务 · "+j.title,group("row",status(j),element("span",j.project+" · "+j.agent)),
-      element("p","工作区 "+j.sandbox_id),element("small","创建于 "+date(j.created_at)+" · "+(j.interval_seconds?"每次完成后间隔 "+j.interval_seconds+" 秒":"单次执行")),
+      element("p","运行实例 "+j.sandbox_id+(j.batch_id?" · 批次 "+j.batch_id:"")),element("small","创建于 "+date(j.created_at)+" · "+(j.interval_seconds?"每次完成后间隔 "+j.interval_seconds+" 秒":"单次执行")),
       ...(j.reason?[element("p",reasons[j.reason]||"任务未完成。","failure-reason")]:[]),
       operations,element("h3","执行记录"),table(["执行","排队 / 运行","状态","退出码","操作"],[...j.attempts].reverse().map(a=>[
         group("box-name",identifier(a.execution_id),element("small",date(a.submitted_at))),group("box-name",
@@ -58,15 +79,23 @@ export function jobBoard({request,post,button,form,panels,complete,confirmAction
         String(a.exit_code??"—"),button("查看输出",()=>output(a))]),"尚未开始执行。"));
   }
 
-  async function submit(selected){
+  async function submit(selected,batch=false){
     const active=panels.guard();
-    const boxes=selected?[selected]:(await request("v1/sandbox-overview")).items.filter(b=>b.state==="running");
+    const boxes=selected?[selected]:await eligible();
     if(!active())return;
     if(!boxes.length){
       panels.open("新建任务",element("p","先创建一个沙箱。任务会在所选沙箱中运行，沿用它的文件和网络权限。"),
         button("创建沙箱",createSandbox,"primary"));return;
     }
-    const target=select("运行位置",boxes.map(b=>[b.id,short(b.id)+" · "+(b.desktop?"云电脑":b.profile)+" · 到期 "+date(b.expires_at)]));
+    const describe=b=>(b.display||b.metadata?.display_name||short(b.id))+" · "+(b.display?short(b.id):b.desktop?"图形桌面":b.profile)+" · 到期 "+date(b.expires_at);
+    const target=select("运行位置",boxes.map(b=>[b.id,describe(b)]));
+    const checks=boxes.map(b=>{
+      const pick=field("","","checkbox",{required:false,name:"job_target",value:b.id});
+      pick.label.className="wb-switch";pick.label.append(element("span",describe(b)));
+      return pick;
+    });
+    const batchList=group("job-targets",element("strong","选择运行实例"),element("small","在每个选中的沙箱上独立执行一次计划。最多选择 16 个。"),...checks.map(c=>c.label));
+    const chosen=()=>batch?checks.filter(v=>v.input.checked).map(v=>v.input.value):[target.input.value];
     const title=field("任务名称","","text",{placeholder:"例如：运行单元测试",maxLength:50});
     const project=field("项目","默认项目","text",{maxLength:48});
     const agent=field("执行者标签","控制台","text",{maxLength:48});
@@ -80,42 +109,91 @@ export function jobBoard({request,post,button,form,panels,complete,confirmAction
     runs.label.hidden=true;
     frequency.input.onchange=()=>{runs.label.hidden=frequency.input.value==="0";};
     const hint=element("small","命令由所选沙箱内的 /bin/sh 执行。重复任务在上一次成功后计时。请勿输入密码或令牌。");
+    const variables=variableFields(null,{},"仅本任务的变量");
+    const cwd=field("工作目录","","text",{required:false,placeholder:"默认使用沙箱工作目录"});
+    const seconds=field("命令超时（秒）","600","number",{min:1,max:86400});
+    const output=field("输出上限（KiB）","1024","number",{min:1,max:65536});
+    const context=element("details",null,"wb-fold");
+    context.append(element("summary","工作目录、环境变量与执行限制"),group("wb-stack",
+      cwd.label,variables.node,group("resource-fields",seconds.label,output.label),
+      element("small","变量会随待审批的命令一起保存，仅用于本任务，不影响已经运行的终端。")));
     let submission=key(), last="";
-    const sheet=form([target,title,group("resource-fields",project.label,agent.label),command,hint,when,
-      group("resource-fields",frequency.label,runs.label),group("resource-fields",priority.label,gate.label),preempt],"提交任务",async()=>{
+    const sheet=form([batch?batchList:target,title,group("resource-fields",project.label,agent.label),command,hint,when,
+      group("resource-fields",frequency.label,runs.label),group("resource-fields",priority.label,gate.label),preempt,context],"提交任务",async()=>{
         const origin=panels.current();
+        const ids=chosen();
+        if(!ids.length||ids.length>16)throw new Error("请选择 1 到 16 个运行实例。");
         const interval=Number(frequency.input.value);
         const spec={title:title.input.value.trim(),project:project.input.value.trim(),agent:agent.input.value.trim(),
           start_at:when.input.value?new Date(when.input.value).toISOString():null,interval_seconds:interval||null,runs:interval?Number(runs.input.value):1,
-          command:{argv:["/bin/sh","-lc",command.input.value],cwd:boxes.find(b=>b.id===target.input.value)?.metadata?.["goldenhoop.project"]?"/workspace/volumes/project":"/workspace"},approval:gate.input.value==="review",priority:Number(priority.input.value),preemptible:preempt.input.value==="yield"};
+          command:{argv:["/bin/sh","-lc",command.input.value],cwd:cwd.input.value.trim()||"/workspace",env:variables.value(),timeout_seconds:seconds.input.valueAsNumber,max_output_bytes:output.input.valueAsNumber*1024},approval:gate.input.value==="review",priority:Number(priority.input.value),preemptible:preempt.input.value==="yield"};
         const finish=(spec.start_at?Date.parse(spec.start_at):Date.now())+(spec.runs-1)*interval*1000;
-        if(finish>=Date.parse(boxes.find(b=>b.id===target.input.value).expires_at))throw new Error("计划超过沙箱有效期，请减少执行次数或使用更长有效期的沙箱。");
-        const fingerprint=JSON.stringify([spec,target.input.value]);
+        if(ids.some(id=>finish>=Date.parse(boxes.find(b=>b.id===id).expires_at)))throw new Error("计划超过沙箱有效期，请减少执行次数或使用更长有效期的沙箱。");
+        const fingerprint=JSON.stringify([spec,ids]);
         if(last && last!==fingerprint)submission=key();
         last=fingerprint;
-        const result=await post("v1/sandboxes/"+target.input.value+"/jobs",spec,submission);
+        const issue=(id,requestKey)=>{
+          const item=boxes.find(b=>b.id===id);
+          const cwdForTarget=!cwd.input.value.trim()&&item.metadata?.["goldenhoop.project"]?"/workspace/volumes/project":spec.command.cwd;
+          return post("v1/sandboxes/"+id+"/jobs",{...spec,command:{...spec.command,cwd:cwdForTarget}},requestKey);
+        };
+        if(batch){
+          if(!await confirmAction("将在 "+ids.length+" 个沙箱分别提交「"+spec.title+"」。成功项独立执行，失败项可单独重试。","提交批量任务"))return;
+          const batchId=submission;
+          spec.batch_id=batchId;
+          await panels.close();
+          const queue=ids.slice();
+          let success=0;
+          const submitOne=id=>background().run("提交任务 · "+short(id),()=>issue(id,batchId+"-"+id),{retry:()=>submitOne(id),open:inspect});
+          const worker=async()=>{while(queue.length){
+            try{await submitOne(queue.shift());success++}catch{ /* Failures remain in the operation center. */ }
+          }};
+          await Promise.all([worker(),worker()]);
+          initial();term=batchId;section="batch";
+          if(location.hash!=="#jobs")location.hash="jobs";else await refresh();
+          notice("批量任务已提交 "+success+" / "+ids.length+" 项。"+(success<ids.length?"请在后台操作中检查失败项。":""),success<ids.length);
+          return;
+        }
+        const result=await issue(target.input.value,submission);
         if(panels.current()!==origin){notice("任务已提交 · "+short(result.id));return;}
         await panels.close();
-        filter="all";term="";pageCursor="";
+        initial();
         if(location.hash!=="#jobs")location.hash="jobs";else await refresh();
         notice(result.title+" · "+phases[result.phase]);
       });
-    panels.open("新建任务",sheet);
+    panels.open(batch?"批量执行":"新建任务",sheet);
   }
 
   async function view(){
-    const page=await request("v1/jobs?limit=50"+(pageCursor?"&after="+pageCursor:""));
+    let page;
+    if(!global()&&shared()){
+      const items=[];
+      for(const r of await targets()){
+        if(!r.box)continue;
+        const row=await request("v1/sandboxes/"+r.box.id+"/jobs?limit=50");
+        items.push(...row.items.filter(j=>j.sandbox_id===r.box.id));
+      }
+      page={items};
+    }else page=await request("v1/jobs?limit=50"+(pageCursor?"&after="+pageCursor:""));
     const items=page.items.sort((a,b)=>Date.parse(b.updated_at)-Date.parse(a.updated_at));
     const list=group("job-results");
     const input=field("搜索本页",term,"search",{required:false,placeholder:"名称、项目、执行者、沙箱 ID"});
     const state=select("任务状态",[["all","全部状态"],...Object.entries(phases)]);
     state.input.value=filter;
+    const sections=group("filter-strip");
+    const choose={all:j=>!!j,scheduled:j=>!!j.interval_seconds||j.phase==="scheduled",batch:j=>!!j.batch_id,review:j=>j.phase==="awaiting_approval"};
+    let found=[];
     function render(){
-      const found=items.filter(j=>(filter==="all"||j.phase===filter) && [j.title,j.project,j.agent,j.sandbox_id].join(" ").toLowerCase().includes(term.toLowerCase()));
+      for(const option of sections.children)option.setAttribute("aria-pressed",String(option.dataset.mode===section));
+      found=items.filter(j=>choose[section](j)&&(filter==="all"||j.phase===filter) && [j.title,j.project,j.agent,j.sandbox_id,j.batch_id||""].join(" ").toLowerCase().includes(term.toLowerCase()));
       list.replaceChildren(table(["任务 / 项目","执行者","状态","完成次数","下次执行","累计运行","操作"],found.map(j=>[
-        group("box-name",element("strong",j.title),element("small",j.project+" · "+short(j.sandbox_id))),
+        group("box-name",element("strong",j.title),element("small",j.project+" · "+short(j.sandbox_id)+(j.batch_id?" · 批次 "+short(j.batch_id):""))),
         j.agent,status(j),j.completed+" / "+j.runs,j.next_at && j.phase==="scheduled"?date(j.next_at):"—",time(j.elapsed_ms),button("查看任务",()=>inspect(j))
-      ]),items.length?"没有匹配的任务。":"还没有任务。新建任务后，即使关闭网页，服务端也会按计划运行。"));
+      ]),items.length?"没有匹配的任务。":execute()?"还没有任务。新建任务后，即使关闭网页，服务端也会按计划运行。":"当前授权范围内还没有任务。"));
+    }
+    for(const [mode,title] of [["all","全部"],["scheduled","定时与重复"],["batch","批量"],["review","待审批"]]){
+      const item=button(title+" "+items.filter(choose[mode]).length,()=>{section=mode;filter=state.input.value="all";input.input.value=term="";render()},"filter-item");
+      item.dataset.mode=mode;sections.append(item);
     }
     input.input.oninput=()=>{term=input.input.value;render();};
     state.input.onchange=()=>{filter=state.input.value;render();};
@@ -124,11 +202,19 @@ export function jobBoard({request,post,button,form,panels,complete,confirmAction
       ["执行中",items.filter(j=>j.phase==="running").length],["已完成",items.filter(j=>j.phase==="succeeded").length],
       ["累计执行时间",time(items.reduce((sum,j)=>sum+j.elapsed_ms,0))]].map(([name,value])=>group("fact",element("small",name),element("strong",String(value)))));
     totals.dataset.live="true";
-    const actions=group("section-title",element("small","按页统计。关闭页面后任务仍会执行，到期后停止。"),button("＋ 新建任务",()=>submit(),"primary"));
+    const exportResults=button("导出本页结果",()=>{
+      const records=found.map(({id,sandbox_id,batch_id,title,phase,completed,runs,attempts})=>({id,sandbox_id,batch_id,title,phase,completed,runs,attempts}));
+      const link=element("a");
+      link.href=URL.createObjectURL(new Blob([JSON.stringify(records,null,2)],{type:"application/json"}));
+      link.download="goldenhoop-jobs.json";link.click();setTimeout(()=>URL.revokeObjectURL(link.href),10000);
+      notice("已导出 "+records.length+" 个任务的状态和执行结果。");
+    });
+    const actions=group("section-title",element("small","按页统计。关闭页面后，已提交的任务仍会执行。"),group("actions",exportResults,
+      execute()?button("批量执行",()=>submit(null,true)):null,execute()?button("＋ 新建任务",()=>submit(),"primary"):null));
     const pages=group("actions");
     if(pageCursor)pages.append(button("返回首页",()=>{pageCursor="";return refresh();}));
     if(page.next_cursor)pages.append(button("下一页",()=>{pageCursor=page.next_cursor;return refresh();}));
-    return [actions,totals,group("box job-filter",input.label,state.label),list,pages];
+    return [actions,totals,sections,group("box job-filter",input.label,state.label),list,pages];
   }
-  return {submit,view};
+  return {submit,view,inspect,reset:initial};
 }

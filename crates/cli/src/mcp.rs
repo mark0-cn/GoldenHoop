@@ -13,6 +13,51 @@ pub(super) fn tools() -> Vec<Value> {
     let specs = [
         ("profiles", "Inspect installed runtime profiles", ""),
         (
+            "sandbox_catalog",
+            "Discover approved sandbox environments and valid display, network and retention combinations.",
+            "",
+        ),
+        (
+            "sandbox_inventory",
+            "List my saved projects, running and hibernated sandboxes, with their current run IDs and generations.",
+            "",
+        ),
+        (
+            "sandbox_launch",
+            "Launch a reviewed environment such as Python or Rust. Pass spec.environment, optional desktop, persistence (files, temporary, memory), network and non-secret variables. Reuse key on uncertain delivery.",
+            "spec key",
+        ),
+        (
+            "sandbox_binding",
+            "Resolve a durable logical_id. Use the returned sandbox_id only for this generation.",
+            "logical_id",
+        ),
+        (
+            "sandbox_lifecycle",
+            "Apply a reviewed transition: open, save, close, display, hibernate or resume. Pass the binding generation and sandbox_id in spec. Never assume completion until confirmed.",
+            "logical_id spec",
+        ),
+        (
+            "sandbox_variables",
+            "Apply ordinary variables to future commands only. Pass generation, sandbox_id, expected_revision and variables in spec. Never provide tokens or service secrets.",
+            "logical_id spec",
+        ),
+        (
+            "sandbox_versions",
+            "List file project revisions and checksums for one durable sandbox.",
+            "logical_id",
+        ),
+        (
+            "sandbox_clone",
+            "Copy one reviewed file version with name, version and sha256. No network or credentials are inherited.",
+            "logical_id spec key",
+        ),
+        (
+            "sandbox_presets",
+            "Inspect available personal and team presets before using a reviewed configuration.",
+            "",
+        ),
+        (
             "capabilities",
             "Check the effective grant, available actions and registered environment names. No sandbox is created.",
             "",
@@ -660,7 +705,44 @@ fn error(id: Value, code: i32, message: &str) -> Value {
 }
 
 /// Bound MCP clients expose no local transfers, general execution or other project operations.
-pub(super) fn bound_tools(mut tools: Vec<Value>, workspace: Option<Uuid>) -> Vec<Value> {
+pub(super) fn bound_tools(
+    mut tools: Vec<Value>,
+    workspace: Option<Uuid>,
+    sandbox: Option<Uuid>,
+) -> Vec<Value> {
+    if let Some(id) = sandbox {
+        tools.retain(|t| {
+            matches!(
+                t["name"].as_str(),
+                Some(
+                    "sandbox_get"
+                        | "sandbox_exec"
+                        | "sandbox_diagnostics"
+                        | "file_read"
+                        | "file_write"
+                        | "file_list"
+                        | "job_list"
+                        | "job_submit"
+                        | "job_control"
+                        | "session_open"
+                        | "session_get"
+                        | "session_write"
+                        | "session_read"
+                        | "session_close"
+                        | "preview_link"
+                        | "preview_revoke"
+                        | "artifact_list"
+                        | "artifact_create"
+                )
+            )
+        });
+        for t in &mut tools {
+            let props = &mut t["inputSchema"]["properties"];
+            if props.get("sandbox_id").is_some() {
+                props["sandbox_id"] = json!({"type":"string","const":id.to_string()});
+            }
+        }
+    }
     if let Some(id) = workspace {
         tools.retain(|t| {
             matches!(
@@ -684,7 +766,28 @@ pub(super) fn bound_tools(mut tools: Vec<Value>, workspace: Option<Uuid>) -> Vec
     }
     tools
 }
-pub(super) async fn serve(client: &Client, workspace: Option<Uuid>) -> CliResult<()> {
+// Enforce the target here as well as in the advertised schema. Session tools
+// carry only a session ID, so check the server's immutable owner first.
+async fn in_sandbox(client: &Client, target: Uuid, args: &Value) -> bool {
+    if let Some(raw) = args.get("sandbox_id") {
+        return *raw == target.to_string();
+    }
+    let Some(session) = args["session_id"]
+        .as_str()
+        .and_then(|s| Uuid::parse_str(s).ok())
+    else {
+        return false;
+    };
+    client
+        .session(session)
+        .await
+        .is_ok_and(|s| s.execution.id == session && s.execution.sandbox_id == target)
+}
+pub(super) async fn serve(
+    client: &Client,
+    workspace: Option<Uuid>,
+    sandbox: Option<Uuid>,
+) -> CliResult<()> {
     let mut reader = BufReader::new(tokio::io::stdin());
     let mut _registration = None;
     let mut initialized = false;
@@ -701,7 +804,7 @@ pub(super) async fn serve(client: &Client, workspace: Option<Uuid>) -> CliResult
         let n = tokio::select! {
             result=bounded.read_until(b'\n',&mut line)=>result?,
             _=interval.tick(),if listed.is_some()=>{
-                let next=bound_tools(workflows::discover(client).await,workspace);
+                let next=bound_tools(workflows::discover(client).await,workspace,sandbox);
                 observed=Some(tokio::time::Instant::now());
                 if listed.as_ref()!=Some(&next) {
                     listed=Some(next);
@@ -747,7 +850,11 @@ pub(super) async fn serve(client: &Client, workspace: Option<Uuid>) -> CliResult
                 continue;
             }
             "tools/list" => {
-                listed = Some(bound_tools(workflows::discover(client).await, workspace));
+                listed = Some(bound_tools(
+                    workflows::discover(client).await,
+                    workspace,
+                    sandbox,
+                ));
                 observed = Some(tokio::time::Instant::now());
                 json!({"tools":listed})
             }
@@ -762,7 +869,8 @@ pub(super) async fn serve(client: &Client, workspace: Option<Uuid>) -> CliResult
                         .as_ref()
                         .is_some_and(|list| list.iter().any(|t| t["name"] == name))
                 {
-                    let current = bound_tools(workflows::discover(client).await, workspace);
+                    let current =
+                        bound_tools(workflows::discover(client).await, workspace, sandbox);
                     if listed.as_ref().is_some_and(|previous| previous != &current) {
                         println!(
                             "{}",
@@ -800,6 +908,15 @@ pub(super) async fn serve(client: &Client, workspace: Option<Uuid>) -> CliResult
                     );
                     continue;
                 }
+                if let Some(target) = sandbox
+                    && !in_sandbox(client, target, &args).await
+                {
+                    println!(
+                        "{}",
+                        error(id, -32602, "This client is bound to a different sandbox")
+                    );
+                    continue;
+                }
                 if !matches!(
                     name,
                     "profiles"
@@ -829,5 +946,25 @@ pub(super) async fn serve(client: &Client, workspace: Option<Uuid>) -> CliResult
         };
         println!("{}", json!({"jsonrpc":"2.0","id":id,"result":result}));
         std::io::stdout().flush()?;
+    }
+}
+
+#[cfg(test)]
+mod binding_tests {
+    use super::*;
+    #[test]
+    fn bounded_sessions_have_no_general_or_transfer_tools() {
+        let id = Uuid::new_v4();
+        let scoped = bound_tools(tools(), None, Some(id));
+        assert!(scoped.iter().any(|v| v["name"] == "sandbox_exec"));
+        assert!(scoped.iter().any(|v| v["name"] == "session_read"));
+        for v in scoped {
+            let props = &v["inputSchema"]["properties"];
+            assert!(
+                props["sandbox_id"]["const"] == id.to_string() || props.get("session_id").is_some()
+            );
+            assert!(props.get("local_path").is_none());
+            assert!(props.get("workspace_id").is_none());
+        }
     }
 }

@@ -393,12 +393,11 @@ where
     F: FnOnce(Arc<Worker>, Arc<Backend>, PathBuf, Pools) -> Fut,
     Fut: Future<Output = ()>,
 {
-    let fixture_base = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../.test-work/m4-startup-82c81233");
-    std::fs::create_dir_all(&fixture_base).unwrap();
+    // SQLite requires private file modes. A checkout on a Windows mount
+    // cannot enforce those bits when the same source is tested under WSL.
     let dir = tempfile::Builder::new()
         .prefix("gh-startup-worker-")
-        .tempdir_in(&fixture_base)
+        .tempdir()
         .unwrap();
     let root = dir.path().to_owned();
     let path = root.join("state.db");

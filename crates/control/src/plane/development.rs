@@ -8,9 +8,16 @@ use goldenhoop_protocol::{
 use sha2::{Digest, Sha256};
 mod catalog;
 mod checkpoint;
+mod connections;
+mod display;
+mod launch;
 mod network;
 mod policy;
+mod presets;
 mod resize;
+mod settings;
+mod versions;
+mod warm;
 pub(crate) use catalog::Hub;
 use catalog::MAX_ARCHIVE;
 const CONFLICT: StatusCode = StatusCode::CONFLICT;
@@ -63,14 +70,7 @@ fn too_large() -> Fault {
 fn digest(b: &[u8]) -> String {
     format!("{:x}", Sha256::digest(b))
 }
-#[derive(Copy, Clone, Default, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub(super) enum Network {
-    #[default]
-    Offline,
-    Allowlist,
-    Public,
-}
+pub(super) use goldenhoop_protocol::WorkspaceNetwork as Network;
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Settings {
@@ -86,6 +86,28 @@ struct Settings {
     memory_mib: u64,
     #[serde(default)]
     variables: BTreeMap<String, String>,
+    #[serde(default)]
+    connections: BTreeMap<String, Uuid>,
+    #[serde(default)]
+    template_variables: BTreeMap<String, String>,
+    #[serde(default = "settings::project_dir")]
+    working_directory: String,
+    #[serde(default)]
+    startup: String,
+    #[serde(default)]
+    temporary: bool,
+    #[serde(default)]
+    prefer_warm: bool,
+    #[serde(default)]
+    labels: BTreeMap<String, String>,
+    #[serde(default)]
+    display: Option<String>,
+    #[serde(default)]
+    memory: bool,
+    #[serde(default)]
+    idle_seconds: u32,
+    #[serde(default)]
+    retention_seconds: u32,
 }
 fn lifetime() -> u64 {
     28800
@@ -106,20 +128,7 @@ impl Settings {
             || !(120..=86400).contains(&self.ttl_seconds)
             || !(256..=16384).contains(&self.memory_mib)
             || !(250..=8000).contains(&self.cpu_millis)
-            || self.variables.len() > 32
-            || self.variables.iter().any(|(name, v)| {
-                name.is_empty()
-                    || name.len() > 64
-                    || v.len() > 2048
-                    || v.contains('\0')
-                    || name.starts_with(|c: char| c.is_ascii_digit())
-                    || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
-                    || name.to_uppercase().contains("PROXY")
-                    || name.starts_with("GOLDENHOOP_")
-                    || ["TOKEN", "SECRET", "PASSWORD", "PRIVATE_KEY", "API_KEY"]
-                        .iter()
-                        .any(|p| name.to_uppercase().contains(p))
-            })
+            || !self.valid_defaults()
         {
             return Err(invalid());
         }
@@ -132,6 +141,20 @@ struct Workspace {
     owner: Uuid,
     settings: Settings,
     version: i64,
+    #[serde(default)]
+    settings_revision: u64,
+    #[serde(default)]
+    startup_execution: Option<Uuid>,
+    #[serde(default)]
+    display_execution: Option<Uuid>,
+    #[serde(default)]
+    warm_checked: bool,
+    #[serde(default)]
+    warm_pool: Option<Uuid>,
+    #[serde(default)]
+    original_lease: Option<Uuid>,
+    #[serde(default)]
+    generation: u64,
     saved_at: Option<String>,
     #[serde(default)]
     extra_hosts: std::collections::BTreeSet<String>,
@@ -155,6 +178,13 @@ impl Workspace {
             owner,
             settings,
             version: 0,
+            settings_revision: 0,
+            startup_execution: None,
+            display_execution: None,
+            warm_checked: false,
+            warm_pool: None,
+            original_lease: None,
+            generation: 0,
             saved_at: None,
             extra_hosts: Default::default(),
             network_revision: 0,
@@ -169,6 +199,10 @@ impl Workspace {
     }
     fn released(&mut self) {
         self.sandbox = None;
+        self.startup_execution = None;
+        self.display_execution = None;
+        self.warm_pool = None;
+        self.warm_checked = false;
         self.workspace_mib = None;
         self.ready = false;
         self.expires_at = None;
@@ -176,7 +210,7 @@ impl Workspace {
     }
 }
 impl Unified {
-    fn dev_actor(&self) -> Uuid {
+    pub(super) fn dev_actor(&self) -> Uuid {
         self.caller.as_ref().map_or(self.id, |k| k.id)
     }
     pub(super) fn dev_permit(&self, edit: bool, net: Network) -> Result<(), Fault> {
@@ -195,18 +229,17 @@ impl Unified {
         }
         Ok(())
     }
-    fn dev_member(&self) -> Result<&Member, Fault> {
+    pub(super) fn dev_member(&self) -> Result<&Member, Fault> {
         self.member(self.pick(self.catalog_profile())?)
             .ok_or_else(missing)
     }
     fn dev_envs(&self) -> Result<Vec<String>, Fault> {
-        Ok(self
-            .dev_member()?
-            .catalog
-            .keys()
-            .filter(|n| n.as_str() != "base")
-            .cloned()
-            .collect())
+        let member = self.dev_member()?;
+        let mut result: Vec<_> = member.catalog.keys().cloned().collect();
+        if member.direct.is_some() && member.images.contains_key(self.catalog_profile()) {
+            result.insert(0, "base".into());
+        }
+        Ok(result)
     }
     pub(super) async fn dev_route(
         &self,
@@ -240,6 +273,8 @@ impl Unified {
             return match method {
                 Method::GET => {
                     let mut items = hub.list(owner).await?;
+                    let defaults = hub.defaults.borrow().clone();
+                    items.retain(|w| !w.settings.memory);
                     for w in items.iter_mut().filter(|w| w.sandbox.is_some()) {
                         if let Some(sid) = w.sandbox
                             && let Ok(row) = self
@@ -252,13 +287,18 @@ impl Unified {
                         }
                     }
                     Ok(Json(json!({"items":items,"environments":envs,"can_edit":self.dev_permit(true,Network::Offline).is_ok(),
- "can_network":self.dev_permit(true,Network::Public).is_ok(),"allowlist":&*policy::DEFAULTS,"source_groups":&*policy::GROUPS,
+ "can_network":self.dev_permit(true,Network::Public).is_ok(),"allowlist":defaults.domains,"source_groups":defaults.groups(),
  "max_archive_bytes":MAX_ARCHIVE,"history":3})).into_response())
                 }
                 Method::POST => {
                     let settings: Settings = serde_json::from_value(body).map_err(|_| invalid())?;
                     settings.check(&envs)?;
+                    if settings.memory {
+                        return Err(invalid());
+                    }
+                    self.check_display(config, &settings)?;
                     self.dev_permit(true, settings.network)?;
+                    hub.check_connections(owner, &settings).await?;
                     Ok((
                         StatusCode::CREATED,
                         Json(hub.insert(&Workspace::new(owner, settings)).await?),
@@ -273,6 +313,16 @@ impl Unified {
             .try_lock()
             .map_err(|_| Fault::conflict("Workspace busy. Wait for the pending operation"))?;
         let mut w = hub.read(owner, id).await?;
+        if w.settings.memory
+            && !matches!(
+                (method.as_str(), &rest[1..]),
+                ("GET", []) | ("PUT", ["variables"])
+            )
+        {
+            return Err(Fault::conflict(
+                "Use the desktop lifecycle for a memory sandbox",
+            ));
+        }
         if rest[1..] == ["allowlist"] {
             self.dev_permit(true, Network::Allowlist)?;
             return hub.hosts(&mut w, method, body).await;
@@ -281,6 +331,10 @@ impl Unified {
             return Ok(
                 Json(json!({"workspace":w,"versions":hub.revisions(id).await?})).into_response(),
             );
+        }
+        if rest[1..] == ["variables"] && method == Method::PUT {
+            self.dev_permit(true, w.settings.network)?;
+            return hub.change_variables(&mut w, body).await;
         }
         let member = self.dev_member()?;
         if let Some(retiring) = w.retiring {
@@ -300,6 +354,9 @@ impl Unified {
         }
         match (method, &rest[1..]) {
             (Method::POST, ["open"]) => {
+                if w.settings.temporary && w.generation > 0 && w.sandbox.is_none() {
+                    return Err(Fault::conflict("Temporary sandbox was collected"));
+                }
                 self.dev_permit(true, w.settings.network)?;
                 self.open_dev(config, limit, hub, &mut w, true).await?;
             }
@@ -308,6 +365,11 @@ impl Unified {
             }
             (Method::POST, ["expand"]) => {
                 self.dev_permit(true, w.settings.network)?;
+                if w.settings.temporary {
+                    return Err(Fault::conflict(
+                        "A temporary sandbox cannot be moved using an archive",
+                    ));
+                }
                 let old = w.sandbox.filter(|_| w.ready).ok_or_else(invalid)?;
                 let next = body["memory_mib"].as_u64().ok_or_else(invalid)?;
                 if body["sandbox_id"] != old.to_string()
@@ -356,7 +418,9 @@ impl Unified {
             (Method::PUT, []) => {
                 let settings: Settings = serde_json::from_value(body).map_err(|_| invalid())?;
                 settings.check(&envs)?;
+                self.check_display(config, &settings)?;
                 self.dev_permit(true, settings.network)?;
+                hub.check_connections(owner, &settings).await?;
                 if w.settings.name != settings.name || w.sandbox.is_some() {
                     return Err(Fault::conflict("Save and close before changing settings"));
                 }
@@ -367,7 +431,16 @@ impl Unified {
                         "The memory budget must cover the retained workspace capacity",
                     ));
                 }
+                if settings.memory
+                    || settings.temporary != w.settings.temporary
+                    || settings.template_variables != w.settings.template_variables
+                {
+                    return Err(Fault::conflict(
+                        "Storage and template defaults belong to the original sandbox",
+                    ));
+                }
                 w.settings = settings;
+                w.settings_revision = w.settings_revision.checked_add(1).ok_or_else(invalid)?;
                 hub.update(&w).await?;
             }
             (Method::POST, ["restore"]) if w.sandbox.is_none() => {
@@ -397,30 +470,16 @@ impl Unified {
                 hub.update(&w).await?;
             }
             (Method::POST, [action @ ("save" | "close" | "abandon")]) => {
-                let Some(sid) = w.sandbox else {
-                    return Err(Fault::conflict("Workspace is not running"));
-                };
+                let sid = w
+                    .sandbox
+                    .ok_or_else(|| Fault::conflict("Workspace is not running"))?;
                 if body["sandbox_id"] != sid.to_string() {
                     return Err(Fault::conflict("Workspace session changed"));
                 }
-                if *action != "abandon" {
-                    if !w.ready {
-                        return Err(Fault::conflict("Workspace is still being prepared"));
-                    }
-                    let _slot = timeout(Duration::from_secs(25), hub.copies.acquire())
-                        .await
-                        .map_err(|_| Fault::conflict("Archive transfer busy"))?
-                        .map_err(|_| internal())?;
-                    let bytes = checkpoint::save(member, sid).await?;
-                    hub.commit(&mut w, bytes).await?;
-                } else if body["discard_unsaved"] != true {
-                    return Err(invalid());
-                }
-                if *action != "save" {
-                    hub.disconnect(sid);
-                    checkpoint::close(member, sid).await?;
-                    w.released();
-                    hub.update(&w).await?;
+                self.finish_session(hub, &mut w, sid, action, body["discard_unsaved"] == true)
+                    .await?;
+                if w.settings.temporary && w.sandbox.is_none() {
+                    hub.remove(&w).await?;
                 }
             }
             (Method::DELETE, []) => {
@@ -437,6 +496,45 @@ impl Unified {
         Ok(Json(w).into_response())
     }
 
+    async fn finish_session(
+        &self,
+        hub: &Hub,
+        w: &mut Workspace,
+        sid: Uuid,
+        action: &str,
+        discard: bool,
+    ) -> Result<(), Fault> {
+        if w.sandbox != Some(sid) || w.settings.memory {
+            return Err(invalid());
+        }
+        if w.settings.temporary && action != "abandon" {
+            return Err(Fault::conflict(
+                "Export files before removing a temporary sandbox",
+            ));
+        }
+        let member = self.dev_member()?;
+        if action != "abandon" {
+            if !w.ready {
+                return Err(Fault::conflict("Workspace is still being prepared"));
+            }
+            let _slot = timeout(Duration::from_secs(25), hub.copies.acquire())
+                .await
+                .map_err(|_| Fault::conflict("Archive transfer busy"))?
+                .map_err(|_| internal())?;
+            let bytes = checkpoint::save(member, sid).await?;
+            hub.commit(w, bytes).await?;
+        } else if !discard {
+            return Err(invalid());
+        }
+        if action != "save" {
+            hub.disconnect(sid);
+            checkpoint::close(member, sid).await?;
+            w.released();
+            hub.update(w).await?;
+        }
+        Ok(())
+    }
+
     async fn open_dev(
         &self,
         config: &Config,
@@ -445,14 +543,25 @@ impl Unified {
         w: &mut Workspace,
         publish: bool,
     ) -> Result<(), Fault> {
-        if w.ready && w.sandbox.is_some() {
+        if let Some(sid) = w.sandbox.filter(|_| w.ready) {
+            if !w.settings.startup.is_empty() && w.startup_execution.is_none() {
+                w.startup_execution = Some(self.start_user_command(hub, w, sid).await?);
+                if publish {
+                    hub.update(w).await?;
+                }
+            }
             return Ok(());
         }
         let member = self.dev_member()?;
+        self.check_display(config, &w.settings)?;
+        hub.check_connections(w.owner, &w.settings).await?;
         let _permit = timeout(Duration::from_secs(25), hub.copies.acquire())
             .await
             .map_err(|_| Fault::conflict("Archive transfer busy"))?
             .map_err(|_| internal())?;
+        if publish && w.sandbox.is_none() && w.settings.prefer_warm {
+            self.try_warm(hub, w).await?;
+        }
         let sid = if let Some(id) = w.sandbox {
             id
         } else {
@@ -476,6 +585,7 @@ impl Unified {
                 .map_err(|_| internal())?;
             let made: SandboxCreated = serde_json::from_slice(&raw).map_err(|_| internal())?;
             w.sandbox = Some(made.sandbox.id);
+            w.generation = w.generation.checked_add(1).ok_or_else(invalid)?;
             w.expires_at = Some(made.sandbox.expires_at.to_rfc3339());
             if publish {
                 hub.update(w).await?;
@@ -491,6 +601,17 @@ impl Unified {
         };
         w.workspace_mib = Some(checkpoint::prepare(member, sid, archive, w.lease).await?);
         w.ready = true;
+        if w.settings.display.is_some() {
+            self.ensure_display(hub, w, sid).await?;
+        }
+        if !w.settings.startup.is_empty() {
+            // Make this incarnation visible to the credential broker before
+            // starting a command which may use a protected service immediately.
+            if publish && !w.settings.connections.is_empty() {
+                hub.update(w).await?;
+            }
+            w.startup_execution = Some(self.start_user_command(hub, w, sid).await?);
+        }
         if publish {
             hub.update(w).await?;
         }

@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use tokio::{net::TcpStream, time::timeout};
 
 #[derive(Default)]
-pub(super) struct Streams(Mutex<HashMap<Uuid, Connection>>);
+pub(super) struct Streams(Mutex<HashMap<Uuid, Arc<Mutex<Connection>>>>);
 struct Connection {
     io: TcpStream,
     next: u64,
@@ -19,7 +19,11 @@ fn unavailable() -> ApiError {
     )
 }
 
-async fn ports() -> Result<Vec<u16>, ApiError> {
+fn owns_listener(uid: Option<u32>, users: Option<&session_users::SessionUsers>) -> bool {
+    uid.is_some_and(|id| id == WORKLOAD_UID || users.is_some_and(|u| u.is_active(id)))
+}
+
+async fn ports(users: Option<&session_users::SessionUsers>) -> Result<Vec<u16>, ApiError> {
     let mut ports = BTreeSet::new();
     for file in ["/proc/net/tcp", "/proc/net/tcp6"] {
         let contents = match tokio::fs::read_to_string(file).await {
@@ -30,7 +34,7 @@ async fn ports() -> Result<Vec<u16>, ApiError> {
         for row in contents.lines().skip(1) {
             let columns: Vec<_> = row.split_ascii_whitespace().collect();
             if columns.get(3) != Some(&"0A")
-                || columns.get(7).and_then(|v| v.parse::<u32>().ok()) != Some(WORKLOAD_UID)
+                || !owns_listener(columns.get(7).and_then(|v| v.parse::<u32>().ok()), users)
             {
                 continue;
             }
@@ -50,26 +54,27 @@ async fn ports() -> Result<Vec<u16>, ApiError> {
 
 impl Streams {
     pub(super) async fn reap(&self) {
-        self.0
-            .lock()
-            .await
-            .retain(|_, s| s.last.elapsed() < Duration::from_secs(30));
+        self.0.lock().await.retain(|_, s| {
+            s.try_lock()
+                .ok()
+                .is_none_or(|c| c.last.elapsed() < Duration::from_secs(30))
+        });
     }
 
     pub(super) async fn handle(
         &self,
         request: PreviewRequest,
+        users: Option<&session_users::SessionUsers>,
     ) -> Result<PreviewResponse, ApiError> {
         match request {
             PreviewRequest::Ports => Ok(PreviewResponse::Ports {
-                ports: ports().await?,
+                ports: ports(users).await?,
             }),
             PreviewRequest::Open { port } => {
-                if !ports().await?.contains(&port) {
+                if !ports(users).await?.contains(&port) {
                     return Err(unavailable());
                 }
-                let mut map = self.0.lock().await;
-                if map.len() >= 32 {
+                if self.0.lock().await.len() >= 32 {
                     return Err(ApiError::new(
                         ErrorCode::QuotaExceeded,
                         "too many preview connections",
@@ -83,13 +88,17 @@ impl Streams {
                 .map_err(|_| unavailable())?
                 .map_err(|_| unavailable())?;
                 let stream = Uuid::new_v4();
+                let mut map = self.0.lock().await;
+                if map.len() >= 32 {
+                    return Err(unavailable());
+                }
                 map.insert(
                     stream,
-                    Connection {
+                    Arc::new(Mutex::new(Connection {
                         io,
                         next: 1,
                         last: tokio::time::Instant::now(),
-                    },
+                    })),
                 );
                 Ok(PreviewResponse::Opened { stream })
             }
@@ -109,26 +118,40 @@ impl Streams {
                 if data.len() > 65536 {
                     return Err(unavailable());
                 }
-                let mut map = self.0.lock().await;
-                if map.get(&stream).is_none_or(|c| {
-                    c.next != sequence || c.last.elapsed() >= Duration::from_secs(30)
-                }) {
+                // An idle application, network tunnel or viewer must not hold
+                // the stream registry while waiting for socket I/O.
+                let handle = self
+                    .0
+                    .lock()
+                    .await
+                    .get(&stream)
+                    .cloned()
+                    .ok_or_else(unavailable)?;
+                let mut c = handle.lock().await;
+                if c.next != sequence
+                    || c.last.elapsed() >= Duration::from_secs(30)
+                    || !self
+                        .0
+                        .lock()
+                        .await
+                        .get(&stream)
+                        .is_some_and(|s| Arc::ptr_eq(s, &handle))
+                {
                     return Err(ApiError::new(
                         ErrorCode::Conflict,
                         "stale preview stream or sequence",
                     ));
                 }
-                let c = map.get_mut(&stream).ok_or_else(unavailable)?;
                 // A partial write is never replayable. Invalidate the sequence first.
                 c.next = c.next.checked_add(1).ok_or_else(unavailable)?;
                 let result = timeout(Duration::from_secs(2), exchange(&mut c.io, &data)).await;
                 let Ok(Ok((bytes, eof))) = result else {
-                    map.remove(&stream);
+                    self.0.lock().await.remove(&stream);
                     return Err(unavailable());
                 };
                 c.last = tokio::time::Instant::now();
                 if eof {
-                    map.remove(&stream);
+                    self.0.lock().await.remove(&stream);
                 }
                 Ok(PreviewResponse::Data {
                     sequence,
@@ -150,5 +173,17 @@ async fn exchange(socket: &mut TcpStream, data: &[u8]) -> std::io::Result<(Vec<u
             Ok((bytes, eof))
         }
         Err(_) => Ok((Vec::new(), false)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn root_unrecognized_and_inactive_owners_are_not_preview_targets() {
+        assert!(owns_listener(Some(WORKLOAD_UID), None));
+        for uid in [Some(0), Some(1), Some(23000), Some(23004), None] {
+            assert!(!owns_listener(uid, None));
+        }
     }
 }

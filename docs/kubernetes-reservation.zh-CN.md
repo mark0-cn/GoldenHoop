@@ -367,3 +367,9 @@ python -B tests/kubernetes_postgres_contract.py --cluster "$cluster" \
 测试程序会启动 API、临时 PostgreSQL 和 RustFS。数据库只在测试节点的回环地址可达，API、worker 和分配日志共用这个测试数据库。执行过程中原 worker 的数据库会话会被终止。检查接手的 worker 能否恢复原 Pod 和执行历史，最后核对保留的 S3 对象和实际运行资源都已释放。
 
 要覆盖批量任务和预热池，将 Linux CLI 放在同一目录，并在上一条命令后加 `--cases lifecycle`。批量任务要核对并发请求、CLI 操作、派发后重启、原成员关系、工作区隔离和逐项回收。预热池要等原 worker 租约过期，重启后领取同一只预热 Pod，再检查并发领取和退出回收。各项结果还要经过[集群组合验收](development/verification.zh-CN.md#retained-acceptance-by-milestone)。
+
+## 主容器启动前取消
+
+预热池退役时，补充实例可能还在初始化。对于正在删除、没有原生运行绑定、GPU 和数据卷的受监督 gVisor Pod，控制器可以记录 `termination.initCancelled`。必须核实原 Pod 已到终态，kubelet 报告的是当前代，初始化未完成，运行环境已清空，守护容器失败，主容器仍在等待且没有容器 ID、镜像 ID、重启和历史运行记录。原节点还要通过已认证连接确认该 Pod UID 在容器运行时已无资源。控制器先落库再释放 Pod，不会把守护容器的退出码当成用户任务的退出码。
+
+升级时同步更新 GoldenHoop 的 PodAllocation CRD、Operator 和控制服务。先比对生成的 CRD 与现用定义，再核对 UID 和资源版本。原有退出凭据继续有效。节点失联、状态过旧或主容器可能已运行时，保留预留记录，等待正常退出核验。不要手工移除终结器。

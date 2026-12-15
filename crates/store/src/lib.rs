@@ -150,6 +150,9 @@ pub struct StoredCodeRun {
     pub cancel_requested: bool,
 }
 
+mod workbench;
+/// Aggregate compressed project history limit for an installation, in bytes.
+pub const WORKSPACE_ARCHIVE_BUDGET: i64 = 8 * 1024 * 1024 * 1024;
 mod worker_registry;
 pub use worker_registry::WorkerRole;
 

@@ -48,7 +48,7 @@ pub(crate) use execution::{ExecutionTarget, HostBudget, InventoryTarget, native_
 pub(crate) use termination::terminal_receipt;
 pub(crate) use termination::{EXIT_ANNOTATION, EXIT_FINALIZER, EXIT_MODE};
 pub(crate) const KATA_EXIT_MODE: &str = "containerd-kata-qemu-v1";
-pub use termination::{NativePodBinding, NativePodExit, PodTerminationReceipt};
+pub use termination::{InitCancellation, NativePodBinding, NativePodExit, PodTerminationReceipt};
 
 pub(crate) const GROUP: &str = "goldenhoop.io";
 pub(crate) const INSTALLATION_LABEL: &str = "goldenhoop.io/installation";
@@ -260,6 +260,13 @@ impl AllocationStatus {
                     }
                     Some(uid) => self.termination.as_ref().is_some_and(|receipt| {
                         receipt.matches(uid, self.node_name.as_deref())
+                            && (receipt.init_cancelled.is_none()
+                                || (spec.isolation == Isolation::Gvisor
+                                    && spec.supervised_agent
+                                    && spec.activate
+                                    && spec.loopback_guard_image.is_some()
+                                    && spec.gpu_count.is_none()
+                                    && spec.volume_mounts.is_empty()))
                             && self.native_binding.as_ref().is_none_or(|binding| {
                                 receipt.exit.as_ref().is_some_and(|exit| {
                                     binding.matches(uid, &exit.node_name, &exit.container_id)
@@ -310,11 +317,25 @@ pub fn allocation_crd() -> CustomResourceDefinition {
                    has(self.status.podUid)) ||
                    (has(self.status.termination) &&
                     self.status.termination.podUid == self.status.podUid &&
-                    (has(self.status.nodeName) == has(self.status.termination.exit)) &&
-                    (!has(self.status.nodeName) ||
+                    (has(self.status.nodeName) == (has(self.status.termination.exit) || has(self.status.termination.initCancelled))) &&
+                    (!has(self.status.termination.exit) ||
                      self.status.termination.exit.nodeName == self.status.nodeName))"
                 .into(),
             message: Some("collection requires the original Pod exit receipt".into()),
+            ..Default::default()
+        },
+        ValidationRule {
+            rule: "!has(self.status) || !has(self.status.termination) || !has(self.status.termination.initCancelled) ||
+                   (self.spec.isolation == 'gvisor' && self.spec.activate &&
+                    has(self.spec.supervisedAgent) && self.spec.supervisedAgent &&
+                    has(self.spec.confirmNativeExit) && self.spec.confirmNativeExit &&
+                    has(self.spec.loopbackGuardImage) && !has(self.spec.gpuCount) &&
+                    (!has(self.spec.volumeMounts) || size(self.spec.volumeMounts) == 0) &&
+                    has(self.status.podUid) && self.status.termination.podUid == self.status.podUid &&
+                    !has(self.status.nativeBinding) && !has(self.status.termination.exit) &&
+                    has(self.status.nodeName) && self.status.termination.initCancelled.nodeName == self.status.nodeName &&
+                    self.status.termination.initCancelled.observedGeneration > 0)".into(),
+            message:Some("guard cancellation requires a placed, unstarted supervised Pod".into()),
             ..Default::default()
         },
         ValidationRule {

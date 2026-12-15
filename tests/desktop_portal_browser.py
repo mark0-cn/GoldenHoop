@@ -175,12 +175,12 @@ def panel_navigation(page, server_url, token):
     expect(heading).to_contain_text("检查依赖")
     page.keyboard.press("Escape")
     expect(page.locator("#panel")).to_be_hidden()
-    navigate("projects")
+    page.evaluate("location.hash='projects'")
     expect(page.locator("#content")).to_contain_text("持久卷环境")
     navigate("files")
     expect(page.locator("#content")).to_contain_text("浏览文件")
     dev_enabled=True
-    navigate("projects")
+    page.evaluate("location.hash='projects'")
     page.get_by_role("button",name="扩容",exact=True).click()
     page.get_by_label("扩容后的工作目录").select_option("1536")
     page.get_by_role("button",name="立即扩容",exact=True).click()
@@ -322,6 +322,13 @@ def inventory_flows(page, server_url, token):
     main.get_by_text("复制安装提示",exact=True).click()
     text=page.evaluate("window.copied")
     assert server_url+"console/skills/goldenhoop/SKILL.md" in text and token not in text
+    assert "24 小时" in text
+    main.get_by_label("更新检查频率", exact=True).select_option("12")
+    main.get_by_text("复制检查提示",exact=True).click()
+    text=page.evaluate("window.copied")
+    assert "12 小时" in text and token not in text
+    main.get_by_text("复制常驻检查命令",exact=True).click()
+    assert page.evaluate("window.copied") == "python -B scripts/updates.py --watch --interval-hours 12"
     page.evaluate("history.replaceState(null,'','/i/17893/console/?private=omit#skill')")
     page.locator("#refresh").click()
     expect(main.locator(".skill-prompt")).to_contain_text("/i/17893/console/skills/goldenhoop/SKILL.md")
@@ -340,6 +347,8 @@ def console_states(browser, assets, server_url, token):
              "ui.js": "console_ui.js", "panels.js": "console_panels.js", "inventory.js": "console_inventory.js", "skill.js": "console_skill.js", "evaluation.js": "console_evaluation.js","jobs.js":"console_jobs.js","projects.js":"console_projects.js",
              "quota.js": "console_quota.js", "choices.js": "console_choices.js",
              "provision.js": "desktop_provision.js"}
+    for module in ("workbench","navigation","launch","explorer","agent","operations","desk","configs","source"):
+        files[module+".js"]="console_"+module+".js"
     unexpected = []
     requests = []
     native = {"id": "local-firecracker", "availability": "available", "capabilities": ["memory_snapshot"]}
@@ -363,6 +372,8 @@ def console_states(browser, assets, server_url, token):
         if url.path.startswith("/console/"):
             path = assets / files[url.path[len("/console/"):]]
             mime = {".js": "text/javascript", ".css": "text/css", ".html": "text/html"}[path.suffix]
+            if path.name == "console.css":
+                return route.fulfill(body=path.read_bytes()+b"\n"+(assets/"console_workbench.css").read_bytes(),content_type=mime)
             return route.fulfill(path=path, content_type=mime + "; charset=utf-8")
         if url.path == "/favicon.ico":
             return route.fulfill(status=404)
@@ -374,6 +385,9 @@ def console_states(browser, assets, server_url, token):
                 info["instances"]=[{"kind":"sandbox","port":17891,"installation_id":instance,
                                     "profiles":["local-gvisor"],"catalog":{"python":digest}}]
             return route.fulfill(json=info)
+        if url.path == "/v1/capabilities":
+            return route.fulfill(json={"schema_version":1,"installation_id":instance,"administrator":True,
+                                       "global_access":True,"actions":[],"permissions":["read","write","execute"]})
         if url.path == "/v1/profiles":
             return route.fulfill(json=profiles)
         if selecting:
@@ -541,6 +555,8 @@ def exercise(channel):
                     page = browser.new_page()
                     url = f"http://127.0.0.1:{server.server_port}/desktop/"
                     console_states(browser, assets, url.removesuffix("desktop/"), token)
+                    from workbench_browser import workbench_flows
+                    workbench_flows(browser, assets, url.removesuffix("desktop/"), token)
                     page.goto(url)
                     status = page.locator("#status")
                     page.locator("#token").fill(token)

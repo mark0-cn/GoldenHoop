@@ -1,0 +1,200 @@
+"""Interaction contract against the production console modules, with a scoped API fixture."""
+from pathlib import Path
+import base64
+import json
+import os
+from urllib.parse import urlsplit
+from uuid import uuid4
+
+from playwright.sync_api import expect
+
+
+def workbench_flows(browser, assets, origin, token):
+    instance, logical, physical = (str(uuid4()) for _ in range(3))
+    page=browser.new_page(viewport={"width":1366,"height":925})
+    page.set_default_timeout(6700)
+    issues=[]
+    page.on("pageerror", lambda error: issues.append(str(error)))
+    flags={"admin":True,"state":"running"}
+    varmap={"NODE_ENV":"development"}
+    settings={"name":"订单服务","environment":"python","variables":varmap,"network":"offline",
+              "working_directory":"/workspace/project","memory_mib":2048,"cpu_millis":1000}
+    res={"cpu_millis":1000,"memory_bytes":2**31,"pids":256}
+    name="kubernetes-gvisor"
+    expires="2099-01-01T00:00:00Z"
+    box=dict(id=physical,profile=name,state="running",image="fixture",resources=res,expires_at=expires,metadata={},cleanup="pending")
+    uploads=[]
+    encoded=base64.b64encode(b"print(123)").decode()
+    templates=[{"name":key,"ready":True,"desktop":key=="python","hibernate":key=="base","online_resize":key!="base"}
+               for key in ("base","python","nodejs","rust","ai-coding")]
+    def answer(route):
+        nonlocal encoded
+        req=route.request
+        path=urlsplit(req.url).path
+        if path.startswith("/console/"):
+            name=path[len("/console/"):]
+            if name=="instances.json":
+                return route.fulfill(json={"unified":True})
+            if name=="app.css":
+                return route.fulfill(content_type="text/css",body=(assets/"console.css").read_bytes()+(assets/"console_workbench.css").read_bytes())
+            file={"":"console.html","app.js":"console.js","provision.js":"desktop_provision.js",
+                  "xterm.css":"vendor/xterm/xterm.css","xterm.mjs":"vendor/xterm/xterm.mjs","addon-fit.mjs":"vendor/xterm/addon-fit.mjs"}.get(name,"console_"+name)
+            if file not in [str(p.relative_to(assets)).replace(os.sep,"/") for p in assets.rglob("*") if p.is_file()]:
+                issues.append("missing "+name)
+                return route.fulfill(status=404)
+            mime={".css":"text/css",".html":"text/html"}.get(Path(file).suffix,"text/javascript")
+            return route.fulfill(path=assets/file,content_type=mime+"; charset=utf-8")
+        if path=="/favicon.ico":
+            return route.fulfill(status=404)
+        if not req.url.startswith(origin) or req.headers.get("authorization")!="Bearer "+token:
+            issues.append("unexpected destination or authorization")
+            return route.abort()
+        admin=flags["admin"]
+        live=flags["state"]=="running"
+        binding=dict(id=logical,sandbox_id=physical if live else None,name=settings["name"],
+                     environment="python",desktop=False,generation=1,state=flags["state"],persistence="files")
+        item=dict(binding=binding,settings=settings,settings_revision=flags.get("version",0),version=1,ready=live,expires_at=expires,workspace_mib=1024)
+        responses={
+            "/healthz":dict(version="test",shared_control=True,kubernetes_only=True,dev_workspaces=True,
+                             worker_ready=True,installation_id=instance,profiles_ready=["kubernetes-gvisor"],
+                             instances=[dict(kind="control",installation_id=instance,port=17893,profiles=["kubernetes-gvisor"],
+                                             images={"kubernetes-gvisor":"fixture"},catalog={"python":"fixture"})]),
+            "/v1/capabilities":dict(schema_version=1,installation_id=instance,global_access=True,administrator=admin,permissions=["read","write","execute","network"] if admin else ["read"],
+                                    actions=[dict(id="sandbox_create",authorized=admin,ready=admin)]),
+            "/v1/profiles":[dict(id="kubernetes-gvisor",availability="available",capabilities=["commands","files","artifacts"],max_resources=res)],
+            "/v1/quota":dict(used=dict(res,sandboxes=1),limits=dict(max_sandboxes=10,cpu_cores=10,memory_gib=19),
+                             available=dict(sandboxes=9,cpu_millis=9000,memory_bytes=17*2**30)),
+            "/v1/sandbox-presets":{"items":[],"can_publish":admin,"can_publish_team":admin},
+            "/v1/sandbox-inventory":{"items":[item]},
+            "/v1/sandboxes":{"items":[box] if live else []},
+            "/v1/workspaces":{"items":[]},
+            "/v1/sandboxes/catalog":dict(allowlist=["example.org"],environments=templates,can_create=admin,can_network=admin),
+            "/v1/dev-workspaces":dict(items=[],allowlist=[],source_groups={},can_edit=admin,can_network=admin,environments=[x["name"] for x in templates]),
+            "/v1/sandboxes/"+physical+"/directories":[dict(kind="file",path="project/app.py",size=10)],
+            "/v1/sandboxes/"+physical+"/preview":dict(kind="ports",ports=[8000,31809]),
+            "/v1/sandboxes/"+physical+"/files":dict(data_base64=encoded),
+            "/v1/jobs":{"items":[]},
+            "/v1/artifacts":{"items":[]}
+        }
+        if req.method=="PUT" and path=="/v1/sandboxes/"+logical+"/variables":
+            change=req.post_data_json
+            assert change["sandbox_id"]==physical and change["expected_revision"]==0
+            flags["version"]=1
+            settings["variables"]=change["variables"]
+            assert change["generation"]==1
+            return route.fulfill(json=dict(settings_revision=1,id=logical,generation=1,sandbox_id=physical,variables=change["variables"],connections={}))
+        if req.method=="PUT" and path=="/v1/sandboxes/"+physical+"/files":
+            assert req.post_data_json["path"]=="project/app.py"
+            encoded=req.post_data_json["data_base64"]
+            return route.fulfill(json={"written":True})
+        if req.method=="POST" and path=="/v1/sandboxes/launch":
+            uploads.append(req.post_data_json)
+            return route.fulfill(status=409,json={"message":"Sandbox name or launch key already in use"})
+        if req.method=="POST" and path=="/v1/sandboxes/"+logical+"/lifecycle":
+            assert req.post_data_json==dict(action="close",generation=1,sandbox_id=physical,discard_unsaved=False)
+            flags["state"]="stopped"
+            return route.fulfill(json=dict(binding,state="stopped",sandbox_id=None))
+        if path not in responses:
+            issues.append(path)
+            return route.fulfill(status=404)
+        return route.fulfill(json=responses[path])
+    page.route("**/*",answer)
+    def btn(label):
+        return page.get_by_role("button",name=label,exact=True)
+    def connect():
+        page.goto(origin+"console/")
+        page.locator("#secret").fill(token)
+        page.locator("#authenticate button").click()
+        expect(page.locator("#heading")).to_have_text("沙箱")
+        expect(page.locator(".sandbox-name")).to_have_count(1)
+    def fits():
+        for width in (1920,1366,1050,900,768,390,320):
+            page.set_viewport_size({"width":width,"height":925})
+            assert page.evaluate("document.documentElement.scrollWidth<=innerWidth"), (width,page.url)
+        page.set_viewport_size({"width":1366,"height":925})
+    try:
+        connect()
+        expect(page.locator("#navigation a:visible")).to_have_count(6)
+        fits()
+        if os.getenv("GOLDENHOOP_WORKBENCH_SHOTS"):
+            page.screenshot(path=".test-work/wb-home.png")
+        page.locator("#create").click()
+        panel=page.locator("#panel")
+        expect(panel).to_be_visible()
+        fits()
+        panel.locator('[data-preset="desktop"]').click()
+        assert panel.get_by_label("开启图形桌面",exact=False).is_checked()
+        panel.locator('[data-preset="develop"]').click()
+        env=panel.get_by_label("开发环境",exact=True)
+        env.select_option("rust")
+        expect(panel.get_by_label("开启图形桌面",exact=False)).to_be_disabled()
+        env.select_option("python")
+        panel.get_by_label("开启图形桌面",exact=False).check()
+        panel.get_by_label("联网方式",exact=True).select_option("allowlist")
+        panel.get_by_label("额外允许的域名").fill("packages.example.org")
+        panel.get_by_text("环境变量与凭据",exact=True).click()
+        area=panel.get_by_label("环境变量",exact=True)
+        area.fill("PRIVATE_KEY=private")
+        panel.get_by_text("创建并进入桌面",exact=True).click()
+        expect(panel).to_contain_text("含敏感配置")
+        assert not uploads
+        area.fill("MODE=debug")
+        if os.getenv("GOLDENHOOP_WORKBENCH_SHOTS"):
+            page.screenshot(path=".test-work/wb-launch.png")
+        panel.get_by_text("创建并进入桌面",exact=True).click()
+        expect(panel).to_be_hidden()
+        expect(page.locator(".activity")).to_contain_text("同名沙箱")
+        assert len(uploads)==1 and uploads[0]["variables"]=={"MODE":"debug"} and uploads[0]["desktop"]
+        assert uploads[0]["allow_hosts"]==["packages.example.org"]
+        page.locator("#operations").click()
+        expect(panel).to_contain_text("未完成")
+        page.keyboard.press("Escape")
+        btn("文件").first.click()
+        expect(page.locator(".file-tree")).to_contain_text("app.py")
+        page.locator(".tree-leaf").first.click()
+        text=page.locator(".file-edit textarea")
+        expect(text).to_have_value("print(123)")
+        text.fill("print(456)")
+        btn("保存文件").click()
+        expect(page.locator(".file-edit")).to_contain_text("已写入沙箱")
+        assert base64.b64decode(encoded)==b"print(456)"
+        if os.getenv("GOLDENHOOP_WORKBENCH_SHOTS"):
+            page.screenshot(path=".test-work/wb-edit.png")
+        fits()
+        btn("环境变量").click()
+        panel.locator("textarea").fill("NODE_ENV=test")
+        btn("保存变量").click()
+        expect(panel).to_be_hidden()
+        assert varmap!=settings["variables"]=={"NODE_ENV":"test"}
+        btn("连接 Agent").click()
+        expect(panel).to_contain_text(logical)
+        assert token not in panel.inner_text()
+        expect(panel).to_contain_text(origin+"console/skills/goldenhoop/SKILL.md")
+        page.keyboard.press("Escape")
+        btn("保存并停止").click()
+        expect(page.locator("#content")).to_contain_text("已停止")
+        expect(page.locator(".sandbox-name")).to_have_count(1)
+        page.locator("#logout").click()
+        flags["admin"]=False
+        connect()
+        expect(page.locator("#adminNav")).to_be_hidden()
+        expect(page.locator("#create")).to_be_hidden()
+        page.locator("#navigation a[href='#jobs']").click()
+        expect(page.locator(".job-results")).to_contain_text("当前授权范围内还没有任务")
+        expect(btn("＋ 新建任务")).to_have_count(0)
+        expect(btn("批量执行")).to_have_count(0)
+        assert token not in page.evaluate("JSON.stringify(history.state)+JSON.stringify(localStorage)+JSON.stringify(sessionStorage)")
+        assert not issues, issues
+    finally:
+        page.close()
+
+
+if __name__=="__main__":
+    from playwright.sync_api import sync_playwright
+    with sync_playwright() as pw:
+        browser=pw.chromium.launch(channel="msedge",headless=True,args=["--no-proxy-server"])
+        try:
+            workbench_flows(browser,Path("crates/control/src/api"),"https://goldenhoop.example.test/","test-"+str(uuid4()))
+        finally:
+            browser.close()
+    print("GoldenHoop workbench interaction checks passed")

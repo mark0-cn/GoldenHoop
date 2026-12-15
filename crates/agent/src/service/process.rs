@@ -52,6 +52,7 @@ pub(super) fn spawn(
     terminal: Option<TerminalSize>,
     interactive: bool,
     task: Option<&TaskGroup>,
+    uid: u32,
 ) -> io::Result<(Child, Option<Pty>)> {
     let membership = task.map(TaskGroup::join_file).transpose()?;
     let membership_fd = membership.as_ref().map(AsRawFd::as_raw_fd);
@@ -92,7 +93,7 @@ pub(super) fn spawn(
             if libc::setgroups(0, std::ptr::null()) != 0 {
                 return Err(io::Error::last_os_error());
             }
-            if libc::setgid(WORKLOAD_UID) != 0 || libc::setuid(WORKLOAD_UID) != 0 {
+            if libc::setgid(WORKLOAD_UID) != 0 || libc::setuid(uid) != 0 {
                 return Err(io::Error::last_os_error());
             }
             libc::umask(0o002);

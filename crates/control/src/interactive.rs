@@ -143,7 +143,10 @@ impl Hub {
         spec: CreatePreviewLink,
         backend: Arc<dyn Backend>,
     ) -> Result<InteractivePreview, ApiError> {
-        if spec.port < 1024 || !(1..=600).contains(&spec.ttl_seconds) {
+        if spec.port < 1024
+            || matches!(spec.port, 5900 | 31808 | 31809)
+            || !(1..=600).contains(&spec.ttl_seconds)
+        {
             return Err(ApiError::new(
                 ErrorCode::InvalidRequest,
                 "expected an application port and a lifetime of 1..600 seconds",

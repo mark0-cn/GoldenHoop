@@ -297,6 +297,38 @@ impl NodeRouter {
             .ok_or(RouteError::ObservationUnconfirmed)
     }
 
+    /// Used only together with a terminal kubelet generation showing a
+    /// failed guard and an unstarted workload, while holding the original Pod.
+    pub(crate) async fn confirm_cancelled_init(
+        &self,
+        allocation: &str,
+        allocation_uid: &str,
+        pod_uid: Uuid,
+        node: &str,
+    ) -> Result<(), RouteError> {
+        let target = self.observed_target(allocation, pod_uid, false).await?;
+        if target.allocation_uid != allocation_uid
+            || target.node != node
+            || target.binding.is_some()
+            || target.running.is_some()
+            || target.terminating.is_some()
+            || !target.volume_mounts.is_empty()
+        {
+            return Err(RouteError::Placement);
+        }
+        let sample = self.observe(allocation, pod_uid).await?;
+        if sample.pod_uid != pod_uid
+            || sample.node != node
+            || sample.sandboxes != 0
+            || sample.containers != 0
+            || sample.running_containers != 0
+            || sample.ready_sandboxes != 0
+        {
+            return Err(RouteError::ObservationUnconfirmed);
+        }
+        Ok(())
+    }
+
     pub(crate) async fn confirm_exit(
         &self,
         allocation: &str,

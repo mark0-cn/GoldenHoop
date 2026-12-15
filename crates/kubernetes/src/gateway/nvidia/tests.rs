@@ -137,6 +137,7 @@ fn reallocation_requires_fresh_native_identity_and_the_same_devices() {
             execution: execution(),
             cuda: cuda(Uuid::new_v4(), ids),
             pod_termination: PodTerminationReceipt {
+                init_cancelled: None,
                 pod_uid: native.pod_uid.clone(),
                 exit: None,
             },

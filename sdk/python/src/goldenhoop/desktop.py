@@ -102,6 +102,10 @@ class Desktop:
         """Request a short-lived, single-use browser URL. Treat it as a secret."""
         return self.client.desktop_viewer_link(self._binding()).url
 
+    def open(self) -> str:
+        """Return a one-use viewer URL. The caller chooses a trusted browser."""
+        return self.stream_url()
+
     def browser(self) -> "Browser":
         """Control Chromium in this workspace without publishing a debugging port."""
         return Browser(self)

@@ -187,6 +187,8 @@ Start the installer on the target server, press **S** and enter the absolute pat
 
 To prepare custom dependencies, run `sudo python3 scripts/prepare_installer_offline.py --help` from matching sources on a connected Ubuntu host. Use the target's dpkg status and [signed Ubuntu snapshots](https://snapshot.ubuntu.com/). Verify the produced SHA-256 independently and pass `--offline-deps "$dependencies" "$sha256"` to the installer. The K3s pack includes pinned executables, system images and the PostgreSQL and S3 images.
 
+Dependency preparation uses the requested signed snapshot by default. The CI builder explicitly passes `--allow-signed-archive` to recover from transient repository failures. It starts with clean APT lists, uses Ubuntu's archive signing keyring, and records the three verified InRelease digests in a format 2 manifest. Use a matching installer for these bundles. Signature, certificate and integrity failures stop preparation. For an exact historical rebuild omit the fallback option.
+
 <a name="batch"></a>
 
 ## Repeat an installation on similar hosts

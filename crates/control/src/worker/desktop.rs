@@ -1,5 +1,6 @@
 //! Private worker attachment to the existing, verified desktop runtime handle.
 use super::*;
+mod container;
 use crate::desktop_relay::{
     BANNER, Endpoint, Hop, OPEN_TIMEOUT, PRIVATE_PROTOCOL, Reason, RelayEnd, bounded, bridge,
     send_banner,
@@ -139,27 +140,35 @@ pub(super) async fn current(
 }
 
 async fn verified_guest(
-    worker: &Worker,
+    worker: &Arc<Worker>,
     handle: &RuntimeHandle,
 ) -> Result<Box<dyn crate::desktop_relay::DesktopIo>, ApiError> {
-    if handle.profile != "local-firecracker" {
-        return Err(ApiError::new(
-            ErrorCode::UnsupportedCapability,
-            "desktop requires local Firecracker",
-        ));
-    }
-    let backend = worker
-        .drivers
-        .get("local-firecracker")
-        .and_then(|d| d.desktop_backend())
-        .ok_or_else(|| {
-            ApiError::new(
-                ErrorCode::UnsupportedCapability,
-                "worker has no verified desktop backend",
-            )
-        })?;
     tokio::time::timeout(OPEN_TIMEOUT, async {
-        let mut guest = backend.connect_desktop(handle).await?;
+        let mut guest: Box<dyn crate::desktop_relay::DesktopIo> = match handle.profile.as_str() {
+            "kubernetes-gvisor" => {
+                Box::new(container::connect(worker.clone(), handle.clone()).await?)
+            }
+            "local-firecracker" => {
+                worker
+                    .drivers
+                    .get("local-firecracker")
+                    .and_then(|d| d.desktop_backend())
+                    .ok_or_else(|| {
+                        ApiError::new(
+                            ErrorCode::UnsupportedCapability,
+                            "worker has no verified desktop backend",
+                        )
+                    })?
+                    .connect_desktop(handle)
+                    .await?
+            }
+            _ => {
+                return Err(ApiError::new(
+                    ErrorCode::UnsupportedCapability,
+                    "unsupported desktop runtime",
+                ));
+            }
+        };
         let mut banner = [0; BANNER.len()];
         if guest.read_exact(&mut banner).await.is_err() || &banner != BANNER {
             return Err(ApiError::new(
@@ -212,7 +221,14 @@ pub(super) async fn enroll(
         })?;
     worker
         .store
-        .authorize_work(id, Capability::MemorySnapshot)
+        .authorize_work(
+            id,
+            if handle.profile == "kubernetes-gvisor" {
+                Capability::ShellSessions
+            } else {
+                Capability::MemorySnapshot
+            },
+        )
         .await?;
     let _lease = worker.desktop_streams.reserve(id)?;
     let guest = verified_guest(&worker, handle).await?;
@@ -269,11 +285,15 @@ pub(super) async fn connect(
     let stored = worker.store.sandbox(sandbox).await?;
     let handle = stored
         .handle
-        .filter(|h| h.sandbox_id == sandbox && h.profile == "local-firecracker")
+        .filter(|h| {
+            h.sandbox_id == sandbox
+                && h.profile == stored.sandbox.profile
+                && worker.store.worker_role().accepts(&h.profile)
+        })
         .ok_or_else(|| {
             ApiError::new(
                 ErrorCode::InvalidState,
-                "desktop has no local Firecracker runtime handle",
+                "desktop has no matching runtime handle",
             )
         })?;
     let mut lease = worker.desktop_streams.reserve(sandbox)?;

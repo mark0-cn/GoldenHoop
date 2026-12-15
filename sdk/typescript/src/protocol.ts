@@ -426,6 +426,7 @@ export type CodeRun = {
 export type JobSpec = {
   agent: string;
   approval?: boolean;
+  batch_id?: string | null;
   command: CommandSpec;
   interval_seconds?: number | null;
   preemptible?: boolean;
@@ -768,6 +769,7 @@ export type Job = {
   agent: string;
   approval: boolean;
   attempts: Array<JobAttempt>;
+  batch_id?: string | null;
   command_sha256: string;
   completed: number;
   created_at: string;

@@ -16,3 +16,9 @@
 使用 goldenhoop mcp --workspace WORKSPACE_ID --config 生成只含远程开发工具的 MCP 配置。令牌由运行环境提供。所有工具都校验 workspace_id 与启动参数一致。dev_open 打开或沿用原会话。dev_run 额外需要 argv 和 key，dev_read 需要 path，dev_write 需要 path 和 text。dev_save 和 dev_close 使用当前 sandbox_id。关闭前核对执行状态并征得用户同意。其他 MCP 或客户端内置的本地工具需由客户端策略单独限制。
 
 dev_capacity 用 workspace_id 和 sandbox_id 查询节点实测容量。用户明确同意时，dev_resize 使用这两个 ID 和 workspace_mib（目标 MiB）进行在线扩容，保持原有内存预算。失败或超时后先用 dev_capacity 重新核实，不要擅自切换到重开模式。
+
+## 统一沙箱
+
+`goldenhoop sandbox catalog`、`goldenhoop sandbox list` 和 `goldenhoop sandbox binding <固定ID>` 是只读命令。核对目标后用 `goldenhoop sandbox launch python --keep files --desktop --key <本次唯一键>` 申请。文件项目停止前用 `goldenhoop sandbox apply <固定ID> close --generation <观察到的代数> --run <运行ID>`。不要持有旧标签页的操作参数重新提交。
+
+`goldenhoop mcp --sandbox <运行ID>` 限制工具在当前实例内，不允许申请其他沙箱、访问宿主文件或自动跟随替换后的实例。先用 sandbox_get。与该实例相关的会话控制也会核对执行归属。服务端仍按当前密钥权限检查每次操作。需要跨运行保存时由所有者使用控制台或未限制到单个运行实例且拥有相应权限的客户端完成。

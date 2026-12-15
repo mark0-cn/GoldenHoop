@@ -5,16 +5,21 @@ use sqlx::{AnyPool, any::AnyPoolOptions};
 use std::sync::Mutex;
 
 pub(super) const MAX_ARCHIVE: usize = 256 * 1024 * 1024;
-const MAX_TOTAL: i64 = 8 * 1024 * 1024 * 1024;
+const MAX_TOTAL: i64 = goldenhoop_store::WORKSPACE_ARCHIVE_BUDGET;
 pub(crate) struct Hub {
     pub(super) db: AnyPool,
+    pub(in crate::plane) vault: Option<goldenhoop_credentials::VaultKey>,
+    pub(in crate::plane) registry: Option<goldenhoop_store::Store>,
     postgres: bool,
+    pub(in crate::plane) displays: std::collections::BTreeSet<String>,
     pub(super) locks: [tokio::sync::Mutex<()>; 64],
     pub(super) copies: Semaphore,
     pub(super) relays: Mutex<std::collections::HashMap<Uuid, tokio::sync::watch::Sender<()>>>,
     pub(super) connections: Arc<Semaphore>,
     pub(super) policies: Mutex<std::collections::HashMap<Uuid, Arc<super::policy::Policy>>>,
     pub(super) floor: Arc<goldenhoop_egress::ProtectedDestinations>,
+    pub(super) defaults: tokio::sync::watch::Sender<Arc<super::policy::Sources>>,
+    pub(super) defaults_lock: tokio::sync::Mutex<()>,
 }
 
 impl Hub {
@@ -83,10 +88,15 @@ impl Hub {
         Ok(Self {
             db,
             postgres,
+            vault: None,
+            registry: None,
+            displays: Default::default(),
             locks: std::array::from_fn(|_| tokio::sync::Mutex::new(())),
             copies: Semaphore::new(2),
             relays: Default::default(),
             policies: Default::default(),
+            defaults: tokio::sync::watch::channel(Arc::new(super::policy::Sources::default())).0,
+            defaults_lock: tokio::sync::Mutex::new(()),
             connections: Arc::new(Semaphore::new(64)),
             floor: Arc::new(floor),
         })
@@ -130,11 +140,17 @@ impl Hub {
         Ok(value)
     }
     pub(super) async fn attached(&self, sid: Uuid) -> Result<Option<Workspace>, Fault> {
-        let raw: Option<String> =
-            sqlx::query_scalar("SELECT record FROM workspaces WHERE sandbox=$1")
-                .bind(sid.to_string())
-                .fetch_optional(&self.db)
-                .await?;
+        // The original desktop ID remains the grant anchor after hibernation.
+        let query = if self.postgres {
+            "SELECT w.record FROM workspaces w WHERE w.sandbox=$1 OR EXISTS (
+               SELECT 1 FROM desktop_workspace_generations d WHERE d.sandbox_id=$1 AND d.workspace_id=w.sandbox)"
+        } else {
+            "SELECT record FROM workspaces WHERE sandbox=$1"
+        };
+        let raw: Option<String> = sqlx::query_scalar(query)
+            .bind(sid.to_string())
+            .fetch_optional(&self.db)
+            .await?;
         raw.as_deref().map(decode).transpose()
     }
     pub(super) async fn insert(&self, w: &Workspace) -> Result<Workspace, Fault> {
@@ -180,6 +196,11 @@ impl Hub {
             return Err(missing());
         }
         Ok(())
+    }
+    pub(super) async fn archive_usage(&self, owner: Uuid) -> Result<i64, Fault> {
+        let bytes:i64=sqlx::query_scalar("SELECT COALESCE(sum(length(r.archive)),0) FROM revisions r JOIN workspaces w ON r.id=w.id WHERE w.owner=$1")
+            .bind(owner.to_string()).fetch_one(&self.db).await?;
+        Ok(bytes)
     }
     pub(super) async fn revisions(&self, id: Uuid) -> Result<Vec<Value>, Fault> {
         let rows:Vec<(i64,String,String,i64)>=sqlx::query_as("SELECT version,sha,created,CAST(length(archive) AS BIGINT) FROM revisions WHERE id=$1 ORDER BY version DESC")
@@ -269,7 +290,7 @@ impl Hub {
         Ok(())
     }
 }
-fn encode(w: &Workspace) -> Result<String, Fault> {
+pub(super) fn encode(w: &Workspace) -> Result<String, Fault> {
     serde_json::to_string(w).map_err(|_| internal())
 }
 fn decode(raw: &str) -> Result<Workspace, Fault> {

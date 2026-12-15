@@ -1,0 +1,503 @@
+// The workbench joins durable sandbox identities with currently allocated runs.
+import {element,group,badge,short,bytes,date,table,field,select,labels} from "./ui.js";
+import {icon,tabControl} from "./navigation.js";
+import {savedTemplates,publishPreset,connectionPage,connectionFields,networkPage} from "./configs.js";
+import {agentConnect} from "./agent.js";
+import {cards,fold,variableFields} from "./launch.js";
+import {explorer} from "./explorer.js";
+import {catalog as recipes} from "./choices.js";
+import {sandboxDesk} from "./desk.js";
+
+const netNames={offline:"离线",allowlist:"默认白名单",public:"开放公网"};
+const storageNames={shared:"仅限本次运行",temporary:"临时使用",files:"保留项目",memory:"保留运行状态",volume:"持久卷"};
+const transient=new Set(["resuming","hibernating","preparing","pending","starting","stopping","pausing","discarding"]);
+const retired=new Set(["discarded","collected","terminated"]);
+const cleanState=w=>w.phase==="active"?"running":w.phase;
+function links(title,hash,style="wb-link"){const a=element("a",title,style);a.href="#"+hash;return a}
+function labelFor(env){
+  const glyph={base:"terminal",python:"code",nodejs:"code",browser:"globe",office:"file",desktop:"desktop",rust:"box",vscode:"code","ai-coding":"code","data-analysis":"layers"};
+  return group("app-mark env-"+(Object.hasOwn(glyph,env)?env:"base"),icon(glyph[env]||"box"));
+}
+const optional=handler=>handler.catch(e=>{if([403,404,422].includes(e.status))return null;throw e});
+export function workspaceUI(source){
+  const ctx=Object.create(source);
+  const {request,button,post,notice,panels,openPanel,login,check,confirmAction,until,operations,environmentNames,uuid}=ctx;
+  let active=null,requested=null,filter="current",query="",generation=0;
+  const can=(permission)=>ctx.access?.administrator || ctx.access?.permissions?.includes(permission);
+  const admin=()=>ctx.access?.administrator===true;
+  const grant=()=>ctx.access?.global_access!==false;
+  const eligible=()=>grant()&&can("write")&&can("execute");
+  const hasViewer=r=>r.desktop?.phase==="active"&&r.state==="running";
+  const launch=(preset,initial)=>ctx.launchForm(ctx,preset,initial);
+  const go=(id,tab="terminal")=>{
+    login.throwIfAborted();
+    const hash="#sandbox/"+uuid(id)+"/"+tab;
+    if(location.hash===hash)return ctx.refresh();
+    location.hash=hash;
+  };
+  const toList=()=>{location.hash="sandboxes"};
+  const connected=()=>!login.aborted;
+  const isHome=()=>["","#sandboxes","#projects","#workspaces"].includes(location.hash);
+  const refreshIfHome=async()=>{if(connected()&&isHome())await ctx.refresh()};
+  const exec=async(id,argv,seconds=80,overrides={})=>{
+    const made=await post("v1/sandboxes/"+uuid(id)+"/commands",{argv,timeout_seconds:seconds,max_output_bytes:1048576,...overrides});
+    check(made.sandbox_id===id,"执行目标已变化。");
+    return until(async()=>{
+      const op=await request("v1/executions/"+uuid(made.id));
+      check(op.sandbox_id===id,"执行记录与沙箱不匹配。");
+      if(op.state==="succeeded"&&op.exit_code===0&&op.cleanup==="complete")return op;
+      check(!["failed","cancelled","timed_out","unknown"].includes(op.state),"命令未成功，请在执行记录中查看输出。");
+      return null;
+    },(seconds+30)*1000);
+  };
+  function inferEnv(box){
+    for(const member of ctx.health.instances||[]){
+      const chosen=Object.entries(member.catalog||{}).find(([,image])=>image===box?.image);
+      if(chosen)return chosen[0];
+    }
+    return "base";
+  }
+  async function inventory(){
+    const [logical,boxes,desktops,quota,projects]=await Promise.all([
+      ctx.health.shared_control?request("v1/sandbox-inventory"):null,
+      grant()?optional(ctx.collection("v1/sandboxes")):[],grant()?optional(ctx.collection("v1/workspaces")):[],
+      grant()?optional(request("v1/quota")):null,
+      grant()&&ctx.profiles.some(p=>p.capabilities?.includes("managed_volumes"))?optional(ctx.collection("v1/projects")):null
+    ]);
+    if(!grant()){
+      const permitted=logical?.permitted_sandbox_ids||[];
+      for(let i=0;i<permitted.length;i+=6){
+        const subset=await Promise.all(permitted.slice(i,i+6).map(async id=>{
+          const box=await optional(request("v1/sandboxes/"+uuid(id)));
+          if(box)check(box.id===id,"授权实例的身份不符。");
+          return box;
+        }));
+        boxes.push(...subset.filter(Boolean));
+      }
+    }
+    const rows=[],represented=new Set(),accounts=new Set();
+    const byId=new Map((boxes||[]).map(b=>[b.id,b]));
+    const attached=new Map((desktops||[]).map(d=>[d.sandbox_id,d]));
+    const anchor=new Map((desktops||[]).map(d=>[d.workspace_id,d]));
+    for(const info of logical?.items||[]){
+      const b=info.binding;
+      if(b.sandbox_id)represented.add(b.sandbox_id);
+      if(b.desktop_workspace_id)accounts.add(b.desktop_workspace_id);
+      const box=byId.get(b.sandbox_id);
+      const desktop=attached.get(b.sandbox_id)||anchor.get(b.desktop_workspace_id);
+      const state=b.state==="unavailable"&&box?.cleanup==="complete"?"terminated":b.state;
+      const w={...info,id:b.id,sandbox:b.sandbox_id,ready:state==="running"};
+      rows.push({id:b.id,name:b.name,environment:b.environment,mode:b.persistence,
+        state,desktop,box,work:w,binding:b,graphical:b.desktop,
+        expires:box?.expires_at||info.expires_at,resources:box?.resources,network:info.settings.network});
+    }
+    for(const proj of projects||[]){
+      const box=byId.get(proj.active_sandbox);
+      if(box)represented.add(box.id);
+      rows.push({id:proj.id||proj.volume_id,project:proj,name:proj.spec.name,mode:"volume",
+        state:box?.state||"stopped",environment:inferEnv(box),resources:box?.resources,expires:box?.expires_at,box});
+    }
+    for(const d of desktops||[]){
+      if(accounts.has(d.workspace_id)||represented.has(d.sandbox_id))continue;
+      const box=byId.get(d.sandbox_id);
+      represented.add(d.sandbox_id);
+      const name=box?.metadata?.display_name||"桌面 "+short(d.workspace_id);
+      rows.push({id:d.workspace_id,name,environment:inferEnv(box),state:d.phase==="unavailable"&&box?.cleanup==="complete"?"terminated":cleanState(d),
+        mode:box?.profile==="local-firecracker"?"memory":"temporary",desktop:d,graphical:true,box,expires:box?.expires_at,resources:box?.resources});
+    }
+    for(const box of boxes||[]){
+      if(represented.has(box.id)||accounts.has(box.id)||anchor.has(box.id))continue;
+      const environment=inferEnv(box);
+      rows.push({id:box.id,name:box.metadata?.display_name||box.metadata?.name||
+        (environmentNames[environment]||"沙箱")+" "+short(box.id),state:box.cleanup==="complete"?"terminated":box.state,environment,
+        box,mode:grant()?"temporary":"shared",resources:box.resources,expires:box.expires_at});
+    }
+    const order=r=>r.state==="running"?0:retired.has(r.state)?3:transient.has(r.state)?1:2;
+    rows.sort((a,b)=>order(a)-order(b)||(Date.parse(b.box?.created_at||b.work?.saved_at)||0)-(Date.parse(a.box?.created_at||a.work?.saved_at)||0));
+    return {rows,quota,limited:!boxes||!grant(),used:logical?.archive_bytes,archiveLimit:logical?.archive_limit_bytes};
+  }
+  const taskName={open:"启动",save:"保存版本",close:"保存并停止",abandon:"放弃修改",terminate:"终止",hibernate:"休眠",resume:"唤醒",discard:"删除休眠快照",delete:"永久删除",display:"启用桌面"};
+  async function act(r,action){
+    const before=location.hash;
+    const label=taskName[action]||action;
+    const destructive=["abandon","terminate","discard","delete"].includes(action);
+    if(destructive){
+      const desc={abandon:"将丢弃最近一次保存后的所有修改。",terminate:"当前程序和临时文件会被清除。",discard:"已保存的程序状态和窗口无法恢复。",delete:"此沙箱和全部保存版本将被永久删除。"}[action];
+      if(!await confirmAction(r.name+" · "+desc,label))return;
+    }
+    if(panels.current())await panels.close();
+    if(active?.id===r.id && action!=="save" && !await active.prepareLeave())return;
+    if(!r.binding){
+      if(r.project&&action==="open")return ctx.center().openProject(r.project);
+      if(r.desktop&&["hibernate","resume","discard"].includes(action))return ctx.desktopAction(r.desktop,action);
+      return ctx.changeBox(r.box,action);
+    }
+    const data={action,sandbox_id:r.binding.sandbox_id,generation:r.binding.generation,discard_unsaved:destructive};
+    const id=uuid(r.id),url="v1/sandboxes/"+id;
+    const run=async()=>{
+      const result=await operations.run(label+"「"+r.name+"」",async()=>{
+        let state=await request(url+"/lifecycle",{method:"POST",body:data,key:ctx.key(),signal:AbortSignal.timeout(410000)});
+        if(["resume","hibernate","discard"].includes(action)){
+          const goal={resume:"running",hibernate:"hibernated",discard:"discarded"}[action];
+          state=await until(async()=>{
+            const s=await request(url+"/binding");
+            check(s.id===r.id&&!["failed","unavailable"].includes(s.state),"操作未能完成，请检查沙箱和恢复点。");
+            if(action==="resume"&&s.state===goal)check(s.generation===r.binding.generation+1,"唤醒后的实例代数不匹配。");
+            return s.state===goal?s:null;
+          },420000);
+        }
+        return state;
+      },{open:v=>v?.state==="running"?go(r.id,v.desktop?"desktop":"terminal"):toList()});
+      if(before!==location.hash||!connected())return;
+      if(result?.state==="running"&&["resume","open","display"].includes(action))return go(id,result.desktop?"desktop":"terminal");
+      if(action!=="save"&&!isHome())toList();
+      else if(isHome())await ctx.refresh();
+    };
+    await run();
+  }
+  function connect(r){
+    openPanel("连接 Agent · "+r.name,agentConnect(ctx,r));
+  }
+  async function devTools(){
+    const catalog=await request("v1/dev-workspaces");
+    return ctx.developmentCenter({...ctx,request,remove:ctx.remove,button,form:ctx.form,panels,complete:ctx.complete,
+      notice,confirmAction,terminal:ctx.terminal,files:ctx.files,preview:ctx.previewServices,copyButton:ctx.copyButton,check,refresh:ctx.refresh},catalog,false);
+  }
+  async function vars(r){
+    const still=panels.guard();
+    const refs=await connectionFields(ctx,r.work.settings.connections,r.network!=="offline"&&can("network"));
+    if(!still())return;
+    const inherited=Object.entries(r.work.settings.template_variables||{});
+    const editor=variableFields(ctx,r.work.settings.variables);
+    const hint=element("small","保存后，新命令和新终端使用新配置。已启动的进程和已提交的任务保持原值。");
+    const inheritedInfo=inherited.length?[fold("模板变量 · 沙箱同名变量优先",element("pre",inherited.map(([k,v])=>k+"="+v).join("\n")))]:[];
+    const form=ctx.form([hint,...inheritedInfo,editor.node,...(refs.node?[refs.node]:[])],"保存变量",async()=>{
+      const origin=panels.current();
+      const change={expected_revision:r.work.settings_revision,sandbox_id:r.binding.sandbox_id,
+        generation:r.binding.generation,variables:editor.value(),connections:refs.value()};
+      const saved=await operations.run("保存环境变量",()=>request("v1/sandboxes/"+uuid(r.id)+"/variables",{method:"PUT",body:change}));
+      check(saved.id===r.id&&change.generation===saved.generation&&saved.sandbox_id===change.sandbox_id,"沙箱已变化，请刷新后核对。");
+      r.work.settings_revision=saved.settings_revision;
+      r.work.settings.variables=saved.variables;
+      r.work.settings.connections=saved.connections;
+      if(panels.current()===origin)await panels.back();
+      notice("变量已保存，下次执行生效");
+    });
+    openPanel("环境变量 · "+r.name,form);
+  }
+  async function config(r){
+    const live=r.state==="running";
+    const options=group("sandbox-options");
+    const add=(label,fn,kind)=>options.append(button(label,fn,kind));
+    if(r.box){
+      add("执行记录",()=>ctx.executionLog(r.box));
+      add("操作时间线",()=>ctx.timeline(r.box.id,r.box.profile));
+      if(live&&can("execute"))add("新建任务",()=>ctx.jobs.submit(r.box));
+      if(live&&admin())add("邀请成员",()=>ctx.center().share(r.box,r.network));
+      if(live&&admin())add("人工接管",()=>ctx.handoff(r.box));
+      if(live&&can("write")&&ctx.capable(r.box,"rootfs_snapshot"))add("创建磁盘快照",()=>ctx.capture(r.box));
+      if(live&&can("write")&&ctx.capable(r.box,"pause")&&!r.desktop)add("暂停",()=>ctx.changeBox(r.box,"pause"));
+    }
+    if(r.work) {
+      if(eligible())add("环境变量",()=>vars(r));
+      if(eligible())add("保存为模板",()=>publishPreset(ctx,r));
+      if(eligible()&&r.mode!=="memory"){
+        if(!live&&!r.work.sandbox&&r.mode==="files")add("资源与启动设置",async()=>(await devTools()).settings(r.work));
+        if(r.mode==="files")add("保存记录",()=>versions(r.work));
+        if(live&&r.mode==="files")add("保存版本",()=>act(r,"save"));
+        if(live&&r.environment!=="base")add("扩大工作目录",async()=>(await devTools()).expand(r.work));
+        if(r.network==="allowlist"&&can("network"))add("联网管理",async()=>(await devTools()).manageNetwork(r.work));
+        if(live&&!r.graphical&&ctx.health.shared_control)add("启用桌面",async()=>{
+          const catalog=await request("v1/sandboxes/catalog");
+          check(catalog.environments.find(x=>x.name===r.environment)?.desktop,"当前镜像没有桌面服务。请选择带桌面的模板。");
+          return act(r,"display");
+        });
+      }
+    }
+    if(can("execute")&&(r.state==="running"||r.state==="stopped"))add("连接 Agent",()=>connect(r));
+    if(can("write")&&grant()){
+    if(r.binding&&(!r.work.sandbox||retired.has(r.state)))add("永久删除",()=>act(r,"delete"),"danger");
+    else if(r.state==="hibernated")add("删除休眠快照",()=>act(r,"discard"),"danger");
+    else if(r.mode==="files"&&r.work?.sandbox)add("放弃未保存更改",()=>act(r,"abandon"),"danger");
+    else if(r.box?.cleanup!=="complete"&&r.box&&!r.project&&!transient.has(r.state))add("终止并删除",()=>act(r,"terminate"),"danger");
+    }
+    const info=group("wb-stack",
+      group("row",element("strong",environmentNames[r.environment]||r.environment),badge(r.state)),
+      element("small",storageNames[r.mode]+(r.expires?" · 到期 "+date(r.expires):"")),
+      r.work?element("small","默认目录 "+r.work.settings.working_directory+" · "+(netNames[r.network]||"离线")):null);
+    const ids=fold("标识与调度",element("code","沙箱 ID "+r.id),ctx.copyButton("复制沙箱 ID",r.id),
+      ...(r.box?[element("code","运行实例 "+r.box.id),ctx.copyButton("复制运行 ID",r.box.id),
+        element("small","配置 "+r.box.profile+" · "+r.box.image)]:[]));
+    openPanel("沙箱设置 · "+r.name,info,options,ids);
+  }
+  function quick(r) {
+    const actions=group("actions wb-quick");
+    const add=(label,fn,kind)=>actions.append(button(label,fn,kind));
+    if(r.state==="running"){
+      if(can("execute"))add(hasViewer(r)?"桌面":"终端",()=>hasViewer(r)?ctx.desktopAction(r.desktop,"connect"):go(r.id),"terminal-action");
+      add("文件",()=>go(r.id,"editor"));
+    }else if(eligible()&&r.state==="hibernated")add("唤醒",()=>act(r,"resume"),"terminal-action");
+    else if(eligible()&&r.state==="stopped")add("启动",()=>act(r,"open"),"terminal-action");
+    else if(can("write")&&r.state==="paused")add("继续",()=>ctx.changeBox(r.box,"resume"),"terminal-action");
+    else if(eligible()&&r.state==="preparing")add("继续准备",()=>act(r,"open"));
+    const more=button("",()=>config(r),"wb-more");
+    more.append(icon("more"));more.title="更多";more.setAttribute("aria-label","更多 · "+r.name);
+    actions.append(more);
+    return actions;
+  }
+  function sandboxRow(r){
+    const name=button(r.name,()=>{
+      if(r.state==="running")return go(r.id,r.desktop?"desktop":can("execute")?"terminal":"editor");
+      if(eligible()&&r.binding&&r.state==="stopped")return act(r,"open");
+      if(eligible()&&r.binding&&r.state==="hibernated")return act(r,"resume");
+      return config(r);
+    },"wb-link sandbox-name");
+    name.title=r.name;
+    const identity=group("wb-identity",labelFor(r.environment),group("wb-title",name,element("small",
+      (environmentNames[r.environment]||r.environment)+(r.graphical?" · 含桌面":"")+(r.work?.warm_pool?" · 预热":""))));
+    const state=group("wb-title",badge(r.state));
+    if(r.box?.reason&&!retired.has(r.state))state.append(element("small",r.box.reason,"error"));
+    const alive=r.box&&r.box.cleanup!=="complete";
+    const allocation=alive&&r.resources?r.resources.cpu_millis/1000+" 核 · "+bytes(r.resources.memory_bytes):
+      r.state==="hibernated"?"已保存运行状态":r.work?.version?"项目版本 "+r.work.version:"未占用计算资源";
+    return [identity,group("wb-title",element("span",storageNames[r.mode]),element("small",allocation)),state,
+      group("wb-title",element("span",r.network?netNames[r.network]:"按环境策略"),element("small",alive?"到期 "+date(r.expires):r.work?.saved_at?date(r.work.saved_at):"—")),quick(r)];
+  }
+
+  async function list(scope){
+    if(!ctx.health.shared_control)return ctx.legacySandboxes();
+    const {rows,quota,limited}=await inventory();
+    login.throwIfAborted();
+    if(scope)filter=scope;
+    const interim=rows.filter(r=>!retired.has(r.state));
+    const controls=group("sandbox-toolbar");
+    const render=group("wb-stack");
+    const tabs=[
+      ["current","当前",r=>!retired.has(r.state)],["running","运行中",r=>r.state==="running"],
+      ["asleep","已停止 / 休眠",r=>["hibernated","stopped","paused"].includes(r.state)],
+      ["desktop","含桌面",r=>r.graphical&&!retired.has(r.state)],["history","已回收",r=>retired.has(r.state)]
+    ];
+    const input=field("查找沙箱",query,"search",{placeholder:"名称、环境或 ID",required:false});
+    input.input.setAttribute("aria-label","查找沙箱");
+    input.label.firstChild?.remove();
+    const choices=group("filter-strip");
+    const display=()=>{
+      const select=tabs.find(t=>t[0]===filter)||tabs[0];
+      for(const control of choices.children)control.setAttribute("aria-pressed",String(control.dataset.filter===filter));
+      const found=rows.filter(r=>select[2](r)&&[r.name,r.id,r.binding?.sandbox_id,r.environment,environmentNames[r.environment],
+        ...Object.entries(r.work?.settings?.labels||{}).flat()].join(" ").toLowerCase().includes(query.toLowerCase()));
+      let result;
+      if(found.length){
+        result=table(["沙箱 / 环境","保存方式 / 资源","状态","网络 / 到期时间","快捷操作"],found.map(sandboxRow));
+        result.classList.add("wb-list");
+      }else{
+        const first=!interim.length&&!query&&filter==="current";
+        result=group("box wb-empty",icon(first?"box":"folder"),element("h2",first?(rows.length?"开始新的工作":"开始第一个沙箱"):"没有匹配的沙箱"),
+          element("p",first?"导入已有项目，或从开发环境和图形桌面开始。":"试试其他状态或清空搜索内容。"));
+        if(eligible()&&first)result.append(cards(ctx,null,id=>launch(id)));
+        else if(!first)result.append(button("查看全部",()=>{filter="current";query=input.input.value="";display()}));
+      }
+      render.replaceChildren(result);
+      render.dataset.pending=String(rows.some(r=>transient.has(r.state)));
+      render.dataset.live=String(!!interim.length);
+    };
+    for(const [id,title,test] of tabs){
+      const b=button(title,()=>{filter=id;display()},"filter-item");
+      b.append(element("span",String(rows.filter(test).length)));
+      b.dataset.filter=id;choices.append(b);
+    }
+    input.input.oninput=()=>{query=input.input.value.trim();display()};
+    controls.append(choices,input.label);
+    const out=[];
+    if(eligible()&&(interim.length||filter!=="current"||query))out.push(cards(ctx,null,id=>launch(id)));
+    if(limited)out.push(element("p",can("write")?"仅显示此次授权的运行实例。实例更换后需重新授权。":"仅显示已授权的运行实例，文件按只读方式打开。","inline-note"));
+    if(interim.length||rows.length||query)out.push(controls);
+    display();out.push(render);
+    if(quota) {
+      const summary=group("wb-usage",icon("activity"),element("strong","共享配额"),
+        element("span",quota.used.sandboxes+" / "+quota.limits.max_sandboxes+" 个实例"),
+        element("span",quota.used.cpu_millis/1000+" / "+quota.limits.cpu_cores+" 核"),
+        element("span",bytes(quota.used.memory_bytes)+" / "+quota.limits.memory_gib+" GiB"),
+        admin()?links("查看用量","#overview".slice(1)):null);
+      out.push(summary);
+    }
+    return out;
+  }
+  async function versions(w){
+    const path="v1/sandboxes/"+uuid(w.id);
+    const still=panels.guard();
+    const records=await request(path+"/versions");
+    if(!still())return;
+    check(records.id===w.id&&Array.isArray(records.items),"项目版本与当前沙箱不匹配。");
+    const download=async v=>operations.run("下载项目版本 "+v.version,async()=>{
+      const res=await request(path+"/versions/"+v.version,{stream:true,signal:AbortSignal.timeout(300000)});
+      const blob=await res.blob();
+      const sum=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",await blob.arrayBuffer())),b=>b.toString(16).padStart(2,"0")).join("");
+      check(blob.size===v.bytes&&sum===v.sha256,"归档校验失败，已取消下载。");
+      const a=element("a");a.download="sandbox-"+short(w.id)+"-v"+v.version+".tar.gz";a.href=URL.createObjectURL(blob);a.click();
+      setTimeout(()=>URL.revokeObjectURL(a.href),30000);
+    });
+    const clone=async v=>{
+      const name=field("副本名称",w.settings.name.slice(0,50)+"-副本","text",{maxLength:60});
+      let key=ctx.key(),previous="";
+      const form=ctx.form([element("p","复制版本 "+v.version+" 的文件、缓存与普通变量。副本默认离线，不会复制凭据引用或执行原启动命令。启动前不占计算配额。"),name],"创建副本",async()=>{
+        const title=name.input.value.trim();
+        check(title&&title!==w.settings.name,"请为副本指定新名称。");
+        if(previous&&previous!==title)key=ctx.key();
+        previous=title;
+        const next=await operations.run("创建副本「"+title+"」",()=>request(path+"/clone",{method:"POST",key,
+          body:{version:v.version,sha256:v.sha256,name:title},signal:AbortSignal.timeout(90000)}));
+        check(next.id!==w.id&&next.name===title,"未确认副本身份，请刷新列表。");
+        await panels.close();go(next.id);
+      });
+      openPanel("从保存版本创建副本",form);
+    };
+    const restore=async v=>{
+      if(!await confirmAction("下次启动将使用版本 "+v.version+" 中的文件和缓存。","恢复版本"))return;
+      const value=await operations.run("恢复文件版本 "+v.version,()=>request("v1/dev-workspaces/"+uuid(w.id)+"/restore",{
+        method:"POST",body:{version:v.version,expected_version:records.version}}));
+      check(value.id===w.id&&value.version===v.version,"未确认恢复结果。");
+      await panels.close();await ctx.refresh();
+    };
+    const rows=records.items.map(v=>{
+      check(Number.isSafeInteger(v.version)&&v.version>0&&/^[a-f0-9]{64}$/.test(v.sha256),"无效的归档记录。");
+      return ["第 "+v.version+" 版"+(v.version===records.version?" · 当前":""),date(v.created_at),bytes(v.bytes),
+        group("actions",button("下载",()=>download(v)),eligible()?button("创建副本",()=>clone(v)):null,
+          eligible()&&!w.sandbox&&v.version!==records.version?button("恢复",()=>restore(v)):null)];
+    });
+    openPanel("保存记录 · "+w.settings.name,
+      element("p","保留最近 3 个版本，含项目和缓存。"+(w.sandbox?"停止后可以切换历史版本。":"选择恢复后，下次启动时生效。")),
+      table(["版本","保存时间","大小","操作"],rows,"还没有保存版本。启动后点击「保存版本」即可创建。"));
+  }
+  async function archives(){
+    const {rows,used,archiveLimit}=await inventory();
+    const managed=rows.filter(r=>r.mode==="files");
+    const items=managed.map(r=>[r.name,r.work.version?"版本 "+r.work.version:"未保存",date(r.work.saved_at),badge(r.state),
+      group("actions",button("历史版本",()=>versions(r.work)),
+        button(r.state==="running"?"打开项目":"启动沙箱",()=>r.state==="running"?go(r.id):act(r,"open")))]);
+    return [group("wb-usage",icon("folder"),element("strong","项目归档用量"),element("span","我的归档 "+bytes(used)),element("span","实例上限 "+bytes(archiveLimit))),group("section-title",element("h2","项目归档"),element("small","保留最近三个版本。每个压缩包最多 256 MiB，包含项目和依赖缓存。")),
+      table(["沙箱","选中版本","保存时间","状态","操作"],items,"保存项目文件后，可在这里切换历史版本。")];
+  }
+  async function volumes(){
+    const center=ctx.center();
+    return center.volumeView();
+  }
+  async function storage(){
+    if(!ctx.health.shared_control)return ctx.center().fileCenter();
+    const [items,data]=await Promise.all([optional(ctx.collection("v1/artifacts")),inventory()]);
+    const outputs=(items||[]).filter(a=>a.state==="available");
+    const active=data.rows.filter(r=>r.state==="running"&&r.box);
+    const summary=group("wb-usage",icon("folder"),element("strong","已保存制品"),
+      element("span",outputs.length+" 个"),element("span",bytes(outputs.reduce((n,a)=>n+a.size_bytes,0))),
+      element("small","源沙箱删除后仍可取回，直至单独删除。"));
+    const download=async a=>{
+      const res=await request("v1/artifacts/"+uuid(a.id)+"/content",{stream:true});
+      const blob=await res.blob(),hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",await blob.arrayBuffer())),b=>b.toString(16).padStart(2,"0")).join("");
+      check(hash===a.sha256&&blob.size===a.size_bytes,"结果校验失败。");
+      const link=element("a");link.download=a.name||a.id;link.href=URL.createObjectURL(blob);link.click();
+      setTimeout(()=>URL.revokeObjectURL(link.href),30000);notice("已校验并下载");
+    };
+    return [summary,table(["制品","来源","大小","保存时间","操作"],outputs.map(a=>[a.name||short(a.id),
+      data.rows.find(r=>r.box?.id===a.sandbox_id)?.name||short(a.sandbox_id),bytes(a.size_bytes),date(a.created_at),
+      group("actions",button("下载",()=>download(a)),can("write")?button("删除",async()=>{
+        if(!await confirmAction("将删除制品 "+a.name+"，此操作无法撤销。","删除制品"))return;
+        const op=await ctx.remove("v1/artifacts/"+uuid(a.id));
+        if(op?.id)await ctx.operation(op);
+        await ctx.refresh();notice("制品已删除");
+      },"danger"):null)]),items?"从沙箱的文件面板选择「存为制品」，即可在这里下载。":"当前令牌不能列出制品。"),
+      element("h2","运行中的文件目录"),table(["沙箱","保存方式","文件"],active.map(r=>[r.name,storageNames[r.mode],
+        group("actions",button("打开文件",()=>go(r.id,"editor")),button("跨沙箱复制",()=>ctx.files(r.box,r.work&&r.mode!=="memory"?"project":".")))]),
+        "打开沙箱后可浏览、复制和下载文件。")];
+  }
+  async function templates(){
+    if(!ctx.health.shared_control)return ctx.legacyTemplates();
+    if(!grant())return [group("box wb-stack",element("h2","此密钥只允许访问指定实例"),links("打开已授权的沙箱","sandboxes"))];
+    const catalog=await request("v1/sandboxes/catalog");
+    const gallery=group("template-catalog");
+    const order=["base","python","nodejs","rust","vscode","ai-coding","browser","data-analysis","office"];
+    for(const opt of [...catalog.environments].sort((a,b)=>order.indexOf(a.name)-order.indexOf(b.name))){
+      const title=environmentNames[opt.name]||opt.name;
+      const use=button("使用模板",()=>launch("develop",{environment:opt.name}),"primary");
+      use.disabled=!catalog.can_create||!opt.ready;
+      gallery.append(group("box wb-template",
+        group("wb-identity",labelFor(opt.name),element("h3",title)),element("p",recipes.find(([key])=>key===opt.name)?.[1]||"Shell · 常用命令"),
+        group("row",element("small",!opt.ready?"运行环境暂不可用":opt.desktop?"终端 · 桌面":"终端"),use)));
+    }
+    if(catalog.environments.some(opt=>opt.hibernate)){
+      const use=button("使用模板",()=>launch("desktop"),"primary");
+      use.disabled=!catalog.can_create;
+      gallery.append(group("box wb-template",group("wb-identity",labelFor("desktop"),element("h3","图形桌面")),
+        element("p","Linux · XFCE"),group("row",element("small","桌面 · 可休眠"),use)));
+    }
+    return [group("section-title",element("h2","预置环境"),element("small","选择一个模板，再按需调整显示、存储和联网方式。")),gallery,
+      ...await savedTemplates(ctx,catalog)];
+  }
+  async function images(){
+    const records=ctx.health.instances.flatMap(m=>[...Object.entries(m.images||{}),...Object.entries(m.catalog||{})]);
+    return [element("p","镜像版本由安装清单锁定。申请沙箱时只需要选择环境。"),
+      table(["环境","镜像摘要","操作"],records.map(([name,v])=>[environmentNames[name]||({"kubernetes-gvisor":"基础命令","local-firecracker":"可休眠桌面"})[name]||name,
+        element("code",v),ctx.copyButton("复制引用",v)])),ctx.runtimeTable()];
+  }
+  function preferences(){
+    const interval=select("列表自动刷新",[[0,"仅手动刷新"],[15,"每 15 秒"],[30,"每 30 秒"],[60,"每分钟"]]);
+    interval.input.value=String(ctx.interval);
+    interval.input.onchange=()=>{ctx.setIntervalSeconds(Number(interval.input.value));notice("刷新间隔已更新")};
+    return [group("box wb-stack",element("strong","当前连接"),element("code",ctx.root.href),interval.label,
+      element("small","进行中的任务会单独更新，切换页面不会取消操作。"))];
+  }
+  function account(){
+    openPanel("帮助与偏好设置",...preferences(),group("actions",links("Agent 接入","skill"),links("模板库","templates"),
+      admin()?links("系统管理","overview"):null),element("small","关闭页面不等于停止沙箱。有效期结束前请保存项目或休眠。"));
+  }
+  function integrations(nodes){
+    if(nodes[1]?.tagName==="DETAILS")nodes[1].lastElementChild.prepend(agentConnect(ctx));
+    return nodes;
+  }
+  let unload;
+  function dispose(){
+    generation++;active?.dispose();active=null;requested=null;
+    if(unload)window.removeEventListener("beforeunload",unload);
+  }
+  async function approveNavigation(route){
+    if(!active||route===active.route||!active.dirty())return true;
+    const before=active;
+    if(await before.guardDirty())return active===before;
+    if(active===before)history.replaceState(null,"","#"+before.route);
+    return false;
+  }
+  function leaveUnless(route){
+    if(!active||active.route===route)return;
+    active.dispose();active=null;generation++;
+  }
+  async function detail(){
+    const [_,id,preferred]=location.hash.slice(1).split("/");
+    const stamp=++generation;
+    const {rows}=await inventory();
+    if(stamp!==generation||!connected())return [];
+    const record=rows.find(r=>r.id===uuid(id)||r.box?.id===id);
+    if(!record)return [group("box wb-stack",element("p","找不到此沙箱，可能已经移除或无权访问。"),links("返回沙箱","sandboxes"))];
+    requested=record;
+    if(active?.id===record.id&&active.dirty()&&(active.sid!==record.box?.id||active.state!==record.state)){
+      notice("运行实例已变化。请先复制尚未保存的修改，然后重新打开沙箱。",true);
+      return [active.node];
+    }
+    if(active&&active.id===record.id&&active.sid===record.box?.id&&active.state===record.state){
+      active.update(record);
+      return [active.node];
+    }
+    active?.dispose();
+    active=sandboxDesk(ctx,record,preferred);
+    active.route=location.hash.slice(1);
+    return [active.node];
+  }
+  function mounted(route){
+    if(active?.route===route&&requested){
+      document.getElementById("heading").textContent=requested.name;
+      active.mount();
+    }
+  }
+  unload=e=>{if(active?.dirty()){e.preventDefault();e.returnValue=true}};
+  window.addEventListener("beforeunload",unload);
+  Object.assign(ctx,{go,toList,can,admin,exec,refreshIfHome,config,act,connect,devTools,versions,vars,hasViewer,inventory,launch,optional});
+  return {list,inventory,storage,archives,volumes,templates,images,network:()=>networkPage(ctx),connections:()=>connectionPage(ctx),preferences,account,integrations,detail,create:launch,approveNavigation,leaveUnless,mounted,dispose};
+}

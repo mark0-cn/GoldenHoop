@@ -61,6 +61,86 @@ class OfflineBundleTest(unittest.TestCase):
         self.assertEqual(result["mode"], "docker")
         self.assertEqual({name: (dest / name).read_bytes() for name in self.files}, self.files)
 
+    def test_archive_fallback_must_identify_all_authenticated_suites(self):
+        provenance = dict(base="https://archive.ubuntu.com/ubuntu/", requested_snapshot="20261209T120000Z",
+                          inrelease_sha256={s: str(i) * 64 for i, s in enumerate(("jammy", "jammy-updates", "jammy-security"))})
+        doc = {"format": 2, "release": self.release, "ubuntu": "22.04", "arch": "amd64", "mode": "docker",
+               "apt_archive": provenance, "base_status_sha256": "a" * 64,
+               "files": {n: {"size": len(v), "sha256": hashlib.sha256(v).hexdigest()} for n, v in self.files.items()}}
+        manifest = self.root / "manifest.json"
+        manifest.write_text(json.dumps(doc))
+        self.assertEqual(deps.read_manifest(manifest, self.release, "22.04"), doc)
+        for broken in ({**doc, "apt_snapshot": "20261209T120000Z"},
+                       {**doc, "apt_archive": dict(provenance, base="https://other.example/")},
+                       {**doc, "apt_archive": dict(provenance, inrelease_sha256={"jammy": "a" * 64})},
+                       {**doc, "apt_archive": dict(provenance, requested_snapshot="now")},
+                       {**doc, "format": 1}, {**doc, "format": True}):
+            manifest.write_text(json.dumps(broken))
+            with self.assertRaises(ValueError):
+                deps.read_manifest(manifest, self.release, "22.04")
+
+    def test_apt_diagnosis_does_not_print_sensitive_upstream_text(self):
+        private = "https://private:password@mirror.invalid/test"
+        transient = deps.AptFailure(("update",), 100, "Failed to fetch "+private+" 503 Service Unavailable")
+        self.assertTrue(transient.transient)
+        self.assertIn("HTTP 503", str(transient))
+        self.assertNotIn("password", str(transient))
+        for issue in ("NO_PUBKEY", "Hash Sum mismatch", "Certificate verification failed", "Bad signature"):
+            self.assertFalse(deps.AptFailure(("update",), 100, issue+" 503 Service Unavailable").transient)
+        missing = deps.AptFailure(("-s", "install"), 100, "E: Unable to locate package docker.io")
+        self.assertFalse(missing.transient)
+        self.assertEqual(missing.phase, "resolve")
+        self.assertIn("解析软件包依赖", str(missing))
+        self.assertIn("docker.io", str(missing))
+
+    @unittest.skipUnless(os.name == "posix", "Linux-only installer imports")
+    def test_retry_only_opted_in_for_transport_failures_and_fresh_lists(self):
+        module = Path(__file__).resolve().parents[1] / "scripts/prepare_installer_offline.py"
+        loader = importlib.util.spec_from_file_location("prepare_offline_fixture", module)
+        builder = importlib.util.module_from_spec(loader)
+        loader.loader.exec_module(builder)
+        baseline = self.root / "target.status"
+        baseline.write_text("Package: jq\nStatus: install ok installed\n")
+        source = "20261209T120000Z"
+        seen = []
+
+        def fake(env, *args):
+            apt_root = Path(env["APT_CONFIG"]).parent
+            seen.append((apt_root.name, args))
+            self.assertIn('APT::Update::Error-Mode "any"', (apt_root / "apt.conf").read_text())
+            conf = (apt_root / "sources.list").read_text()
+            self.assertIn("signed-by=", conf)
+            if apt_root.name == "apt-snapshot":
+                self.assertIn("snapshot.ubuntu.com", conf)
+                (apt_root / "cache" / "stale_1.0_all.deb").write_bytes(b"unused")
+                raise builder.AptFailure(args, 100, "503 Service Unavailable")
+            self.assertIn("https://archive.ubuntu.com/ubuntu/", conf)
+            self.assertNotIn("trusted=yes", conf)
+            if args == ("update",):
+                for pocket in ("jammy", "jammy-updates", "jammy-security"):
+                    (apt_root / "lists" / ("mock_dists_"+pocket+"_InRelease")).write_text(pocket)
+            if "--download-only" in args:
+                self.assertNotIn("jq", args)
+                (apt_root / "cache" / self.package).write_bytes(b"verified fixture")
+            return ""
+
+        with (patch.object(builder, "KEYRING", baseline), patch.object(builder, "apt", fake),
+              patch.object(builder.subprocess, "check_output", return_value="Package: docker.io")):
+            strict = self.root/"strict"
+            strict.mkdir()
+            with self.assertRaises(builder.AptFailure):
+                builder.packages(strict, baseline, "jammy", source, "docker")
+            self.assertFalse((strict/"apt-archive").exists())
+            repo, metadata = builder.packages(self.root, baseline, "jammy", source, "docker", allow_archive=True)
+            self.assertEqual(metadata["format"], 2)
+            self.assertNotIn("apt_snapshot", metadata)
+            self.assertEqual(set(p.name for p in repo.iterdir()), {self.package, "Packages"})
+            self.assertEqual(seen[-1][0], "apt-archive")
+        with patch.object(builder, "signed_packages", side_effect=builder.AptFailure(("update",), 100, "NO_PUBKEY")) as call:
+            with self.assertRaises(builder.AptFailure):
+                builder.packages(self.root, baseline, "jammy", source, "docker", allow_archive=True)
+            self.assertEqual(call.call_count, 1)
+
     def test_outer_digest_verified_before_writing(self):
         arc, dest = self.bundle()
         with self.assertRaisesRegex(ValueError, "SHA-256"):

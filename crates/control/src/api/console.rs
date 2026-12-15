@@ -100,12 +100,21 @@ pub fn routes() -> Router {
         )
         .route(
             "/console/app.css",
-            get(|| async { asset("text/css; charset=utf-8", include_str!("console.css")) }),
+            get(|| async { asset("text/css; charset=utf-8", concat!(include_str!("console.css"),"\n",include_str!("console_workbench.css"))) }),
         )
         .route(
             "/console/app.js",
             get(move || async move { asset(javascript, include_str!("console.js")) }),
         )
+        .route("/console/configs.js",get(move||async move{asset(javascript,include_str!("console_configs.js"))}))
+        .route("/console/source.js",get(move||async move{asset(javascript,include_str!("console_source.js"))}))
+        .route("/console/desk.js",get(move||async move{asset(javascript,include_str!("console_desk.js"))}))
+        .route("/console/workbench.js",get(move||async move{asset(javascript,include_str!("console_workbench.js"))}))
+        .route("/console/navigation.js",get(move||async move{asset(javascript,include_str!("console_navigation.js"))}))
+        .route("/console/launch.js",get(move||async move{asset(javascript,include_str!("console_launch.js"))}))
+        .route("/console/explorer.js",get(move||async move{asset(javascript,include_str!("console_explorer.js"))}))
+        .route("/console/agent.js",get(move||async move{asset(javascript,include_str!("console_agent.js"))}))
+        .route("/console/operations.js",get(move||async move{asset(javascript,include_str!("console_operations.js"))}))
         .route("/console/preview.html",get(||async{
             let mut page=asset("text/html; charset=utf-8",include_str!("console_preview.html"));
             page.headers_mut().insert(axum::http::header::CONTENT_SECURITY_POLICY,axum::http::HeaderValue::from_static("default-src 'none'; frame-src 'self' blob:; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"));

@@ -15,6 +15,13 @@ import release_version as release
 import sync_docs
 
 
+def workflow_environment(**overrides):
+    # patch.dict(os.environ) clears and repopulates every native variable.
+    # Windows drops empty values during that cycle, including indexed Git
+    # configuration. Mock the mapping used by this in-process workflow only.
+    return patch.object(os, "environ", {**os.environ, **overrides})
+
+
 class ReleaseCandidate(unittest.TestCase):
     def test_guide_pins_advance_without_rewriting_old_wizard_instructions(self):
         current = sync_docs.source_blocks(release.ROOT)
@@ -168,7 +175,7 @@ sudo() { [[ "$*" == 'bash goldenhoop-install.sh' ]] && printf 'wizard started\n'
         branch = f"release-candidates/v{version}/13-2"
         dispatch = ("gh", "workflow", "run", "release-linux.yml", "--repo", release.REPO,
                     "--ref", branch, "-f", f"version={version}")
-        with patch.dict(os.environ, GITHUB_SHA=base, GITHUB_RUN_ID="13", GITHUB_RUN_ATTEMPT="2"), \
+        with workflow_environment(GITHUB_SHA=base, GITHUB_RUN_ID="13", GITHUB_RUN_ATTEMPT="2"), \
                 patch.object(pipeline, "tag_revision", return_value=None), patch.object(pipeline, "require_main"), \
                 patch.object(pipeline, "api", return_value=[]), patch.object(pipeline, "prepare", return_value=[]), \
                 patch.object(pipeline, "run") as run, patch.object(pipeline, "summary") as summary, \
@@ -230,7 +237,7 @@ class AcceptanceBinding(unittest.TestCase):
         self.sleep = self.enterContext(patch("release_pipeline.time.sleep"))
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.output = folder / "output"
-        self.enterContext(patch.dict(os.environ, GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_ACTOR="maintainer",
+        self.enterContext(workflow_environment(GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_ACTOR="maintainer",
                                      GITHUB_OUTPUT=str(self.output), GITHUB_STEP_SUMMARY=str(folder / "summary")))
 
     def set_version(self, version):
@@ -239,7 +246,7 @@ class AcceptanceBinding(unittest.TestCase):
         self.origin["display_title"] = f"Release v{version}"
 
     def decisions(self, *, auto=False, signed=False):
-        with patch.dict(os.environ, GITHUB_ACTOR=pipeline.BOT if auto else "maintainer"):
+        with workflow_environment(GITHUB_ACTOR=pipeline.BOT if auto else "maintainer"):
             self.output.write_text("", encoding="utf-8")
             pipeline.route("17", self.version, signed)
             values = dict(line.split("=", 1) for line in self.output.read_text(encoding="utf-8").splitlines())

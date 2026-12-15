@@ -27,16 +27,17 @@ fn generation(row: &MetadataRow) -> Result<NonZeroU64, ApiError> {
         .ok_or_else(internal)
 }
 
-fn target_ok(stored: &StoredSandbox, id: Uuid) -> Result<(), ApiError> {
+fn target_ok(stored: &StoredSandbox, id: Uuid, active_display: bool) -> Result<(), ApiError> {
     let sandbox = &stored.sandbox;
-    if sandbox.profile != "local-firecracker"
+    let container = sandbox.profile == "kubernetes-gvisor" && active_display;
+    if (!container && sandbox.profile != "local-firecracker")
         || stored.request.profile != sandbox.profile
         || stored.request.network != NetworkPolicy::default()
         || !stored.request.volumes.is_empty()
     {
         return Err(ApiError::new(
             ErrorCode::UnsupportedCapability,
-            "a desktop requires the local Firecracker profile without guest networking or volumes",
+            "desktop requires a verified native or graphical sandbox without guest networking or volumes",
         ));
     }
     if stored
@@ -47,7 +48,11 @@ fn target_ok(stored: &StoredSandbox, id: Uuid) -> Result<(), ApiError> {
             [
                 Capability::Commands,
                 Capability::Files,
-                Capability::MemorySnapshot,
+                if container {
+                    Capability::ShellSessions
+                } else {
+                    Capability::MemorySnapshot
+                },
             ]
             .iter()
             .any(|required| !allowed.contains(required))
@@ -91,6 +96,9 @@ async fn live<'e>(
     }
     let row = sqlx::query(
         "SELECT g.generation,b.*,
+            EXISTS(SELECT 1 FROM meta m JOIN executions e ON e.id=m.value
+                    JOIN sessions se ON se.execution_id=e.id WHERE m.key='workbench.display.'||b.id
+                    AND e.sandbox_id=b.id AND e.state='running' AND e.cancel_requested=0) AS active_display,
             EXISTS(SELECT 1 FROM snapshots s WHERE s.source_sandbox_id=b.id AND s.source_fenced=1) AS fenced,
             (g.generation>1 AND NOT EXISTS(SELECT 1 FROM snapshot_restorations r
                 WHERE r.snapshot_id=g.snapshot_id AND r.target_id=b.id AND r.active=1
@@ -103,7 +111,11 @@ async fn live<'e>(
     if !resources.permits(sandbox_id) {
         return Err(denied());
     }
-    target_ok(&sandbox_row(&row)?, sandbox_id)?;
+    target_ok(
+        &sandbox_row(&row)?,
+        sandbox_id,
+        row.try_get::<DbFlag, _>("active_display").map_err(db)?.0,
+    )?;
     if row.try_get::<DbFlag, _>("fenced").map_err(db)?.0
         || row.try_get::<DbFlag, _>("lost_restore").map_err(db)?.0
     {
@@ -145,7 +157,12 @@ impl Store {
     ) -> Result<WorkspaceDesktop, ApiError> {
         let mut tx = self.begin_write().await?;
         let stored = isolated::source(&mut tx, sandbox_id).await?;
-        target_ok(&stored, sandbox_id)?;
+        let container = if stored.sandbox.profile == "kubernetes-gvisor" {
+            active_display(&mut *tx, sandbox_id).await?
+        } else {
+            false
+        };
+        target_ok(&stored, sandbox_id, container)?;
         if stored.handle.as_ref() != Some(verified_handle) {
             return Err(ApiError::new(
                 ErrorCode::Conflict,
@@ -273,5 +290,71 @@ impl Store {
             return Err(stale());
         }
         Ok(bound)
+    }
+}
+
+async fn active_display<'e>(
+    executor: impl sqlx::Executor<'e, Database = MetadataDb>,
+    sid: Uuid,
+) -> Result<bool, ApiError> {
+    let DbFlag(active)=sqlx::query_scalar("SELECT EXISTS(
+        SELECT 1 FROM meta m JOIN executions e ON e.id=m.value JOIN sessions s ON s.execution_id=e.id
+        WHERE m.key='workbench.display.'||$1 AND e.sandbox_id=$1
+        AND e.state='running' AND e.cancel_requested=0)")
+        .bind(sid.to_string()).fetch_one(executor).await.map_err(db)?;
+    Ok(active)
+}
+
+impl Store {
+    /// Allow attachment only to a running display process launched by the
+    /// control plane from the operator's exact image. This does not authorize
+    /// hibernation and does not replace the worker's RFB handshake.
+    pub async fn bind_display_session(
+        &self,
+        sid: Uuid,
+        execution: Uuid,
+        image: &str,
+    ) -> Result<(), ApiError> {
+        self.development_catalog()?;
+        let mut tx = self.begin_write().await?;
+        let stored = isolated::source(&mut tx, sid).await?;
+        if stored.sandbox.profile != "kubernetes-gvisor" || stored.sandbox.image != image {
+            return Err(unavailable());
+        }
+        target_ok(&stored, sid, true)?;
+        let spec:String=sqlx::query_scalar(
+            "SELECT s.spec FROM sessions s JOIN executions e ON s.execution_id=e.id WHERE e.id=$1 AND e.sandbox_id=$2
+             AND e.state='running' AND e.cancel_requested=0"
+        ).bind(execution.to_string()).bind(sid.to_string()).fetch_optional(&mut *tx).await.map_err(db)?.ok_or_else(unavailable)?;
+        let spec: SessionSpec = decode(&spec)?;
+        if !matches!(spec.command.argv.as_slice(),[..,exe,serve,size,res] if exe=="/usr/local/bin/goldenhoop-desktop" && serve=="serve" && size=="--size" && matches!(res.as_str(),"1024x768"|"1280x720"|"1600x900"))
+        {
+            return Err(unavailable());
+        }
+        let key = format!("workbench.display.{sid}");
+        sqlx::query("INSERT INTO meta(key,value) VALUES($1,$2) ON CONFLICT(key) DO NOTHING")
+            .bind(&key)
+            .bind(execution.to_string())
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        let original: String = sqlx::query_scalar("SELECT value FROM meta WHERE key=$1")
+            .bind(key)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db)?;
+        if original != execution.to_string() {
+            return Err(stale());
+        }
+        tx.commit().await.map_err(db)
+    }
+
+    /// Require the currently active, uncancelled graphical session before
+    /// opening a loopback display stream from a container.
+    pub async fn require_display_session(&self, sid: Uuid) -> Result<(), ApiError> {
+        if !active_display(&self.pool, sid).await? {
+            return Err(unavailable());
+        }
+        Ok(())
     }
 }

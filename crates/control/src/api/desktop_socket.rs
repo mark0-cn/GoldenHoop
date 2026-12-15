@@ -48,7 +48,7 @@ async fn current(
         .is_ok_and(|b| b == binding)
         && app
             .store
-            .worker_for_profile("local-firecracker")
+            .worker_for_sandbox(binding.sandbox_id)
             .await
             .is_ok_and(|w| w.id == worker_id)
 }
@@ -110,12 +110,16 @@ pub(super) async fn connect(
     app.desktop_browser
         .as_ref()
         .ok_or_else(super::desktop::unavailable)?;
-    let worker = app.store.worker_for_profile("local-firecracker").await?;
+    let worker = app.store.worker_for_sandbox(binding.sandbox_id).await?;
     if !worker.profiles.iter().any(|p| {
-        p.id == "local-firecracker"
+        (p.id == "local-firecracker"
             && p.placement == Placement::Local
             && p.isolation == Isolation::Firecracker
-            && require_capability(p, Capability::MemorySnapshot).is_ok()
+            && require_capability(p, Capability::MemorySnapshot).is_ok())
+            || (p.id == "kubernetes-gvisor"
+                && p.placement == Placement::Kubernetes
+                && p.isolation == Isolation::Gvisor
+                && require_capability(p, Capability::ShellSessions).is_ok())
     }) {
         return Err(super::desktop::unavailable().into());
     }

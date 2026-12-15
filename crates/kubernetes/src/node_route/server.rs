@@ -29,6 +29,7 @@ use crate::{
     reservation::native_id,
 };
 
+mod agent_slots;
 const CONCURRENCY: usize = 8;
 
 /// The trusted worker owns one node identity, one installation and one CRI
@@ -42,7 +43,7 @@ struct WorkerConfig {
     socket: PathBuf,
     controller_pins: BTreeSet<[u8; 32]>,
     active: Semaphore,
-    active_agents: Semaphore,
+    active_agents: agent_slots::Slots,
     #[cfg(target_arch = "x86_64")]
     kata: Option<KataNodeConfiguration>,
     #[cfg(target_arch = "x86_64")]
@@ -73,7 +74,7 @@ impl NodeWorker {
             socket,
             controller_pins,
             active: Semaphore::new(CONCURRENCY),
-            active_agents: Semaphore::new(2),
+            active_agents: agent_slots::Slots::new(),
             #[cfg(target_arch = "x86_64")]
             kata: None,
             #[cfg(target_arch = "x86_64")]
@@ -632,12 +633,12 @@ impl NodeWorker {
                 "unsupported Kata supervisor request",
             ));
         }
-        drop(typed);
         let config = &self.0;
-        let _slot = config
-            .active_agents
-            .try_acquire()
-            .map_err(|_| Status::resource_exhausted("agent request limit in use"))?;
+        let lane = agent_slots::Lane::for_request(&typed, input.payload.len());
+        drop(typed);
+        // Validate the original live placement after waiting for admission.
+        // A queued request may outlive the workload it was intended for.
+        let _slot = config.active_agents.admit(lane).await?;
         let endpoint = timeout(PLACEMENT_BUDGET, async {
             if input.require_kata {
                 #[cfg(target_arch = "x86_64")]

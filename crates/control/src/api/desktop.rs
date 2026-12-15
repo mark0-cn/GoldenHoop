@@ -15,7 +15,7 @@ pub(crate) const EXCHANGE_PATH: &str = "/v1/workspaces/{id}/desktop/{generation}
 #[utoipa::path(
     get, path = "/v1/workspaces/{id}/desktop", operation_id = "getWorkspaceDesktop",
     summary = "Read the active desktop binding",
-    description = "Requires Read on the original workspace sandbox and its current sandbox. Only explicitly provisioned local-firecracker desktops have a binding. This describes the attachment protocol, not gateway availability.",
+    description = "Requires Read on the original workspace sandbox and its current sandbox. Only explicitly provisioned and verified desktops have a binding. This describes the attachment protocol, not gateway availability.",
     params(("id" = Uuid, Path, description = "Stable workspace ID")),
     responses((status = 200, description = "Current binding", body = WorkspaceDesktop),
         (status = 404, description = "Workspace has no desktop binding", body = ApiError),
@@ -31,7 +31,7 @@ pub(super) async fn metadata(
 #[utoipa::path(
     post, path = "/v1/sandboxes/{id}/desktop", operation_id = "enrollWorkspaceDesktop",
     summary = "Enroll an existing running desktop sandbox",
-    description = "Requires installation-wide Write and Execute. Supply no query parameters or body. The worker checks the configured desktop image, current Firecracker incarnation, and live RFB service before registering the sandbox as a workspace.",
+    description = "Requires installation-wide Write and Execute. Supply no query parameters or body. The worker verifies the current runtime handle, authorized display and live RFB handshake.",
     params(("id" = Uuid, Path, description = "Original, running local-firecracker sandbox")),
     responses((status = 200, description = "Verified desktop binding", body = WorkspaceDesktop),
         (status = "default", description = "Sandbox cannot be enrolled or access denied", body = ApiError))
@@ -51,7 +51,7 @@ pub(super) async fn enroll(
         .into());
     }
     app.desktop_browser.as_ref().ok_or_else(unavailable)?;
-    let worker = app.store.worker_for_profile("local-firecracker").await?;
+    let worker = app.store.worker_for_sandbox(id).await?;
     let verified: WorkspaceDesktop = call_selected(
         &app,
         &worker,

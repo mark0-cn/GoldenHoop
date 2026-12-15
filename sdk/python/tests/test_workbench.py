@@ -1,0 +1,120 @@
+"""Verify both clients use the current generation, not the last physical ID."""
+import json
+from unittest import TestCase, IsolatedAsyncioTestCase
+from uuid import uuid4
+
+import httpx
+
+from goldenhoop import Client, AsyncClient, ProtocolError
+
+URL = "https://test.invalid/tenant/"
+TOKEN = "fake-workbench-test-token-00000000000000000"
+
+
+def binding():
+    return dict(id=str(uuid4()), sandbox_id=str(uuid4()), desktop_workspace_id=None, generation=3,
+                name="project", environment="python", desktop=False, persistence="files", state="running",
+                startup_execution=None)
+
+
+def dispatch(row, req):
+    assert str(req.url).startswith(URL + "v1/")
+    path = req.url.path.split("/v1/")[1]
+    payload = json.loads(req.content) if req.content else None
+    if path == "sandboxes/launch":
+        assert req.method == "POST" and req.headers["idempotency-key"] == "same"
+        assert payload == dict(environment="python", persistence="files")
+        return httpx.Response(201, json=row)
+    if path == "sandbox-inventory":
+        return httpx.Response(200, json={"items": [{"binding": row}]})
+    prefix = "sandboxes/" + row["id"]
+    if path == prefix + "/binding":
+        return httpx.Response(200, json=row)
+    assert payload["sandbox_id"] == row["sandbox_id"] and payload["generation"] == row["generation"]
+    if path == prefix + "/variables":
+        assert req.method == "PUT" and payload["expected_revision"] == 4
+        return httpx.Response(200, json=dict(payload, id=row["id"], settings_revision=5))
+    assert path == prefix + "/lifecycle" and req.method == "POST"
+    if payload["action"] == "delete":
+        assert payload["discard_unsaved"] is True
+        return httpx.Response(204)
+    return httpx.Response(200, json=dict(row, state="stopped", sandbox_id=None))
+
+
+class Workbench(TestCase):
+    def test_generation_fenced_actions(self):
+        row = binding()
+        with Client(URL, TOKEN) as c:
+            c._http.close()
+            c._http = httpx.Client(base_url=URL, transport=httpx.MockTransport(lambda req: dispatch(row, req)))
+            self.assertEqual(c.launch_sandbox("python", persistence="files", key="same"), row)
+            self.assertEqual(c.sandbox_inventory()["items"][0]["binding"], row)
+            self.assertEqual(c.sandbox_binding(row["id"]), row)
+            self.assertEqual(c.set_sandbox_variables(row, {"A": "1"}, expected_revision=4)["settings_revision"], 5)
+            self.assertIsNone(c.sandbox_action(row, "close")["sandbox_id"])
+            with self.assertRaises(ValueError):
+                c.sandbox_action(row, "delete")
+            self.assertIsNone(c.sandbox_action(row, "delete", discard_unsaved=True))
+
+    def test_do_not_follow_inconsistent_runs(self):
+        row = binding()
+        with Client(URL, TOKEN) as c:
+            for changes in ({"id": str(uuid4())}, {"generation": True}, {"sandbox_id": None},
+                            {"generation": -1}, {"desktop_workspace_id": str(uuid4())}):
+                c._request = lambda *args, **kwargs: dict(row, **changes)
+                with self.assertRaises(ProtocolError):
+                    c.sandbox_binding(row["id"])
+            c._request = lambda *args, **kwargs: dict(row, sandbox_id=str(uuid4()))
+            with self.assertRaises(ProtocolError):
+                c.sandbox_action(row, "save")
+
+
+class AsyncWorkbench(IsolatedAsyncioTestCase):
+    async def test_async_same_protocol(self):
+        row = binding()
+        async with AsyncClient(URL, TOKEN) as c:
+            await c._http.aclose()
+            c._http = httpx.AsyncClient(base_url=URL, transport=httpx.MockTransport(lambda req: dispatch(row, req)))
+            self.assertEqual(await c.launch_sandbox("python", key="same", persistence="files"), row)
+            self.assertEqual(await c.sandbox_binding(row["id"]), row)
+            self.assertEqual((await c.set_sandbox_variables(row, {"B": "1"}, expected_revision=4))["settings_revision"], 5)
+            self.assertEqual((await c.sandbox_action(row, "close"))["state"], "stopped")
+
+class ManagedHandle(TestCase):
+    def test_managed_options_and_generation_guard(self):
+        from goldenhoop import Sandbox
+        from unittest.mock import Mock
+        c = Mock()
+        row = binding()
+        c.launch_sandbox.return_value = row
+        s = Sandbox.create("python", client=c, key="stable", persistent=True, cpu=1.5, memory="2GiB", disk="1024MiB")
+        c.launch_sandbox.assert_called_once_with("python", key="stable", persistence="files", cpu_millis=1500,
+                                                memory_mib=2048, workspace_mib=1024)
+        self.assertEqual(s.id, row["id"])
+        c.sandbox_binding.return_value = row
+        s.files.upload("pkg/index.py", b"pass")
+        c.upload_file.assert_called_once_with(row["sandbox_id"], "project/pkg/index.py", b"pass")
+        with self.assertRaises(ValueError):
+            s.files.download("../outside")
+        c.sandbox_binding.return_value = dict(row, generation=4, sandbox_id=str(uuid4()))
+        with self.assertRaises(ProtocolError):
+            s.exec(["python", "--version"])
+        c.run.assert_not_called()
+        with self.assertRaises(ValueError):
+            s.delete()
+        s.close()
+        c.sandbox_action.assert_not_called()
+
+    def test_clone_with_checked_revision(self):
+        from goldenhoop import Sandbox
+        from unittest.mock import Mock
+        c = Mock()
+        row = binding()
+        c.sandbox_binding.return_value = row
+        handle = Sandbox.connect(row["id"], client=c)
+        saved = dict(version=7, sha256="3" * 64)
+        c.sandbox_versions.return_value = {"version": 7, "items": [saved]}
+        c.clone_sandbox.return_value = dict(row, id=str(uuid4()), name="new", sandbox_id=None, state="stopped")
+        copy = handle.clone("new", key="stable")
+        self.assertNotEqual(copy.id, row["id"])
+        c.clone_sandbox.assert_called_once_with(row["id"], "new", saved, key="stable")

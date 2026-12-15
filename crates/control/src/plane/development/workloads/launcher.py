@@ -3,7 +3,9 @@
 The sandbox has no external network interface. Both sockets stay on loopback.
 Only the authenticated gateway decides which destinations are eligible.
 """
+import errno
 import os
+import time
 import select
 import socket
 import sys
@@ -54,13 +56,40 @@ def serve(app, control):
 
 
 if __name__ == "__main__":
-    app_socket = listener(31808)
-    control_socket = listener(31809)
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"):
+        os.environ[name] = "http://127.0.0.1:31808"
+    for name in ("NO_PROXY", "no_proxy"):
+        os.environ[name] = "localhost,127.0.0.1,::1"
+    # Concurrent terminals in the same sandbox share the same workspace
+    # policy. Each process group can take the relay over after the first exits.
+    def bind_pair():
+        app = listener(31808)
+        try:
+            return app, listener(31809)
+        except BaseException:
+            app.close()
+            raise
+
+    try:
+        pair = bind_pair()
+    except OSError as e:
+        if e.errno != errno.EADDRINUSE:
+            raise
+        pair = None
     if os.fork() == 0:
         try:
-            serve(app_socket, control_socket)
+            while pair is None and os.getppid() != 1:
+                try:
+                    pair = bind_pair()
+                except OSError as e:
+                    if e.errno != errno.EADDRINUSE:
+                        raise
+                    time.sleep(.15)
+            if pair is not None:
+                serve(*pair)
         finally:
             os._exit(0)
-    app_socket.close()
-    control_socket.close()
+    if pair is not None:
+        for sock in pair:
+            sock.close()
     os.execvp(sys.argv[1], sys.argv[1:])

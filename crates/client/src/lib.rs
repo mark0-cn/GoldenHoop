@@ -88,6 +88,7 @@ pub use goldenhoop_credentials::{
 };
 mod development;
 mod jobs;
+mod workbench;
 pub use development::DevSession;
 mod sessions;
 mod snapshots;
@@ -316,7 +317,7 @@ impl Client {
         };
         Ok(Self(Arc::new(Inner {
             http: build(30)?,
-            development: build(320)?,
+            development: build(430)?,
             base,
             authorization: bearer,
         })))
@@ -343,7 +344,10 @@ impl Client {
         }
         let url = self.url(path)?;
         for attempt in 0..3 {
-            let dev = path.starts_with("v1/dev-workspaces");
+            let dev = path.starts_with("v1/dev-workspaces")
+                || path == "v1/sandboxes/launch"
+                || path.ends_with("/lifecycle")
+                || path.ends_with("/clone");
             let http = if dev {
                 &self.0.development
             } else {
@@ -351,7 +355,7 @@ impl Client {
             };
             let mut request = http
                 .request(method.clone(), url.clone())
-                .timeout(Duration::from_secs(if dev { 320 } else { 30 }));
+                .timeout(Duration::from_secs(if dev { 430 } else { 30 }));
             if let Some(body) = &body {
                 request = request.json(body);
             }

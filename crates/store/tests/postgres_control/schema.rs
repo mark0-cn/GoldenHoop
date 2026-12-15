@@ -37,7 +37,7 @@ pub(super) async fn check_shared_guards(pool: &PgPool, sandbox: Uuid) {
     .fetch_one(&mut *tx)
     .await
     .unwrap();
-    assert_eq!(structure, (55, 64)); // Includes development workspaces and their immutable revisions.
+    assert_eq!(structure, (58, 64)); // Includes workspaces, preset history and sealed service connections.
     let nested = r#"{"argv":["echo","你好"],"timeout_seconds":12}"#;
     let extract: (String, String, bool) = sqlx::query_as(
         "SELECT json_extract($1,'$.definition.startup'),json_type($1,'$.definition.startup'),json_valid($1)",

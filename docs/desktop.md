@@ -10,7 +10,7 @@ The desktop runs on a Linux server. From Windows, you can edit a document, run p
 
 ## Connect from Windows
 
-Open the [private HTTPS console](interactive-installation.md#lan-access) in your browser. With unified login, one administrator token covers the selected desktop and sandbox services. Select **Cloud desktops → Create desktop**, choose a resolution and an idle policy, then start the desktop. Use **Connect** when the status shows **Running**. New desktops open without an editor window. Resuming a desktop brings back the windows you left open.
+Open the [private HTTPS console](interactive-installation.md#lan-access) in your browser. On a shared installation choose **Sandboxes → New sandbox → Graphical desktop**. Choose resolution and idle hibernation, then open the desktop. To keep the terminal and graphical tools in a single development environment, select a [compatible image and enable its display](agent-workspaces.md#project-work). A file-backed project saves its files. Only a memory desktop preserves running windows. For a standalone desktop service, use its desktop creation screen. New desktops open without an editor window. Resuming a desktop brings back the windows you left open.
 
 The default policy allows up to two local VMs, shared with Firecracker command sandboxes and prebooted VMs. Check the status and expiry of other sandboxes on this page if capacity is occupied. Each running desktop supports up to four viewers. In one browser profile, the newest tab takes input and the others become view-only. Close all viewers before hibernating.
 

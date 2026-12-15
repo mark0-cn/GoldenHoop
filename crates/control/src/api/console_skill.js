@@ -1,6 +1,22 @@
 // The endpoint and grant belong to the current connection. No credentials,
 // workspace identifiers or private URL parameters go into the public skill.
-import {element,group} from "./ui.js";
+import {element,group,select} from "./ui.js";
+
+const periods=[[24,"每天"],[6,"每 6 小时"],[12,"每 12 小时"],[72,"每 3 天"],[168,"每周"]];
+let hours=24;
+export function checkAdvice(){
+  return "每 "+hours+" 小时检查更新，错过时下次补查。发现差异先提醒我，保留本地修改。";
+}
+async function published(entry){
+  try{
+    const r=await fetch(new URL("manifest.json",entry),{credentials:"omit",redirect:"error",cache:"no-store",referrerPolicy:"no-referrer",signal:AbortSignal.timeout(6000)});
+    if(!r.ok)return null;
+    const data=await r.json();
+    if(data?.name!=="goldenhoop"||data.schema_version!==1||typeof data.version!=="string"||
+       !/^[a-f0-9]{64}$/.test(data.sha256)||!Array.isArray(data.files))return null;
+    return data;
+  }catch{return null}
+}
 
 export function skillLink() {
   const link=element("a","让 Agent 使用 GoldenHoop →","skill-link");
@@ -13,28 +29,44 @@ const reasons={permission_denied:"权限不足",unsupported:"未启用",quota_fu
 
 export async function skillView({health,profiles,request,copyButton,environmentNames}) {
   const entry=new URL("skills/goldenhoop/SKILL.md",location.origin+location.pathname);
-  const prompt="请帮我安装并启用 GoldenHoop Skill（"+entry.href+"），按清单核对完整技能包，连接对应的已有服务。先做只读自检，告诉我可用的任务和限制。";
-  const copy=copyButton("复制安装提示",prompt);
-  copy.className="primary";
+  const prompt=()=>"请帮我安装并启用 GoldenHoop Skill（"+entry.href+"）。校验完整技能包，只读检查可用权限。"+checkAdvice();
+  const choice=select("更新检查频率",periods);
+  choice.input.value=String(hours);
+  const message=element("p","","skill-prompt");
+  const copy=group("actions");
+  const updates=group("actions");
+  const render=()=>{
+    message.textContent=prompt();
+    const send=copyButton("复制安装提示",message.textContent);send.className="primary";copy.replaceChildren(send);
+    const text="请检查已安装的 GoldenHoop Skill（"+entry.href+"）是否有更新。先核对同源清单与文件摘要，若旧版没有检查脚本，请提示我更新完整技能包。"+checkAdvice();
+    updates.replaceChildren(copyButton("复制检查提示",text),copyButton("复制常驻检查命令","python -B scripts/updates.py --watch --interval-hours "+hours));
+  };
+  choice.input.onchange=()=>{hours=Number(choice.input.value);render()};
+  render();
   function link(title,file) {
     const a=element("a",title,"skill-link");
     a.href=new URL(file,entry).href;
     a.target="_blank";a.rel="noopener noreferrer";
     return a;
   }
-  const intro=group("box skill-intro",group("section-title",element("h2","让 Agent 使用 GoldenHoop"),copy),
-    element("p","把下面这句话发给支持 Skill 的 Agent。安装只需要读取公开文件，不会创建沙箱。"),
-    element("p",prompt,"skill-prompt"),group("actions",copyButton("复制 Skill 地址",entry.href),
-      link("下载完整技能包","bundle.tar"),link("查看 SKILL.md","SKILL.md"),link("校验清单","manifest.json")),
-    element("small","授权时请通过 Agent 的私密配置提供 API 密钥。复制内容不含令牌。"));
+  const intro=group("box skill-intro skill-install",group("section-title",element("h2","让 Agent 使用 GoldenHoop"),copy),
+    element("small","复制给支持 Skill 的 Agent。安装不会创建沙箱，API 密钥请单独配置。"),
+    message,group("actions",copyButton("复制 Skill 地址",entry.href),
+      link("下载完整技能包","bundle.tar"),link("查看 SKILL.md","SKILL.md"),link("校验清单","manifest.json")));
+  const current=health.shared_control?await published(entry):null;
+  const edition=current?"服务端 v"+current.version+" · "+current.sha256.slice(0,12):"服务端版本以校验清单为准";
+  const schedule=group("wb-stack skill-update",group("section-title",element("strong","定期检查更新"),element("small",edition)),
+    group("row",choice.label,updates),
+    element("small","选择频率后，把提示发给 Agent。已有安装选「复制检查提示」。需要按时检查，请在技能目录运行常驻命令。检查无需密钥，也不会自动覆盖。"));
+  intro.append(schedule);
   const report=await request("v1/capabilities").catch(error=>{
     if (error.status===401 || error.name==="AbortError") throw error;
     return null;
   });
   const connect=element("details","","workspace-history");
   const keys=element("a","管理 API 密钥","skill-link");
-  keys.href="#keys";
-  connect.append(element("summary","接入方式与自检"),group("box skill-intro",
+  keys.href="#keys";keys.hidden=report?.administrator!==true;
+  connect.append(element("summary","连接 Codex、Claude Code、SDK 与自检"),group("box skill-intro",
     element("p","按任务选择 MCP、命令行或 SDK。浏览器无法读取另一台设备的 Agent 配置。首次接入请让 Agent 运行只读自检。"),
     group("actions",link("Python","references/python-sdk.md"),link("Rust","references/rust-sdk.md"),
       link("TypeScript","references/typescript-sdk.md"),link("MCP 与 CLI","references/mcp.md"),link("HTTP","references/http.md")),
@@ -57,7 +89,7 @@ export async function skillView({health,profiles,request,copyButton,environmentN
     const checks=required.map(k=>actions.get(k));
     const failed=checks.find(a=>!a?.ready);
     const reason=checks.some(a=>a?.authorized===false)?"permission_denied":
-      !health.worker_ready || !fresh.size?"service_unavailable":
+      !fresh.size?"service_unavailable":
       checks.includes(undefined)?"unverified":failed?.reason || (!available?"unsupported":"");
     const card=group("skill-item",group("section-title",element("h3",title),
         element("span",reason?(reasons[reason]||"暂不可用"):"支持","badge "+(reason?"":"good"))),
@@ -79,9 +111,17 @@ export async function skillView({health,profiles,request,copyButton,environmentN
   add("并行任务","批量启动沙箱，逐项检查结果和清理。","分别测试两个版本，比较运行结果。",["batch","sandbox_exec"]);
   add("保存制品","保留运行结果，之后可以独立取回。","把本次构建报告保存为制品。",["artifacts"]);
   add("任务中心","在已有沙箱中定时执行，检查结果或取消后续任务。","每隔五分钟检查一次构建结果，共检查三次。",["job_submit","job_list"]);
-  add("远程开发","在开发工作区编辑、编译和测试，保存项目与依赖缓存。","用 GoldenHoop 开发这个项目，只在远程运行和安装依赖。先确认同步范围和网络权限，完成后保存版本。",["dev_workspace"]);
+  add("远程开发","在沙箱中编辑、编译和测试，保存项目与依赖缓存。","用 GoldenHoop 开发这个项目，只在远程运行和安装依赖。先确认同步范围和网络权限，完成后保存版本。",["dev_workspace"]);
   add("交互预览","在独立页面操作应用，支持表单和 WebSocket。","帮我打开沙箱 8000 端口的交互预览。",["interactive_preview"]);
   add("内存副本","管理员确认后，从同一休眠状态创建独立副本。","确认工作负载可安全重复执行后，为我的休眠桌面创建两个副本。",["memory_fork"]);
+  if(actions.has("sandbox_launch")){
+    add("统一沙箱","选择环境、保存方式和联网范围，以固定 ID 继续上次工作。","打开我的 Python 项目，确认上次保存的版本。",["sandbox_launch"]);
+    add("开启桌面","在支持的开发环境中开启图形界面，与终端共用文件。","在当前沙箱开启桌面，保留正在运行的程序。",["development_desktop"]);
+    add("环境变量","调整普通变量，对新命令生效。","将沙箱的 RUST_LOG 改为 warn，再用新命令验证。",["workspace_variables"]);
+    add("工作目录扩容","对支持在线扩容的环境，先确认容量和可选范围。","检查这个项目可用的工作目录容量。",["workspace_resize"]);
+    add("个人与团队模板","按版本使用已审阅的配置，启动前核对命令。","列出已授权的模板，先不要启动。",["workspace_presets"]);
+    add("服务凭据","仅使用已授权的服务代理，密钥留在后台。","检查我能使用的服务名称和请求范围。",["service_connections"]);
+  }
   add("只读预览","创建最长十分钟的只读首页链接。","打开当前沙箱中 8000 端口的首页预览。",["preview_link"]);
   add("代码上下文","在同一内核执行多段代码。","把上一步的变量用于下一段计算。",["code_context"]);
   add("磁盘快照","保存可复用的系统磁盘。","把我的沙箱保存为快照。",["snapshot"]);

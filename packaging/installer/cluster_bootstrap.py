@@ -1512,7 +1512,8 @@ def install_desktop_manager(plan, state, assets, installation, image):
     settings = state / "control.json"
     keep(settings, serial({"installation":installation, "public_ip":plan["host"]["address"],
                            "images":{"kubernetes-gvisor":image,"local-firecracker":vm["image"]},
-                           "catalog":plan.get("environments",{})}) + b"\n")
+                           "catalog":plan.get("environments",{}),
+                           "desktop_environments":plan.get("desktop_environments",[])}) + b"\n")
     return {"controlConfig":str(settings), **{k:node[k] for k in
             ("desktopPlacement","desktopAssets","firecrackerConfig")}}
 
@@ -1601,6 +1602,14 @@ def install_service(kube, config, plan, state, source, assets, owner, dependenci
     private = {k: v for k, v in spec.items() if k != "journalUrlFile"}
     if plan.get("shared_control"):
         private.update(install_desktop_manager(plan, state, assets, instance, agent))
+        # First install only. Recovery must never replace the key protecting
+        # previously written service connections with an unrelated new one.
+        key = state / "service-connections.key"
+        if not os.path.lexists(key):
+            require(not service.exists(), "Service credential key missing from the existing installation")
+            run([daemon, "vault-init", key])
+        require(installed_private_file(key).stat().st_size == 32, "Invalid service credential key")
+        private["credentialKeyFile"] = str(key)
     if plan["mode"] == "k3s" and (not service.exists() or "nodeObserverDir" in read(service)):
         private.update(install_node_observer(kube, state, owner, n, instance, node))
     keep(service, serial({**private, "bind": f"127.0.0.1:{port}", "tokenFile": str(token),
@@ -1632,6 +1641,7 @@ def install_service(kube, config, plan, state, source, assets, owner, dependenci
                "service": unit_name, "worker_ready": True}
     if plan.get("shared_control"):
         receipt["control_plane"] = "shared"
+        receipt["desktop_environments"]=plan.get("desktop_environments",[])
     if plan.get("environments"):
         receipt["environments"] = plan["environments"]
     recovery.checkpoint(c, state, 11)
@@ -1745,6 +1755,12 @@ def read_plan(args):
                 all(isinstance(ref,str) and re.fullmatch(r"[a-z0-9./:_-]{1,255}@sha256:[a-f0-9]{64}",ref)
                     for ref in catalog.values()), "Invalid supervised environment catalog")
         target["environments"] = catalog
+        displays=Path(args.environment_catalog).with_name("desktop-environments.json")
+        if target.get("shared_control") and os.path.lexists(displays):
+            names=read(installed_private_file(displays))
+            require(type(names) is list and all(isinstance(name,str) and name in catalog for name in names)
+                    and len(names)==len(set(names)), "Invalid graphical environment inventory")
+            target["desktop_environments"]=sorted(names)
     stable = {"mode": args.mode, "version": args.version, "namespace": args.namespace,
               "external_storage": external, "offline_storage": bool(args.dependency_dir and not external), **target}
     # Administrator bearer snapshots are used to bind one approval. A later

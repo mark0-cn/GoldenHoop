@@ -1,5 +1,4 @@
 """Read-only self-test. Do not log endpoint credentials or task contents."""
-import hashlib
 import importlib.util
 from pathlib import Path
 import json
@@ -7,6 +6,7 @@ import shutil
 import sys
 from urllib.error import HTTPError
 from discover import discover, read_service
+from updates import changes, validate
 
 
 def main():
@@ -14,20 +14,14 @@ def main():
               "python_sdk_present": bool(importlib.util.find_spec("goldenhoop"))}
     try:
         report = discover()
-        manifest = read_service(manifest=True)
+        manifest = validate(read_service(manifest=True))
         if manifest["schema_version"] != report["schema_version"] or manifest["version"] != report["server_version"]:
             raise ValueError("server and Skill version mismatch")
         root = Path(__file__).resolve().parents[1]
-        changed = []
-        for entry in manifest["files"]:
-            path = (root / entry["path"]).resolve()
-            if not path.is_relative_to(root) or not path.is_file() or path.stat().st_size != entry["bytes"]:
-                changed.append(entry["path"])
-            elif hashlib.sha256(path.read_bytes()).hexdigest() != entry["sha256"]:
-                changed.append(entry["path"])
+        changed = changes(root, manifest)
         result.update(skill_current=not changed, changed_files=changed, bundle_sha256=manifest["sha256"])
         if changed:
-            result["error"] = "Skill update available. Verify the bundle before updating."
+            result["error"] = "Skill files differ from the service. Review local changes and verify the bundle before updating."
         result.update(schema_version=report["schema_version"], server_version=report["server_version"],
                       global_access=report["global_access"], environments=[x["name"] for x in report["environments"]],
                       tasks={x["id"]: x["reason"] or "ready" for x in report["actions"]})

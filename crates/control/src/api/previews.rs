@@ -114,7 +114,10 @@ pub(super) async fn issue(
     ApiPath(sandbox): ApiPath<Uuid>,
     ApiJson(spec): ApiJson<CreatePreviewLink>,
 ) -> Result<(StatusCode, Json<PreviewLink>), HttpError> {
-    if !(1..=600).contains(&spec.ttl_seconds) || spec.port < 1024 {
+    if !(1..=600).contains(&spec.ttl_seconds)
+        || spec.port < 1024
+        || matches!(spec.port, 5900 | 31808 | 31809)
+    {
         return Err(ApiError::new(
             ErrorCode::InvalidRequest,
             "expected an application port and a lifetime of 1..600 seconds",

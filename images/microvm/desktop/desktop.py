@@ -16,6 +16,9 @@ import time
 
 SESSION = Path("/tmp/goldenhoop-desktop")
 DISPLAY = ":1"
+# The supervised development image assigns each interactive session a
+# separate process owner. Only the workspace group spans those users.
+SHARED_DISPLAY = Path("/etc/goldenhoop/interactive-users").is_file()
 
 
 class EditorBufferPending(RuntimeError):
@@ -45,7 +48,7 @@ def banner():
                     listeners.append(local)
     if listeners != ["0100007F:170C"]:
         raise RuntimeError(f"expected VNC only on 127.0.0.1:5900, found {listeners}")
-    with socket.create_connection(("127.0.0.1", 5900), timeout=2) as stream:
+    with socket.create_connection(("127.0.0.1", 5900), timeout=12 if SHARED_DISPLAY else 2) as stream:
         with stream.makefile("rb") as reader:
             data = reader.read(12)
     if not re.fullmatch(rb"RFB [0-9]{3}\.[0-9]{3}\n", data):
@@ -262,6 +265,14 @@ def service_application(listener, apps, log):
 
 def serve(size):
     SESSION.mkdir(mode=0o700)
+    if SHARED_DISPLAY:
+        SESSION.chmod(0o2750)
+        # gVisor's empty /tmp does not have the system X11 sockets directory.
+        x11 = Path("/tmp/.X11-unix")
+        x11.mkdir(exist_ok=True)
+        if x11.is_symlink() or x11.stat().st_uid != os.getuid():
+            raise RuntimeError("untrusted display directory")
+        x11.chmod(0o1777)
     processes = []
     apps = {}
     try:
@@ -288,6 +299,8 @@ def serve(size):
             auth = SESSION / "Xauthority"
             auth.touch(mode=0o600)
             output("xauth", "-f", str(auth), "add", DISPLAY, ".", secrets.token_hex(16))
+            if SHARED_DISPLAY:
+                auth.chmod(0o640)
             launch("dbus-daemon", "--session", "--nofork", "--nopidfile",
                    "--address=" + os.environ["DBUS_SESSION_BUS_ADDRESS"])
             launch("Xvfb", DISPLAY, "-screen", "0", size + "x24", "-nolisten", "tcp",
@@ -305,6 +318,8 @@ def serve(size):
             wait_for(banner)
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
                 listener.bind(str(SESSION / "applications.sock"))
+                if SHARED_DISPLAY:
+                    (SESSION / "applications.sock").chmod(0o660)
                 listener.listen(4)
                 listener.settimeout(.2)
                 print(json.dumps({"ready": True}), flush=True)
@@ -456,12 +471,17 @@ def main():
         elif name != "move":
             pointer.add_argument("button", type=int, choices=(1, 2, 3))
     args = parser.parse_args()
-    if os.getuid() != 1000 or os.geteuid() != 1000:
-        parser.error("run as the guest workload user (UID 1000)")
+    uid = os.getuid()
+    if os.geteuid() != uid or (uid != 1000 and not (SHARED_DISPLAY and 23000 <= uid < 23004 and os.getegid() == 1000)):
+        parser.error("run as a sandbox workload user")
     os.umask(0o077)
     os.environ.update(DISPLAY=DISPLAY, HOME=str(SESSION), XDG_RUNTIME_DIR=str(SESSION),
                       XAUTHORITY=str(SESSION / "Xauthority"), GSETTINGS_BACKEND="memory",
                       DBUS_SESSION_BUS_ADDRESS=f"unix:path={SESSION}/bus", LANG="C.UTF-8")
+    if SHARED_DISPLAY:
+        endpoint = os.environ.get("HTTPS_PROXY")
+        if endpoint == "http://127.0.0.1:31808":
+            APPLICATIONS["chromium"] = tuple("--proxy-server=" + endpoint if v.startswith("--proxy-server=") else v for v in APPLICATIONS["chromium"])
     if args.action == "serve":
         serve(args.size)
     elif args.action == "screenshot":

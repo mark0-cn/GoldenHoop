@@ -46,6 +46,9 @@ impl Store {
         }
         let row = sqlx::query(
             "SELECT b.*,g.generation,g.lifecycle_nonce,g.hibernate_snapshot_id,g.resume_sandbox_id,
+                EXISTS(SELECT 1 FROM meta m JOIN executions e ON e.id=m.value
+                    JOIN sessions se ON se.execution_id=e.id WHERE m.key='workbench.display.'||b.id
+                    AND e.sandbox_id=b.id AND e.state='running' AND e.cancel_requested=0) AS active_display,
                 s.state AS capture_state,op.state AS restore_state,g.discard_operation_id,
                 gc.state AS discard_state,
                 CASE WHEN s.state='unknown' AND s.source_sandbox_id=b.id AND s.dispatched=1
@@ -115,7 +118,7 @@ impl Store {
         } else {
             match (snapshot, capture, target, restore) {
                 (None, None, None, None)
-                    if target_ok(&stored, sandbox_id).is_ok()
+                    if target_ok(&stored, sandbox_id, flag("active_display")?).is_ok()
                         && flag("bound")?
                         && !flag("fenced")? =>
                 {
@@ -254,6 +257,12 @@ impl Store {
         let c = self.desktop_current(id, scope).await?;
         if c.state.generation != generation {
             return Err(stale());
+        }
+        if c.request.profile != "local-firecracker" {
+            return Err(ApiError::new(
+                ErrorCode::UnsupportedCapability,
+                "This sandbox supports project saves, not memory capture",
+            ));
         }
         if c.snapshot.is_some() {
             return Ok(None);
