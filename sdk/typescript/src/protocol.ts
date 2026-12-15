@@ -211,8 +211,10 @@ export type NetworkAction = "deny" | "allow";
 export type NodeMetrics = {
   cpu_millis: number;
   cpu_total_millis: number;
+  desktop_available?: number | null;
   desktop_installation_id?: string | null;
   desktop_limit?: number | null;
+  desktop_reserved?: number | null;
   disk_total_bytes?: number | null;
   disk_used_bytes?: number | null;
   kvm_available?: boolean | null;

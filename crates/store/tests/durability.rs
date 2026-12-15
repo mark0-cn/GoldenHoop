@@ -36,6 +36,39 @@ fn request() -> CreateSandbox {
 }
 
 #[tokio::test]
+async fn shared_reservations_charge_native_guests_until_collection_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("native-quota.db"))
+        .await
+        .unwrap();
+    store
+        .create_sandbox(&profile(), &request(), "container")
+        .await
+        .unwrap();
+    assert_eq!(store.firecracker_reservations().await.unwrap().sandboxes, 0);
+    let mut p = profile();
+    p.id = "local-firecracker".into();
+    let mut r = request();
+    r.profile = p.id.clone();
+    r.resources.cpu_millis = 2000;
+    let vm = store.create_sandbox(&p, &r, "vm").await.unwrap().sandbox;
+    let mut observed = store.sandbox(vm.id).await.unwrap();
+    observed.sandbox.cleanup = CleanupState::Unknown;
+    store.observe(observed.clone()).await.unwrap();
+    let used = store.firecracker_reservations().await.unwrap();
+    assert_eq!(used.sandboxes, 1);
+    assert_eq!(used.cpu_millis, 2000);
+    assert_eq!(used.memory_bytes, vm.resources.memory_bytes);
+    assert_eq!(store.installation_quota().await.unwrap().used.sandboxes, 2);
+    observed.sandbox.state = SandboxState::Failed;
+    observed.sandbox.cleanup = CleanupState::Complete;
+    store.observe(observed).await.unwrap();
+    assert_eq!(store.firecracker_reservations().await.unwrap().sandboxes, 0);
+    assert_eq!(store.installation_quota().await.unwrap().used.sandboxes, 1);
+    store.close().await;
+}
+
+#[tokio::test]
 async fn installation_quota_serializes_admission_and_edits_across_connections() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("quota.db");

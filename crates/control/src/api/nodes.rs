@@ -60,7 +60,12 @@ impl NodeList {
 /// database lease while contacting the cluster. If configured but stale or
 /// unreachable, withhold speculative growth, preserving the pool minimum.
 pub(crate) async fn warm_inventory() -> NodeList {
-    match tokio::time::timeout(Duration::from_secs(1), inventory(false)).await {
+    match tokio::time::timeout(
+        Duration::from_secs(1),
+        inventory(false, &monitor::DesktopSource::Skip),
+    )
+    .await
+    {
         Ok(Ok(Json(nodes))) => nodes,
         _ => NodeList {
             enabled: true,
@@ -286,7 +291,9 @@ fn observation(entry: &Value) -> Result<Node, ApiError> {
     responses((status=200, description="Sanitized observations", body=NodeList),
               (status="default",description="Access denied or cluster unavailable", body=ApiError)))]
 pub(super) async fn list(
+    State(app): State<AppState>,
     Extension(principal): Extension<Principal>,
+    shared: Option<Extension<SharedControl>>,
 ) -> Result<Json<NodeList>, HttpError> {
     if principal
         .key
@@ -295,7 +302,17 @@ pub(super) async fn list(
     {
         return Err(ApiError::new(ErrorCode::Forbidden, "global read access required").into());
     }
-    inventory(true).await
+    let source = if shared.is_some() {
+        let current =
+            tokio::time::timeout(Duration::from_secs(2), monitor::registered_desktop(&app))
+                .await
+                .ok()
+                .flatten();
+        monitor::DesktopSource::Shared(current)
+    } else {
+        monitor::DesktopSource::Separate
+    };
+    inventory(true, &source).await
 }
 
 #[derive(Clone, Copy, Default)]
@@ -308,7 +325,7 @@ pub(super) struct Usage {
 }
 
 pub(super) async fn usage() -> Result<Option<Usage>, HttpError> {
-    let inventory = inventory(false).await?.0;
+    let inventory = inventory(false, &monitor::DesktopSource::Skip).await?.0;
     let mut totals = Usage::default();
     for sample in inventory.items.iter().filter_map(|node| node.usage) {
         totals.count += 1;
@@ -423,7 +440,10 @@ fn route_matches(
     }
 }
 
-async fn inventory(details: bool) -> Result<Json<NodeList>, HttpError> {
+async fn inventory(
+    details: bool,
+    desktop: &monitor::DesktopSource,
+) -> Result<Json<NodeList>, HttpError> {
     let Some(dir) = std::env::var_os("GOLDENHOOP_NODE_OBSERVER_DIR") else {
         return Ok(Json(NodeList::default()));
     };
@@ -490,7 +510,7 @@ async fn inventory(details: bool) -> Result<Json<NodeList>, HttpError> {
             let mut node = observation(item)?;
             node.command_route = route_matches(item, placement.as_ref(), local);
             if let Some(uid) = local {
-                monitor::attach(&mut node, item, uid, details).await;
+                monitor::attach(&mut node, item, uid, details, desktop).await;
             }
             items.push(node);
         }

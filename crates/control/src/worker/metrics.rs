@@ -16,6 +16,8 @@ pub(super) struct WorkerMetrics {
     cleanup_failures: AtomicU64,
     residues: AtomicU64,
     storage: OnceLock<(PathBuf, u64)>,
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "kubernetes"))]
+    desktop: OnceLock<goldenhoop_firecracker::lifecycle::DriverConfig>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -88,6 +90,11 @@ impl WorkerMetrics {
         let _ = self.storage.set((path, limit));
     }
 
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "kubernetes"))]
+    pub(super) fn set_desktop(&self, config: goldenhoop_firecracker::lifecycle::DriverConfig) {
+        let _ = self.desktop.set(config);
+    }
+
     pub(super) fn observe(&self, kind: &'static str, elapsed: Duration, success: bool) {
         let mut values = self
             .histograms
@@ -123,6 +130,72 @@ impl Worker {
                 .observe(action, started.elapsed(), result.is_ok());
         }
         result
+    }
+}
+
+/// Internal only. The API binds this observation to the registered worker and
+/// the current Kubernetes Node before including any numbers in its response.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct DesktopCapacity {
+    pub installation: Uuid,
+    pub worker: Uuid,
+    pub node: String,
+    pub uid: Uuid,
+    pub boot: Uuid,
+    pub pool: String,
+    pub limit: u32,
+    pub reserved: u64,
+    pub available: u32,
+}
+
+pub(super) async fn desktop_capacity(
+    State(worker): State<Arc<Worker>>,
+) -> Json<Option<DesktopCapacity>> {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "kubernetes"))]
+    {
+        Json(worker.desktop_capacity().await)
+    }
+    #[cfg(not(all(target_os = "linux", target_arch = "x86_64", feature = "kubernetes")))]
+    {
+        let _ = worker;
+        Json(None)
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "kubernetes"))]
+impl Worker {
+    async fn desktop_capacity(&self) -> Option<DesktopCapacity> {
+        use goldenhoop_firecracker::lifecycle::VM_HOST_MEMORY_OVERHEAD_MIB;
+        let (node, uid, boot, pool) = self.desktop_placement.as_ref()?.observation_target()?;
+        let mut cfg = self.metrics.desktop.get()?.clone();
+        let used = self.store.firecracker_reservations().await.ok()?;
+        let limit = cfg.guest_limit(1000, 512 << 20);
+        // A larger guest can consume several default-size CPU or memory slots.
+        // The driver also subtracts its fixed manager and staging budgets.
+        let overhead = used
+            .sandboxes
+            .saturating_mul(u64::from(VM_HOST_MEMORY_OVERHEAD_MIB) << 20);
+        let cap = &mut cfg.capacity;
+        cap.max_vms = cap
+            .max_vms
+            .saturating_sub(u32::try_from(used.sandboxes).ok()?);
+        cap.cpu_millis = cap
+            .cpu_millis
+            .saturating_sub(u32::try_from(used.cpu_millis).ok()?);
+        cap.memory_bytes = cap
+            .memory_bytes
+            .saturating_sub(used.memory_bytes.saturating_add(overhead));
+        Some(DesktopCapacity {
+            installation: cfg.installation_id,
+            worker: self.registration.id,
+            node: node.to_owned(),
+            uid,
+            boot,
+            pool: pool.to_owned(),
+            limit,
+            reserved: used.sandboxes,
+            available: cfg.guest_limit(1000, 512 << 20),
+        })
     }
 }
 

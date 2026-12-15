@@ -39,17 +39,21 @@ function schedulable(node) {
     node.pressure_known===true && !node.pressure.length;
 }
 
-function desktopSlots(node,quotas) {
+function desktopSlots(node,quotas,shared) {
   const m=node.metrics;
   if (!m?.desktop_installation_id || !Number.isInteger(m.desktop_limit)) return;
   const q=quotas?.find(i=>i.installation_id===m.desktop_installation_id);
   if (!q?.available || !q.used) return;
-  const used=q.used.sandboxes;
+  // In shared mode, the global quota also includes command and graphical
+  // development containers. Only the verified KVM worker knows native charges.
+  if(shared&&(!Number.isSafeInteger(m.desktop_reserved)||m.desktop_reserved<0||
+    !Number.isSafeInteger(m.desktop_available)||m.desktop_available<0||m.desktop_available>m.desktop_limit))return;
+  const used=shared?m.desktop_reserved:q.used.sandboxes;
   const total=Math.min(m.desktop_limit,q.limits.max_sandboxes,Math.floor(q.limits.cpu_cores),
     Math.floor(q.limits.memory_gib*2),Math.floor(q.limits.max_pids/256));
   const available=m.kvm_available==null ? null :
      !schedulable(node) || !m.kvm_available ? 0 :
-     Math.max(0,Math.min(total-used,q.available.sandboxes,Math.floor(q.available.cpu_millis/1000),
+     Math.max(0,Math.min(shared?m.desktop_available:total-used,q.available.sandboxes,Math.floor(q.available.cpu_millis/1000),
         Math.floor(q.available.memory_bytes/(512*2**20)),Math.floor(q.available.pids/256),
         Math.floor((m.cpu_total_millis-m.cpu_millis)/1000),Math.floor((m.memory_total_bytes-m.memory_used_bytes)/(768*2**20))));
   return {used,total,available};
@@ -79,7 +83,7 @@ function utilization(node) {
       element("small",m.source==="host"?"系统盘读数暂不可用":"远程采样未提供磁盘数据"));
 }
 
-export function liveCapacity(nodes,quotas,quotaLeft,desktopReady) {
+export function liveCapacity(nodes,quotas,quotaLeft,desktopReady,shared=false) {
   const items=nodes?.items||[];
   const estimate=n=>n.estimate?.cpu_millis===1000 && n.estimate?.memory_mib===1024 && n.capacity_tier!=="unknown";
   const eligible=items.filter(n=>n.command_route===true && schedulable(n) && n.handlers?.includes("runsc-loopback"));
@@ -87,18 +91,20 @@ export function liveCapacity(nodes,quotas,quotaLeft,desktopReady) {
   const verified=items.length>0 && items.every(n=>typeof n.command_route==="boolean");
   const limit=verified && report.length===eligible.length ? report.reduce((s,n)=>s+n.estimate.slots,0):null;
   const commands=quotaLeft===0?0:limit!=null && quotaLeft!=null?Math.min(quotaLeft,limit):null;
-  const desktops=items.map(n=>desktopSlots(n,quotas)).filter(Boolean);
+  const desktops=items.map(n=>desktopSlots(n,quotas,shared)).filter(Boolean);
   const distinct=new Set(items.map(n=>n.metrics?.desktop_installation_id).filter(Boolean));
-  const desktop=desktops.length && distinct.size===desktops.length ? {
+  const desktop=desktops.length && distinct.size===desktops.length && (!shared||distinct.size===1) ? {
     used:desktops.reduce((s,d)=>s+d.used,0), total:desktops.reduce((s,d)=>s+d.total,0),
     available:desktops.every(d=>Number.isInteger(d.available))?desktops.reduce((s,d)=>s+d.available,0):null
   }:null;
-  const desktopSummary=desktop ? "名额已占用 "+desktop.used+" / "+desktop.total+"，含预热和回收中的实例" :
-    desktopReady?"暂时无法核实节点上限":"未启用云电脑";
+  const desktopSummary=!desktopReady?"可休眠桌面暂不可用":desktop ?
+    "已占用 "+desktop.used+" / "+desktop.total+"，含预热和回收中的实例。按 1 核、512 MiB 估算。":
+    "暂时无法核对桌面节点容量，请检查节点和执行服务。";
   const cell=(label,value,hint)=>group("fact",element("small",label),
     element("strong",value==null?"暂无估算":String(value)),element("small",hint));
-  const area=group("box launch-room",cell("预计还能创建的命令沙箱",commands,quotaLeft==null?"配额暂不可用":(verified?"匹配执行路由的可用节点 "+eligible.length+" 台，按 1 核、1 GiB 估算":"执行路由尚未核实")+"，配额剩余 "+quotaLeft),
-    cell("预计还能创建的云电脑",desktopReady?desktop?.available:null,desktopSummary));
+  const area=group("box launch-room",cell(shared?"常规沙箱 · 预计可创建":"预计还能创建的命令沙箱",commands,quotaLeft==null?"配额暂不可用":(verified?"匹配执行路由的可用节点 "+eligible.length+" 台，按 1 核、1 GiB 估算":"执行路由尚未核实")+"，配额剩余 "+quotaLeft),
+    cell("可休眠桌面沙箱 · 预计可创建",desktopReady?desktop?.available:null,desktopSummary));
+  if(shared)area.append(element("small","两种规格共用配额，预计数量不能相加。开发环境开启桌面仍按常规沙箱计算。","capacity-note"));
   area.dataset.live="true";
   return area;
 }
@@ -112,7 +118,7 @@ export function overviewMonitor(nodes) {
     utilization(local),element("small",local.name+" · "+date(local.metrics.sampled_at)));
 }
 
-export function clusterInventory(nodes,{button,openPanel,copyButton,refresh,quotas}) {
+export function clusterInventory(nodes,{button,openPanel,copyButton,refresh,quotas,shared=false}) {
   if (!nodes?.enabled) {
     const failed=nodes?.failed;
     return group("box observer-message",element("h2",failed?"暂时无法读取集群状态":"尚未接入节点信息"),
@@ -143,7 +149,7 @@ export function clusterInventory(nodes,{button,openPanel,copyButton,refresh,quot
     const blocked=!n.ready?"未就绪":n.cordoned?"已暂停调度":n.requires_toleration?"调度受限":n.pressure?.length?"资源紧张":"就绪";
     const tier=({high:"充足",medium:"适中",low:"偏低",blocked:"调度受限",full:"已满"})[n.capacity_tier] ||
         (n.monitor_state==="disabled"?"未启用采样":"暂不可用");
-    const roles=[n.control_plane?"控制平面":null,n.desktop_pool?"云电脑节点":null].filter(Boolean).join(" · ")||"工作节点";
+    const roles=[n.control_plane?"控制平面":null,n.desktop_pool?"可休眠桌面节点":null].filter(Boolean).join(" · ")||"工作节点";
     const info=button("查看节点",()=>openPanel("节点详情 · "+n.name,
       facts([["节点状态",blocked],["命令任务路由",n.command_route==null?"尚未核实":n.command_route?"已登记，仍需通过调度检查":"当前部署未选择此节点"],["资源压力",pressure(n)],["Kubelet 版本",n.kubelet_version],
         ["操作系统",n.os_image],["处理器架构",n.architecture],["容器运行时",n.container_runtime],
@@ -154,7 +160,7 @@ export function clusterInventory(nodes,{button,openPanel,copyButton,refresh,quot
       group("actions",copyButton("复制节点名称",n.name))));
     const header=group("section-title",group("actions",element("h3",n.name),
         element("span",blocked,"badge "+(!n.ready?"bad":blocked==="就绪"?"good":"waiting")),element("small",roles)),info);
-    const vm=desktopSlots(n,quotas);
+    const vm=desktopSlots(n,quotas,shared);
     const factsRow=group("node-facts",
       element("span","KVM "+device(n)),
       vm?element("span","虚拟机名额已占 "+vm.used+" / "+vm.total):null,

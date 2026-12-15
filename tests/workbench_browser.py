@@ -33,6 +33,9 @@ def workbench_flows(browser, assets, origin, token):
         path=urlsplit(req.url).path
         if path.startswith("/console/"):
             name=path[len("/console/"):]
+            if name=="skills/goldenhoop/manifest.json":
+                assert "authorization" not in req.headers
+                return route.fulfill(json=dict(name="goldenhoop",schema_version=1,version="test",sha256="a"*64,files=[]))
             if name=="instances.json":
                 return route.fulfill(json={"unified":True})
             if name=="app.css":
@@ -114,6 +117,33 @@ def workbench_flows(browser, assets, origin, token):
         page.set_viewport_size({"width":1366,"height":925})
     try:
         connect()
+        capacity=page.evaluate("""async id=>{
+          const {liveCapacity}=await import("./inventory.js");
+          const {skillView}=await import("./skill.js");
+          const m={desktop_installation_id:id,desktop_limit:2,desktop_reserved:0,desktop_available:2,kvm_available:true,
+            cpu_millis:1000,cpu_total_millis:12000,memory_used_bytes:2**30,memory_total_bytes:24*2**30};
+          const n={metrics:m,ready:true,pressure_known:true,pressure:[],command_route:true,handlers:["runsc-loopback"],
+            estimate:{cpu_millis:1000,memory_mib:1024,slots:11},capacity_tier:"high"};
+          const q={installation_id:id,limits:{max_sandboxes:10,cpu_cores:10,memory_gib:19,max_pids:2560},used:{sandboxes:4},
+            available:{sandboxes:6,cpu_millis:6000,memory_bytes:10*2**30,pids:1536}};
+          const number=()=>liveCapacity({items:[n]},[q],6,true,true).querySelectorAll(".fact strong")[1].textContent;
+          const cases=[number()];
+          m.desktop_reserved=1;m.desktop_available=1;cases.push(number());
+          q.available.sandboxes=0;cases.push(number());q.available.sandboxes=6;
+          n.pressure=["MemoryPressure"];cases.push(number());n.pressure=[];
+          m.desktop_installation_id="other";cases.push(number());m.desktop_installation_id=id;
+          delete m.desktop_reserved;cases.push(number());
+          const profiles=["local-firecracker","kubernetes-gvisor"].map(id=>({id,availability:"available"}));
+          const report={schema_version:1,installation_id:id,global_access:true,actions:[],environments:[],
+             runtimes:profiles.map(p=>({profile:p.id,ready:true,available_slots:6}))};
+          const [,,area]=await skillView({profiles,health:{installation_id:id,shared_control:true},
+             request:async()=>report,copyButton:()=>document.createElement("button"),environmentNames:{}});
+          return [cases,area.innerText||area.textContent];
+        }""",instance)
+        assert capacity[0]==["2","1","0","0","暂无估算","暂无估算"],capacity[0]
+        assert "共享配额按默认规格估算还可申请 6 个沙箱" in capacity[1]
+        assert "云电脑配额剩余" not in capacity[1] and "命令沙箱配额剩余" not in capacity[1]
+        fits()
         expect(page.locator("#navigation a:visible")).to_have_count(6)
         fits()
         if os.getenv("GOLDENHOOP_WORKBENCH_SHOTS"):

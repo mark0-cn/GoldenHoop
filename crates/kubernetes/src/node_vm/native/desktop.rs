@@ -93,6 +93,17 @@ impl DesktopPlacement {
         Ok(())
     }
 
+    /// Identity pinned at worker startup for matching a read-only capacity
+    /// sample to its node. This never authorizes a launch or proves a binding.
+    pub fn observation_target(&self) -> Option<(&str, Uuid, Uuid, &str)> {
+        Some((
+            &self.node,
+            *self.scope.eligible_nodes.get(&self.node)?,
+            self.boot,
+            &self.scope.pool,
+        ))
+    }
+
     /// Submit an unbound reservation once. A lost reply can only recover the
     /// same random name and complete resource shape, never a replacement.
     pub async fn submit(
