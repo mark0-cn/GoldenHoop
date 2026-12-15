@@ -33,6 +33,8 @@ MCP 已接入时先用 tools/list。需要多步逻辑、流式传输或编写�
 
 - 使用 job_list 获取沙箱的任务状态。通过 job_submit 提交定时任务时用原请求键，核实最后一次计划启动早于沙箱到期。审批必须由管理员在控制台核对命令并完成。遇到人工接管，暂停新的操作，等用户明确交还。
 - 已有持久项目通过 project_list 查找。若 active_sandbox 已存在，先确认它仍在运行。否则用 project_open 打开，所有长期数据写入 /workspace/volumes/project。不得删除或更换原始数据盘。
+- 用户要操作网页时，检查 interactive_preview。用 SDK 的 open_interactive_preview 或 POST v1/sandboxes/{id}/interactive-previews 创建一次性浏览器入口。只在用户的浏览器中打开返回的 url，不记录或外发。结束后按 ID 撤销。
+- 需要复制正在运行的进程时，检查 memory_fork。先说明会复制内存中的密钥、登录状态、随机数和待执行任务。仅在管理员明确确认允许这种复制后，用不同的幂等键提交每台副本，逐一检查操作、沙箱与清理结果。普通恢复仍为一次。
 - 使用 preview_link 前先确认用户希望共享的端口。只读首页链接相当于临时凭据，不能发布到日志、工单或公开网页。结束后按需 preview_revoke。
 - 参考[并行任务、Git 与评测](workflows/parallel-tasks.md)和[MCP 与命令行](references/mcp.md)。任何格式的评测结果都要核对真实终态和清理结果。
 

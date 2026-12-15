@@ -120,6 +120,24 @@ class Client(CodeClientMixin, TemplateClientMixin):
             raise ProtocolError("job control receipt mismatch")
         return value
 
+    def open_interactive_preview(self, sandbox_id: str, port: int, ttl_seconds: int = 600) -> wire.InteractivePreview:
+        """Return a single-use browser URL. Do not persist or log it."""
+        return self._request("POST", f"v1/sandboxes/{identity(sandbox_id)}/interactive-previews", {"port": port, "ttl_seconds": ttl_seconds})
+
+    def interactive_previews(self, sandbox_id: str) -> list[wire.PreviewAccess]:
+        return self._request("GET", f"v1/sandboxes/{identity(sandbox_id)}/interactive-previews")
+
+    def close_interactive_preview(self, sandbox_id: str, link_id: str) -> None:
+        self._request("DELETE", f"v1/sandboxes/{identity(sandbox_id)}/interactive-previews/{identity(link_id)}")
+
+    def fork_memory(self, snapshot_id: str, key: str, *, acknowledge_private_state: bool, ttl_seconds: int = 600) -> Json:
+        """Submit one independent copy. Wait for the returned operation before use."""
+        if acknowledge_private_state is not True:
+            raise ValueError("memory copies inherit private application state")
+        sid = identity(snapshot_id)
+        value = self._request("POST", f"v1/snapshots/{sid}/fork", {"acknowledge_private_state": True, "ttl_seconds": ttl_seconds}, key=key)
+        return _snapshots.restored(value, snapshot_id=sid)
+
     def preview_link(self, sandbox_id: str, port: int, ttl_seconds: int = 600) -> wire.PreviewLink:
         """Return a short-lived secret URL relative to the service root."""
         return self._request("POST", f"v1/sandboxes/{identity(sandbox_id)}/preview-links", {"port":port, "ttl_seconds":ttl_seconds})

@@ -3275,6 +3275,142 @@
         }
       }
     },
+    "/v1/sandboxes/{id}/interactive-previews": {
+      "get": {
+        "tags": [
+          "optional"
+        ],
+        "operationId": "listInteractivePreviews",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Open apps, excluding browser secrets",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PreviewAccess"
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "optional"
+        ],
+        "operationId": "openInteractivePreview",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreatePreviewLink"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Single-use browser entry point, returned once",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InteractivePreview"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/sandboxes/{id}/interactive-previews/{link}": {
+      "delete": {
+        "tags": [
+          "optional"
+        ],
+        "operationId": "closeInteractivePreview",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "link",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Listener and streams closed"
+          },
+          "default": {
+            "description": "Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/sandboxes/{id}/isolated-sessions": {
       "get": {
         "tags": [
@@ -4760,6 +4896,65 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Operation"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Rejected or unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/snapshots/{id}/fork": {
+      "post": {
+        "tags": [
+          "optional"
+        ],
+        "operationId": "forkMemorySnapshot",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ForkMemorySnapshot"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Independent memory branch accepted. Wait for the returned operation and verify the target.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SnapshotRestored"
                 }
               }
             }
@@ -7809,6 +8004,27 @@
           "other"
         ]
       },
+      "ForkMemorySnapshot": {
+        "type": "object",
+        "description": "A privileged copy of a retired, offline guest. Application secrets and in-memory\napplication state are duplicated. Confirm that this source is suitable for reuse.",
+        "required": [
+          "acknowledge_private_state"
+        ],
+        "properties": {
+          "acknowledge_private_state": {
+            "type": "boolean"
+          },
+          "ttl_seconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
       "Handoff": {
         "type": "object",
         "required": [
@@ -8047,6 +8263,28 @@
           },
           "used": {
             "$ref": "#/components/schemas/QuotaResources"
+          }
+        }
+      },
+      "InteractivePreview": {
+        "type": "object",
+        "description": "Secret browser bootstrap URL. Never log or persist this value.",
+        "required": [
+          "id",
+          "expires_at",
+          "url"
+        ],
+        "properties": {
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "url": {
+            "type": "string"
           }
         }
       },

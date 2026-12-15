@@ -383,6 +383,7 @@ mod tests {
                 source_manifest: None,
                 expected_source: operation.expected_source.clone(),
                 intent: RestoreIntent {
+                    fork: false,
                     reference: operation.reference.clone(),
                     rootfs_origin: None,
                     runtime: crate::checkpoint::CheckpointRuntime {

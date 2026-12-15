@@ -21,6 +21,21 @@ pub(crate) fn recover_matching_entries(
 ) -> Result<Recovery> {
     atomic::recover_matching(root, targets, allow_unconfirmed, verify)
 }
+// Checkpoints include up to 64 independent restoration and collection
+// receipts. Other journals, lock files and configuration keep their 64 KiB cap.
+pub(crate) const CAPTURE_RECORD_LIMIT: usize = 1024 * 1024;
+pub(crate) fn json_limit(name: &str) -> usize {
+    if let Some(id) = name
+        .strip_prefix("capture-")
+        .and_then(|s| s.strip_suffix(".json"))
+        && id.len() == 36
+        && uuid::Uuid::parse_str(id).is_ok()
+    {
+        CAPTURE_RECORD_LIMIT
+    } else {
+        65536
+    }
+}
 fn json(path: &Path, value: &impl Serialize, replace: bool) -> Result<()> {
     atomic::write(path, &serde_json::to_vec(value)?, replace)
 }

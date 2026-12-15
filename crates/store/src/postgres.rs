@@ -24,7 +24,8 @@ const SCHEMA_LIFECYCLE: &str = include_str!("postgres/schema-v2.sql");
 const SCHEMA_RELATIONAL: &str = include_str!("postgres/schema-v3.sql");
 const SCHEMA_OUTPUT_ACKS: &str = include_str!("postgres/schema-v4.sql");
 const SCHEMA_DESKTOP: &str = include_str!("postgres/schema-v5.sql");
-const SCHEMA_VERSION: i16 = 5;
+const SCHEMA_FORKS: &str = include_str!("postgres/schema-v6.sql");
+const SCHEMA_VERSION: i16 = 6;
 pub(super) const CONTROL_WRITE_LOCK: i64 = 0x4748_4354_524c_0001;
 pub(super) const SHARED_MODE: &str = "shared-v1";
 const ROOT_CREATE: &str = "sandboxes:create";
@@ -99,6 +100,7 @@ impl PostgresControl {
             (3, SCHEMA_RELATIONAL),
             (4, SCHEMA_OUTPUT_ACKS),
             (5, SCHEMA_DESKTOP),
+            (6, SCHEMA_FORKS),
         ] {
             if version >= target {
                 continue;

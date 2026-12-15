@@ -157,7 +157,10 @@ impl Store {
         let DbFlag(root) = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM sandboxes b JOIN sandbox_scopes s ON s.sandbox_id=b.id
               JOIN operations o ON o.id=b.create_operation AND o.resource_id=b.id
-              WHERE b.id=$1 AND s.parent_id IS NULL AND o.kind='create' AND o.state='succeeded'
+              WHERE b.id=$1 AND s.parent_id IS NULL AND o.state='succeeded'
+              AND (o.kind='create' OR (o.kind='snapshot_restore' AND EXISTS(
+                SELECT 1 FROM snapshot_restorations r WHERE r.target_id=b.id AND r.operation_id=o.id
+                AND r.forked=1 AND r.active=1 AND r.collected=0 AND r.runtime_handle=b.handle)))
               AND NOT EXISTS(SELECT 1 FROM sandbox_pool_slots p
                              WHERE p.sandbox_id=b.id AND p.claimed_at IS NULL))",
         )
@@ -238,7 +241,7 @@ impl Store {
              JOIN sandboxes src ON src.id=g.sandbox_id
              JOIN snapshots s ON s.source_sandbox_id=src.id
              JOIN operations cap ON cap.id=s.create_operation AND cap.resource_id=s.id
-             JOIN snapshot_restorations r ON r.snapshot_id=s.id
+             JOIN snapshot_restorations r ON r.snapshot_id=s.id AND r.forked=0
              JOIN sandboxes dst ON dst.id=r.target_id AND dst.handle=r.runtime_handle
              JOIN operations op ON op.id=r.operation_id AND op.id=dst.create_operation AND op.resource_id=dst.id
              WHERE g.workspace_id=$1 AND g.generation=$2 AND src.id=$3 AND s.id=$4 AND dst.id=$5

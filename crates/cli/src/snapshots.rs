@@ -2,6 +2,18 @@ use super::*;
 
 #[derive(Subcommand)]
 pub(super) enum SnapshotCommand {
+    /// Copy an offline guest, including private process state, into an independent sandbox.
+    ForkMemory {
+        id: Uuid,
+        #[arg(long)]
+        acknowledge_private_state: bool,
+        #[arg(long, default_value_t = 600)]
+        ttl_seconds: u64,
+        #[arg(long)]
+        idempotency_key: Option<String>,
+        #[arg(long)]
+        no_wait: bool,
+    },
     Restore {
         id: Uuid,
         /// JSON RestoreSnapshot with an explicit target sandbox request.
@@ -51,6 +63,42 @@ fn snapshot_kind(value: &str) -> std::result::Result<SnapshotKind, String> {
 
 pub(super) async fn run(client: &Client, command: SnapshotCommand) -> CliResult<u8> {
     match command {
+        SnapshotCommand::ForkMemory {
+            id,
+            acknowledge_private_state,
+            ttl_seconds,
+            idempotency_key,
+            no_wait,
+        } => {
+            let key = key(idempotency_key);
+            eprintln!("idempotency_key={key}");
+            let result = client
+                .fork_memory(
+                    id,
+                    &ForkMemorySnapshot {
+                        acknowledge_private_state,
+                        ttl_seconds: Some(ttl_seconds),
+                    },
+                    &key,
+                )
+                .await?;
+            eprintln!(
+                "snapshot_id={id} sandbox_id={} operation_id={}",
+                result.sandbox.id, result.operation.id
+            );
+            if no_wait {
+                print_json(&result)?;
+            } else {
+                client
+                    .wait_operation(result.operation.id, Duration::from_secs(420))
+                    .await?;
+                let current = client.snapshot_restoration(result.sandbox.id).await?;
+                if current.sandbox.state != SandboxState::Running {
+                    return Err(Error::Protocol("memory fork has no running target").into());
+                }
+                print_json(&current)?;
+            }
+        }
         SnapshotCommand::Restore {
             id,
             request,

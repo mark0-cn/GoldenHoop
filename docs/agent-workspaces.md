@@ -165,7 +165,7 @@ Rust and TypeScript expose the same operations asynchronously through `desktop.b
 
 ## Preview a website running inside a sandbox
 
-Start the web app in a supported local container, Kubernetes gVisor or Kata sandbox. A read-only preview link loads the root UTF-8 document up to 2 MiB with scripts and external resources disabled. Keep this link private and revoke it when finished. It expires within ten minutes. Use the CLI for interactive apps. In the console, select **More → Service preview**. Alternatively, set `SANDBOX` on your computer to its sandbox ID and run `goldenhoop preview "$SANDBOX"`. The command lists ports owned by the workload user.
+Start the web app in a supported local container, Kubernetes gVisor or Kata sandbox. A read-only preview link loads the root UTF-8 document up to 2 MiB with scripts and external resources disabled. Keep this link private and revoke it when finished. It expires within ten minutes. For an interactive app, choose **More → Service preview → Open app** next to its port. The browser opens a separate origin for scripts, styles, forms, server sessions and WebSocket traffic. Choose **Close preview** to disconnect it without stopping the app. Keep the single-use URL private. The HTTPS gateway needs a reachable temporary TCP port on its existing IP with the same client allowlist. Direct loopback API previews run on the API host. If the network allows only the console port, use the local command below. In the console, select **More → Service preview**. Alternatively, set `SANDBOX` on your computer to its sandbox ID and run `goldenhoop preview "$SANDBOX"`. The command lists ports owned by the workload user.
 
 If the app listens on port 5173, run `goldenhoop preview "$SANDBOX" --port 5173 --seconds 600`. Open the temporary local address in Edge or Chrome on the same computer. Preview supports HTTP and WebSocket. Press Ctrl+C to revoke access. Expiration, sandbox termination or loss of permission also closes the connection.
 
@@ -177,7 +177,7 @@ See [record and replay](desktop.md#replay) to save a desktop video. The task tim
 
 Set `SNAPSHOT` to the ID of a [ready root disk snapshot](public-snapshot-api.md) and run `goldenhoop fork "$SNAPSHOT" --count 3 --key experiment-17`. This starts three independent sandboxes with a 600-second lifetime each. Use a new key for each experiment and reuse the original key after an interruption.
 
-Check each sandbox ID and error. Run `goldenhoop delete ID` for each sandbox when finished. Python, Rust and TypeScript support `client.fork(snapshot, target, key)` to start one copy at a time. To continue a running process, use a [single-use memory snapshot](public-snapshot-restoration.md).
+Check each sandbox ID and error. Run `goldenhoop delete ID` for each sandbox when finished. Python, Rust and TypeScript support `client.fork(snapshot, target, key)` to start one copy at a time. To continue a running process, use a [memory snapshot with independent copies](public-snapshot-restoration.md).
 
 ## TypeScript
 

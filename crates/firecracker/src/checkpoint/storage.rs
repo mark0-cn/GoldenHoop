@@ -291,6 +291,9 @@ struct Record {
     error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     restoration: Option<restore::Restoration>,
+    /// Every additional branch owns its own lease, authority and physical collection proof.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    forks: Vec<restore::Restoration>,
     /// Only the installed manager may transfer an already collected source.
     /// Neither an immutable manifest nor an absent PID implies this authority.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -315,6 +318,7 @@ impl Record {
             return Err(invalid("capture reservation differs from its original admission").into());
         }
         self.producer.validate()?;
+        self.validate_forks(root)?;
         if let Some(restoration) = &self.restoration {
             restoration.validate(self, root)?;
             if self.phase == Phase::Collected && !restoration.closed() {
@@ -364,11 +368,26 @@ impl Record {
         }
         Ok(())
     }
+    // Reserve even when a healthy sibling can share a RAM inode. A later
+    // restoration must still fit if the last sibling exits during placement.
+    fn fork_bytes(&self) -> Result<u64> {
+        self.intent
+            .disk_bytes
+            .checked_add(self.intent.resources.memory_bytes)
+            .and_then(|v| v.checked_add(MAX_CHECKPOINT_STATE_BYTES))
+            .ok_or_else(|| invalid("fork reservation overflows").into())
+    }
     fn active_bytes(&self) -> Result<u64> {
         if self.phase == Phase::Collected {
             return Ok(0);
         }
-        self.reserved_bytes
+        let fork_bytes = self.fork_bytes()?;
+        self.forks
+            .iter()
+            .try_fold(self.reserved_bytes, |size, branch| {
+                size.checked_add(branch.active_bytes(fork_bytes))
+                    .ok_or_else(|| invalid("fork capacity overflows"))
+            })?
             .checked_add(
                 self.restoration
                     .as_ref()
@@ -474,6 +493,7 @@ impl CheckpointStore {
             objects: Vec::new(),
             error: None,
             restoration: None,
+            forks: Vec::new(),
             released_to: None,
         };
         record.validate(&self.root)?;
@@ -535,7 +555,7 @@ impl CheckpointStore {
         };
         Ok(
             serde_json::json!({"capture":id,"phase":record.phase,"capture_outcome":record.outcome,"error":record.error,
-            "reserved_bytes":record.active_bytes()?,"reference":record.reference,"manifest":record.manifest,"content_verified":verified,"restoration":record.restoration}),
+            "reserved_bytes":record.active_bytes()?,"reference":record.reference,"manifest":record.manifest,"content_verified":verified,"restoration":record.restoration,"fork_count":record.forks.len()}),
         )
     }
     /// Immutable source identity can be read while its original producer owns
@@ -580,7 +600,12 @@ impl CheckpointStore {
         let _lease = self
             .root
             .job_lock(id, &record.mutex, &record.intent.digest()?, true)?;
-        if record.restoration.as_ref().is_some_and(|r| !r.closed()) {
+        if record
+            .restoration
+            .iter()
+            .chain(&record.forks)
+            .any(|r| !r.closed())
+        {
             return Err(
                 invalid("restore target references still retain checkpoint objects").into(),
             );

@@ -422,7 +422,7 @@ fn metadata_file(file: &File) -> Result<()> {
         || m.uid() != 0
         || m.mode() & 0o7777 != 0o600
         || m.nlink() != 1
-        || m.len() > 65536
+        || m.len() > metadata::CAPTURE_RECORD_LIMIT as u64
     {
         return Err(invalid("checkpoint metadata ownership/type/link count differs").into());
     }
@@ -623,7 +623,10 @@ impl Root {
             directory,
             ready,
         };
-        root.quota(false)?;
+        // A supervisor may race the other fork's brief publication. Never
+        // require it to lose its one-shot launch just because the metadata
+        // writer is still fsyncing. Ordinary polling remains non-blocking.
+        root.lock_quota(false, Duration::from_secs(5))?;
         Ok(root)
     }
     pub fn nonce(&self) -> Uuid {
@@ -659,8 +662,11 @@ impl Root {
             .ok_or_else(|| invalid("checkpoint metadata absent"))?;
         metadata_file(&f)?;
         let mut bytes = Vec::new();
-        Read::by_ref(&mut f).take(65537).read_to_end(&mut bytes)?;
-        if bytes.len() > 65536 {
+        let limit = metadata::json_limit(name);
+        Read::by_ref(&mut f)
+            .take(limit as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() > limit {
             return Err(invalid("checkpoint metadata exceeds bound").into());
         }
         Ok(serde_json::from_slice(&bytes)?)

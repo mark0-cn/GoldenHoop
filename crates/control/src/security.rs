@@ -149,7 +149,8 @@ fn permission(pattern: &str, method: &Method) -> Option<KeyPermission> {
     {
         return None;
     }
-    if pattern.ends_with("/socket")
+    if pattern.contains("/interactive-previews")
+        || pattern.ends_with("/socket")
         || matches!(
             pattern,
             crate::api::desktop::TICKETS_PATH | crate::api::desktop::EXCHANGE_PATH

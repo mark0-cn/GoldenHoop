@@ -1,4 +1,4 @@
-//! A continuation claim is durable and single use, independently of content.
+//! Each ordinary continuation and each explicit branch has one durable launch claim.
 use super::*;
 use crate::control::{
     GuestAuthorityInfo, GuestAuthorityTransfer, GuestBarrierInfo, GuestBarrierPhase,
@@ -7,6 +7,8 @@ use crate::control::{
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RestoreIntent {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fork: bool,
     pub reference: CheckpointReference,
     pub runtime: CheckpointRuntime,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -17,6 +19,12 @@ pub(crate) struct RestoreIntent {
     pub destination: Destination,
 }
 impl RestoreIntent {
+    fn branch(&self) -> Option<Uuid> {
+        self.fork.then_some(self.restoration)
+    }
+    fn witness(&self) -> Uuid {
+        self.branch().unwrap_or(self.reference.capture)
+    }
     fn digest(&self) -> Result<String> {
         Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(self)?)))
     }
@@ -84,11 +92,7 @@ impl Restoration {
     pub(super) fn validate(&self, record: &Record, root: &Root) -> Result<()> {
         self.intent.validate(record, root)?;
         self.producer.validate()?;
-        root.continuation_mutex(
-            record.intent.source.capture,
-            &self.mutex,
-            &self.intent.digest()?,
-        )?;
+        root.continuation_mutex(self.intent.witness(), &self.mutex, &self.intent.digest()?)?;
         if record.outcome != Outcome::Ready
             || self.producer.context != record.intent.writer.context
                 && record.released_to.as_ref() != Some(&self.producer.context)
@@ -174,6 +178,58 @@ impl Restoration {
     }
 }
 
+impl Record {
+    fn target(&self, branch: Option<Uuid>) -> Option<&Restoration> {
+        match branch {
+            Some(id) => self.forks.iter().find(|r| r.intent.restoration == id),
+            None => self.restoration.as_ref(),
+        }
+    }
+    fn target_mut(&mut self, branch: Option<Uuid>) -> Option<&mut Restoration> {
+        match branch {
+            Some(id) => self.forks.iter_mut().find(|r| r.intent.restoration == id),
+            None => self.restoration.as_mut(),
+        }
+    }
+    pub(super) fn validate_forks(&self, root: &Root) -> Result<()> {
+        if self.forks.len() > 64 || self.restoration.as_ref().is_some_and(|r| r.intent.fork) {
+            return Err(invalid("invalid continuation catalog").into());
+        }
+        if self.forks.is_empty() {
+            return Ok(());
+        }
+        let mut ids = std::collections::HashSet::new();
+        ids.insert(self.intent.source.capture);
+        for branch in self.forks.iter().chain(self.restoration.iter()) {
+            let intent = &branch.intent;
+            if ![intent.sandbox, intent.restoration, intent.generation]
+                .into_iter()
+                .all(|id| ids.insert(id))
+            {
+                return Err(invalid("branch reuses an identity").into());
+            }
+        }
+        for branch in &self.forks {
+            if !branch.intent.fork || self.phase == Phase::Collected && !branch.closed() {
+                return Err(invalid("fork ownership or collection proof differs").into());
+            }
+            branch.validate(self, root)?;
+        }
+        Ok(())
+    }
+    // During concurrent restores, siblings may progress independently. All original
+    // capture fields, including the immutable content receipts, must still match.
+    fn same_source(&self, other: &Self) -> Result<bool> {
+        let without = |r: &Self| {
+            let mut value = r.clone();
+            value.restoration = None;
+            value.forks.clear();
+            serde_json::to_vec(&value)
+        };
+        Ok(without(self)? == without(other)?)
+    }
+}
+
 pub(crate) enum RestoreAdmission {
     Existing(serde_json::Value),
     Granted(Box<RestoreSession>),
@@ -182,6 +238,7 @@ pub(crate) struct RestoreSession {
     store: CheckpointStore,
     _lease: File,
     _continuation_lease: File,
+    branch: Option<Uuid>,
     record: Record,
 }
 struct NativeClose<'a> {
@@ -233,14 +290,15 @@ impl CheckpointStore {
 
     pub(crate) fn claim_restore(&self, intent: RestoreIntent) -> Result<RestoreAdmission> {
         let id = intent.reference.capture;
-        let quota = self.root.quota(true)?;
+        let quota = self.root.producer_quota()?;
         self.root.recover_capture(id)?;
         let record: Record = self.root.json(&record_name(id))?;
         record.validate(&self.root)?;
         intent.validate(&record, &self.root)?;
         self.root
             .job_mutex(id, &record.mutex, &record.intent.digest()?, false)?;
-        if let Some(original) = &record.restoration {
+        let branch = intent.branch();
+        if let Some(original) = record.target(branch) {
             if original.intent != intent {
                 return Err(goldenhoop_protocol::ApiError::new(
                     goldenhoop_protocol::ErrorCode::Conflict,
@@ -250,26 +308,35 @@ impl CheckpointStore {
             }
             return Ok(RestoreAdmission::Existing(serde_json::to_value(original)?));
         }
-        if record.phase != Phase::Ready {
+        if record.phase != Phase::Ready
+            || record.restoration.is_some()
+            || (branch.is_some() && record.forks.len() >= 64)
+        {
             return Err(invalid("restore requires Ready content").into());
         }
         let lease = self
             .root
-            .job_lock(id, &record.mutex, &record.intent.digest()?, true)?;
+            .job_lock(id, &record.mutex, &record.intent.digest()?, false)?;
         drop(quota);
         self.root.verify_objects(&record.objects)?;
-        let _quota = self.root.quota(true)?;
+        let _quota = self.root.producer_quota()?;
         self.root.current()?;
         let actual: Record = self.root.json(&record_name(id))?;
-        if serde_json::to_vec(&actual)? != serde_json::to_vec(&record)? {
+        if !actual.same_source(&record)?
+            || actual.restoration.is_some()
+            || actual.target(branch).is_some()
+            || (branch.is_some() && actual.forks.len() >= 64)
+        {
             return Err(invalid("restore capture preimage changed").into());
         }
+        actual.validate(&self.root)?;
+        let record = actual;
         record.require_retired_source()?;
         intent.destination.require_absent()?;
         let records = self.root.records()?;
         if records
             .iter()
-            .filter_map(|r| r.restoration.as_ref())
+            .flat_map(|r| r.restoration.iter().chain(&r.forks))
             .any(|r| {
                 r.intent.restoration == intent.restoration
                     || r.intent.generation == intent.generation
@@ -278,12 +345,15 @@ impl CheckpointStore {
         {
             return Err(invalid("restore operation or target identifier already consumed").into());
         }
-        let bytes = records
-            .iter()
-            .try_fold(record.intent.disk_bytes, |sum, r| -> Result<u64> {
-                sum.checked_add(r.active_bytes()?)
-                    .ok_or_else(|| invalid("restore quota overflows").into())
-            })?;
+        let needed = if intent.fork {
+            record.fork_bytes()?
+        } else {
+            record.intent.disk_bytes
+        };
+        let bytes = records.iter().try_fold(needed, |sum, r| -> Result<u64> {
+            sum.checked_add(r.active_bytes()?)
+                .ok_or_else(|| invalid("restore quota overflows").into())
+        })?;
         if bytes > self.policy.max_bytes {
             return Err(goldenhoop_protocol::ApiError::new(
                 goldenhoop_protocol::ErrorCode::QuotaExceeded,
@@ -291,9 +361,11 @@ impl CheckpointStore {
             )
             .into());
         }
-        let (continuation_lease, mutex) = self.root.new_continuation(id, &intent.digest()?)?;
+        let (continuation_lease, mutex) = self
+            .root
+            .new_continuation(intent.witness(), &intent.digest()?)?;
         let mut next = record;
-        next.restoration = Some(Restoration {
+        let fresh = Restoration {
             intent,
             producer: Writer::current()?,
             mutex,
@@ -305,13 +377,15 @@ impl CheckpointStore {
             writer: None,
             native_collection: None,
             error: None,
-        });
+        };
+        if branch.is_some() {
+            next.forks.push(fresh);
+        } else {
+            next.restoration = Some(fresh);
+        }
         next.validate(&self.root)?;
         metadata::atomic_json(&self.root.path.join(record_name(id)), &next)?;
-        // Readers can continue verifying immutable content during target copies.
-        // The global lease prevents GC while this EX-to-SH transition is made.
-        fs2::FileExt::unlock(&lease)?;
-        fs2::FileExt::try_lock_shared(&lease)?;
+        // The shared content lease excludes collection throughout the launch.
         Ok(RestoreAdmission::Granted(Box::new(RestoreSession {
             store: CheckpointStore {
                 root: self.root.duplicate()?,
@@ -319,6 +393,7 @@ impl CheckpointStore {
             },
             _lease: lease,
             _continuation_lease: continuation_lease,
+            branch,
             record: next,
         })))
     }
@@ -331,15 +406,16 @@ impl CheckpointStore {
         id: Uuid,
         native: Option<NativeClose<'_>>,
     ) -> Result<serde_json::Value> {
-        let _quota = self.root.quota(true)?;
+        let _quota = self.root.producer_quota()?;
         self.root.recover_capture(id)?;
         let mut record: Record = self.root.json(&record_name(id))?;
         record.validate(&self.root)?;
+        let branch = native.as_ref().and_then(|n| n.intent.branch());
         if let Some(NativeClose {
             intent, producer, ..
         }) = &native
         {
-            match &record.restoration {
+            match record.target(branch) {
                 None => return Ok(serde_json::json!({"owned_restoration":false})),
                 Some(original) if original.intent != **intent => {
                     return Ok(serde_json::json!({"owned_restoration":false}));
@@ -352,18 +428,18 @@ impl CheckpointStore {
         }
         let _lease = self
             .root
-            .job_lock(id, &record.mutex, &record.intent.digest()?, true)?;
+            .job_lock(id, &record.mutex, &record.intent.digest()?, false)?;
         let binding = record
-            .restoration
-            .as_ref()
+            .target(branch)
             .ok_or_else(|| invalid("restore claim absent"))?;
-        let continuation =
-            self.root
-                .continuation_mutex(id, &binding.mutex, &binding.intent.digest()?)?;
+        let continuation = self.root.continuation_mutex(
+            binding.intent.witness(),
+            &binding.mutex,
+            &binding.intent.digest()?,
+        )?;
         fs2::FileExt::try_lock_exclusive(&continuation)?;
         let restoration = record
-            .restoration
-            .as_mut()
+            .target_mut(branch)
             .ok_or_else(|| invalid("restore claim absent"))?;
         if !restoration.closed() {
             if !restoration.producer_settled {
@@ -395,18 +471,17 @@ impl CheckpointStore {
             metadata::atomic_json(&self.root.path.join(record_name(id)), &record)?;
         }
         record
-            .restoration
-            .as_ref()
+            .target(branch)
             .expect("restore claim")
             .target_absent()?;
         Ok(
-            serde_json::json!({"capture":id,"target_absent":true,"target_reserved_bytes":0,"restoration":record.restoration}),
+            serde_json::json!({"capture":id,"target_absent":true,"target_reserved_bytes":0,"restoration":record.target(branch)}),
         )
     }
 }
 impl RestoreSession {
     fn state(&self) -> &Restoration {
-        self.record.restoration.as_ref().expect("owned restoration")
+        self.record.target(self.branch).expect("owned restoration")
     }
     pub(crate) fn intent(&self) -> &RestoreIntent {
         &self.state().intent
@@ -433,22 +508,50 @@ impl RestoreSession {
         }
         Ok(())
     }
+    pub(crate) fn sibling_backings(&self) -> Vec<std::path::PathBuf> {
+        if self.branch.is_none() {
+            return Vec::new();
+        }
+        self.record
+            .forks
+            .iter()
+            .filter(|r| {
+                r.intent.branch() != self.branch
+                    && r.outcome == RestoreOutcome::Activated
+                    && !r.closed()
+            })
+            .map(|r| {
+                r.intent
+                    .destination
+                    .path()
+                    .join("j/firecracker")
+                    .join(r.intent.generation.to_string())
+                    .join("root/restore/memory")
+            })
+            .collect()
+    }
+
     pub(crate) fn files(&self) -> Result<CheckpointFiles> {
         self.store.root.verify_objects(&self.record.objects)
     }
     fn save(&mut self, next: Restoration) -> Result<()> {
-        let _quota = self.store.root.quota(true)?;
+        let _quota = self.store.root.producer_quota()?;
         let actual: Record = self
             .store
             .root
             .json(&record_name(self.record.intent.source.capture))?;
-        if serde_json::to_vec(&actual)? != serde_json::to_vec(&self.record)?
+        actual.validate(&self.store.root)?;
+        if !actual.same_source(&self.record)?
+            || serde_json::to_vec(&actual.target(self.branch))?
+                != serde_json::to_vec(&Some(self.state()))?
             || self.state().producer != Writer::current()?
         {
             return Err(invalid("restore producer or durable preimage differs").into());
         }
-        let mut record = self.record.clone();
-        record.restoration = Some(next);
+        let mut record = actual;
+        *record
+            .target_mut(self.branch)
+            .ok_or_else(|| invalid("restoration disappeared"))? = next;
         record.validate(&self.store.root)?;
         metadata::atomic_json(
             &self

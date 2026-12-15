@@ -232,7 +232,7 @@ function describe(s,link) {
   return ["已保存","已保存内存与磁盘，尚未确认可恢复的工作区。请查看来源和详情。",""];
 }
 
-export async function snapshotView(items,workspaces,{button,openPanel,copyButton,request,desktopAction,clone,branches,removeSnapshot,capture,sources}) {
+export async function snapshotView(items,workspaces,{button,openPanel,copyButton,request,desktopAction,clone,branches,memoryCopies,removeSnapshot,capture,sources}) {
   const links=await workspaceLinks(items,workspaces,request);
   const cloud=workspaces.length>0 || sources.desktop;
   const go = (text,route,style="")=>{
@@ -242,7 +242,7 @@ export async function snapshotView(items,workspaces,{button,openPanel,copyButton
   };
   const help=group("box snapshot-help",
     group("",element("h2",cloud?"下次从这里继续工作":"保存可重复使用的环境"),
-      element("p",cloud?"在「云电脑」点「休眠」，保存打开的窗口、程序和文件。回来后点「恢复云电脑」，每份休眠快照只能恢复一次。":
+      element("p",cloud?"在「云电脑」点「休眠」，保存打开的窗口、程序和文件。需要多台时，先点「创建内存副本」。原云电脑仍可恢复一次。":
         "在支持磁盘快照的运行中沙箱点「更多 → 拍快照」。保存后，可从同一份磁盘创建多个独立沙箱。")),
     group("actions",go(cloud?"前往云电脑":"前往沙箱",cloud?"workspaces":"sandboxes","primary")));
   const running=workspaces.filter(d=>d.phase==="active");
@@ -264,6 +264,9 @@ export async function snapshotView(items,workspaces,{button,openPanel,copyButton
     const tag=element("span",status,"badge "+(tone==="busy"?"waiting in-progress":tone));
     const actions=group("actions");
     const canResume=link?.current && w.phase==="hibernated" && s.state==="ready" && s.cleanup!=="complete";
+    if (s.state==="ready" && s.kind==="memory_and_disk" && s.cleanup!=="complete" && (!link||canResume)) {
+      actions.append(button("创建内存副本",()=>memoryCopies(s)));
+    }
     if (canResume) actions.append(button("恢复云电脑",()=>desktopAction(w,"resume"),"terminal-action"));
     if (s.state==="ready" && s.kind==="rootfs" && s.cleanup!=="complete") {
       actions.append(button("克隆沙箱",()=>clone(s),"terminal-action"),button("创建多个副本",()=>branches(s)));

@@ -499,11 +499,14 @@ impl NativeEngine {
         let admission = self.inner.operations.lock().await;
         if let Some(binding) = &restore {
             // Admission serializes native reservations. An earlier immutable
-            // journal consumes this capture even before its supervisor starts;
-            // competing native targets therefore fail before any allocation.
+            // journal consumes an ordinary continuation even before its supervisor starts.
+            // A fork must have a new immutable branch ID and a new VM generation.
             if self.records()?.iter().any(|record| {
                 record.restore.as_ref().is_some_and(|original| {
                     original.intent.reference.capture == binding.intent.reference.capture
+                        && (!original.intent.fork
+                            || original.intent.restoration == binding.intent.restoration
+                            || original.intent.sandbox == binding.intent.sandbox)
                 })
             }) {
                 return Err(ApiError::new(

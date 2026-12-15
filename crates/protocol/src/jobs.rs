@@ -117,6 +117,14 @@ pub struct PreviewLink {
     pub relative_url: String,
 }
 
+/// Secret browser bootstrap URL. Never log or persist this value.
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct InteractivePreview {
+    pub id: Uuid,
+    pub expires_at: DateTime<Utc>,
+    pub url: String,
+}
+
 /// A named project keeps one managed data volume. Its compute leases are replaceable.
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]

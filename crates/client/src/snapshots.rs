@@ -80,6 +80,31 @@ impl Client {
         Ok(branch)
     }
 
+    /// Submit a memory copy. Retry only with the same request and key.
+    pub async fn fork_memory(
+        &self,
+        id: Uuid,
+        options: &ForkMemorySnapshot,
+        key: &str,
+    ) -> Result<SnapshotRestored> {
+        if !options.acknowledge_private_state {
+            return Err(Error::Protocol(
+                "memory copies inherit private application state",
+            ));
+        }
+        let value: SnapshotRestored = Self::json(
+            self.send(
+                Method::POST,
+                &format!("v1/snapshots/{id}/fork"),
+                Some(serde_json::json!(options)),
+                Some(key),
+            )
+            .await?,
+        )
+        .await?;
+        restoration(&value, Some(id), None)?;
+        Ok(value)
+    }
     /// Request a new sandbox restored from `id` using the specified target configuration.
     /// Follow its operation for the restoration outcome.
     pub async fn restore_snapshot(

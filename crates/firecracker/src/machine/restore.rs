@@ -1,6 +1,7 @@
 //! Actual private continuation gate. Native-manager/public orchestration stays
 //! separate; the core loader performs no test marker commands or workload writes.
 use super::*;
+mod demand;
 use crate::checkpoint::{
     CheckpointProbeConfig, CheckpointReference, CheckpointRuntime,
     storage::{
@@ -55,7 +56,11 @@ pub(crate) fn runtime(input: &BootInput) -> Result<CheckpointRuntime> {
         host_compatibility_sha256: host_compatibility()?,
     })
 }
-fn backing(path: &Path, expected: &crate::checkpoint::CheckpointContent) -> Result<()> {
+fn backing(
+    path: &Path,
+    expected: &crate::checkpoint::CheckpointContent,
+    max_links: u64,
+) -> Result<()> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
@@ -64,7 +69,7 @@ fn backing(path: &Path, expected: &crate::checkpoint::CheckpointContent) -> Resu
     if !metadata.is_file()
         || metadata.uid() != 0
         || metadata.mode() & 0o222 != 0
-        || metadata.nlink() != 1
+        || !(1..=max_links).contains(&metadata.nlink())
         || digest(file)? != (expected.sha256.clone(), expected.size_bytes)
     {
         return Err(invalid("restored immutable backing file differs").into());
@@ -114,12 +119,11 @@ impl Machine {
             manifest.state.size_bytes,
             0o444,
         )?;
-        crate::fileio::copy(
+        demand::stage(
+            session,
             files.memory,
             &directory.join("memory"),
-            &manifest.memory.sha256,
-            manifest.memory.size_bytes,
-            0o444,
+            &manifest.memory,
         )?;
         File::open(&directory)?.sync_all()?;
         File::open(&self.jail)?.sync_all()?;
@@ -148,8 +152,19 @@ impl Machine {
         if jail.metadata()?.uid() != 0 || jail.metadata()?.mode() & 0o7777 != 0o755 {
             return Err(invalid("restore jail immutability boundary unconfirmed").into());
         }
-        backing(&directory.join("state"), &manifest.state)?;
-        backing(&directory.join("memory"), &manifest.memory)?;
+        backing(&directory.join("state"), &manifest.state, 1)?;
+        backing(
+            &directory.join("memory"),
+            &manifest.memory,
+            if intent.fork { 64 } else { 1 },
+        )?;
+        if intent.fork {
+            demand::confirm(
+                api.peer_identity().pid,
+                &directory.join("memory"),
+                &manifest.memory,
+            )?;
+        }
         session.source_absent()?;
         self.check_expiry()?;
         // Only PID1/control becomes schedulable: the captured workload cgroup
@@ -301,6 +316,7 @@ pub async fn validate_restore(cfg: RestoreProbeConfig) -> RestoreProbeReport {
             Ok(manifest.rootfs_origin.clone())
         })?;
         let intent = RestoreIntent {
+            fork: false,
             reference: cfg.reference.clone(),
             runtime: runtime(&cfg.artifacts)?,
             rootfs_origin,

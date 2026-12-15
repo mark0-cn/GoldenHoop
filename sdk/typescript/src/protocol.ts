@@ -154,6 +154,11 @@ export type FileData = {
 
 export type FileKind = "file" | "directory" | "symlink" | "other";
 
+export type ForkMemorySnapshot = {
+  acknowledge_private_state: boolean;
+  ttl_seconds?: number | null;
+};
+
 export type Handoff = {
   active: boolean;
   revision: number;
@@ -187,6 +192,12 @@ export type QuotaResources = {
   memory_bytes: number;
   pids: number;
   sandboxes: number;
+};
+
+export type InteractivePreview = {
+  expires_at: string;
+  id: string;
+  url: string;
 };
 
 export type Isolation = "oci" | "gvisor" | "kata" | "firecracker";

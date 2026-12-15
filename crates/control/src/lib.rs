@@ -6,6 +6,7 @@ mod desktop_relay;
 pub mod fleet;
 pub mod host_process;
 pub mod http;
+pub mod interactive;
 pub mod security;
 mod telemetry;
 pub mod worker;

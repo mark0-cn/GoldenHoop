@@ -109,14 +109,16 @@ impl AgentCapabilities {
                           rights: &[KeyPermission],
                           global_access: bool,
                           new_slot: bool| {
-            let authorized = (!global_access || self.global_access)
+            let authorized = (id != "memory_fork" || self.administrator)
+                && (!global_access || self.global_access)
                 && rights.iter().all(|p| self.permissions.contains(p));
             let eligible: Vec<_> = self
                 .runtimes
                 .iter()
                 .filter(|r| {
                     let supported = match id {
-                        "preview_link" => matches!(
+                        "memory_fork" => r.profile == "local-firecracker",
+                        "interactive_preview" | "preview_link" => matches!(
                             r.profile.as_str(),
                             "local-gvisor"
                                 | "local-runc-dev"
@@ -178,6 +180,14 @@ impl AgentCapabilities {
         action("job_submit", &[Commands], &[Read, Execute], false, false);
         action("job_control", &[Commands], &[Read, Execute], false, false);
         action("preview_link", &[Commands], &[Read, Execute], false, false);
+        action(
+            "interactive_preview",
+            &[Commands],
+            &[Read, Execute],
+            false,
+            false,
+        );
+        action("memory_fork", &[MemorySnapshot], &[Read, Write], true, true);
         action("sandbox_terminate", &[], &[Read, Write], false, false);
         action("file_read", &[Files], &[Read], false, false);
         action("file_write", &[Files], &[Read, Write], false, false);
