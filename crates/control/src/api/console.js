@@ -134,16 +134,21 @@ function userMessage(error) {
   if (error.status===403) return "当前令牌没有此操作的权限。请核对授权范围。";
   if (error.status===409 && /snapshot.*retained|restore a hibernated desktop/i.test(error.message)) return "当前快照仍由云电脑或沙箱使用，请在原工作区操作。";
   if (error.status===409 && /desktop sandbox|workspace generation/.test(error.message)) {
-    return "原桌面已停止或发生变化，请到「云电脑」查看最新状态。";
+    return "桌面实例已停止或发生变化，请回到沙箱列表核对最新状态。";
   }
   if (error.name==="TimeoutError") return "服务响应超时。请刷新查看进度，已提交的操作可能仍在执行。";
   if (error instanceof TypeError && /fetch/i.test(error.message)) return "连接中断。请检查网络，刷新核对操作结果。";
   const known=[
+    [/Online execution requires/,"此密钥没有当前沙箱的联网执行权限。请让所有者签发绑定本次运行的联网权限。"],
+    [/Workspace checksum|Saved file checksum/i,"归档校验不一致。请保留原沙箱，在保存记录中检查其他版本。"],
+    [/Connection was revoked|service connection target/,"服务凭据已撤销或变更，请移除旧引用并重新选择。"],
+    [/Name or revision changed/,"名称已存在或版本已变化，请刷新后重新选择。"],
     [/Sandbox name or launch key/,"同名沙箱或请求已存在。请回到沙箱列表继续，或更换名称。"],
     [/Workspace busy|Sandbox busy|launch in progress/,"沙箱正在执行上一项操作，可在后台操作中查看进度。"],
     [/variable|non-secret|credentials or proxy/i,"环境变量名或值不符合要求，敏感信息请使用凭据绑定。"],
     [/Waiting for the graphical|Display service|Graphical session/i,"桌面服务尚未就绪，请查看此沙箱的执行记录并重试。"],
     [/Finish running commands|stop.*terminal/i,"保存前请结束正在运行的命令并关闭终端。"],
+    [/Project archive not saved/i,"有文件无法读取或正在写入。沙箱已保留，请在执行记录查看归档错误后重试。"],
     [/Workspace archive|storage budget/i,"项目归档超出容量。原沙箱仍在，请先清理缓存或下载重要文件。"],
     [/Sandbox generation|Environment or sandbox changed|Workspace session changed/,"当前运行实例或设置已变化，请刷新后再操作。"],
     [/Workspace operation did not finish|Unable to allocate/i,"启动或保存未完成，请检查配额、节点和沙箱状态。"],
@@ -1014,7 +1019,7 @@ async function terminal(box,recipe,embedded) {
   const login=lifetime.signal;
   const stillHere=panels.guard();
   const {openTerminal} = await import("./terminal.js");
-  if (!stillHere()) return;
+  if (embedded?embedded.isClosed():!stillHere()) return;
   login.throwIfAborted();
   const target = ownerFor(box.profile);
   const api = (path,options) => request(health.kubernetes_only?path:scoped(path,target),options);
@@ -1645,6 +1650,7 @@ function newPool(sources) {
   const count = Array.from({length:8},(_,i) => [String(i+1),(i+1)+" 个"]);
   const idle = select("最多保留",count);
   const minimum = select("至少保留",count);
+  const size=select("开发沙箱规格",[["1000","1 核 · 1 GiB"],["2000","2 核 · 2 GiB"],["250","0.25 核 · 384 MiB"]]);
   const forecast = select("需求预测",[["1m","最近一分钟领取数"],["5m","近一分钟和五分钟均值取较大值"]]);
   let replay,lastBody;
   function constrain() {
@@ -1656,6 +1662,7 @@ function newPool(sources) {
     const p = profile(runtime.input.value);
     const desktop = p.id === "local-firecracker";
     image.reset(p);
+    size.label.hidden=size.input.disabled=desktop;
     idle.input.value = desktop ? "1" : "2";
     minimum.input.value = "1";
     constrain();
@@ -1666,7 +1673,7 @@ function newPool(sources) {
   idle.input.onchange = minimum.input.onchange = constrain;
   runtime.input.onchange = update;
   update();
-  openPanel("创建预热池",form([runtime,image,group("resource-fields",idle.label,minimum.label),forecast,hint],"创建预热池",async () => {
+  openPanel("创建预热池",form([runtime,image,size,group("resource-fields",idle.label,minimum.label),forecast,hint],"创建预热池",async () => {
     const session = lifetime.signal;
     const p = profile(runtime.input.value);
     const desktop = p.id === "local-firecracker";
@@ -1675,7 +1682,7 @@ function newPool(sources) {
     check(!desktop || source === sources.desktop?.image,"桌面默认镜像不可用。请检查云电脑实例。");
     const template = {profile:p.id,image:source,ttl_seconds:desktop ? 1200 : 900, metadata:{},
       resources:desktop ? {cpu_millis:1000,memory_bytes:536870912,pids:256} :
-        {cpu_millis:250,memory_bytes:402653184,pids:p.id === "kubernetes-gvisor" ? p.max_resources.pids : 256},
+        {cpu_millis:Number(size.input.value),memory_bytes:size.input.value==="250"?402653184:Number(size.input.value)/1000*2**30,pids:p.id === "kubernetes-gvisor" ? p.max_resources.pids : 256},
       required_capabilities:desktop ? ["commands","files","memory_snapshot","network_isolation"] : ["commands","files"]};
     if (+minimum.input.value < +idle.input.value) {
       template.metadata["goldenhoop.pool.min_idle"] = minimum.input.value;
@@ -2024,7 +2031,8 @@ async function sandboxes() {
   return list;
 }
 
-const jobs=jobBoard({request,post,button,form,panels,complete,confirmAction,streamEvents,notice,refresh,createSandbox,key,variableFields});
+const jobs=jobBoard({request,post,button,form,panels,complete,confirmAction,streamEvents,notice,refresh,createSandbox,key,variableFields,
+  capabilities:()=>access,shared:()=>health?.shared_control,targets:async()=>(await workbench.inventory()).rows,background:()=>operations});
 const operations=operationCenter({button,openPanel,panels,notice,userMessage,confirmAction});
 function makeWorkbench(){
   return workspaceUI({
@@ -2143,6 +2151,7 @@ async function refresh(quiet=false) {
 }
 
 function disconnect() {
+  jobs.reset();
   panels.reset();
   workbench?.dispose();workbench=null;access=null;operations.clear();
   sessionExecutions.clear();
@@ -2213,8 +2222,10 @@ byId("logout").onclick = disconnect;
 byId("refresh").onclick = event => perform(event.currentTarget,async ()=>{
   if (await refresh()) notice(byId("heading").textContent+"已刷新");
 });
-window.addEventListener("hashchange", () => {
+window.addEventListener("hashchange", async () => {
+  const route=location.hash.slice(1);
   panels.reset();
-  refresh();
+  if(workbench&&!await workbench.approveNavigation(route))return;
+  if(route===location.hash.slice(1))await refresh();
 });
 window.addEventListener("pagehide", disconnect);

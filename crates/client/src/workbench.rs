@@ -142,6 +142,44 @@ impl Client {
         Ok(saved)
     }
 
+    /// Return the file releases and SHA-256 values that can be downloaded or copied.
+    pub async fn sandbox_versions(&self, id: Uuid) -> Result<Value> {
+        let page: Value = self.get(&format!("v1/sandboxes/{id}/versions")).await?;
+        if page["id"] != id.to_string() || !page["items"].is_array() {
+            return Err(Error::Protocol("version inventory mismatch"));
+        }
+        Ok(page)
+    }
+
+    /// Create a separately owned stopped project. A replay may resolve a
+    /// later run of that same copy. It never reuses the source's credentials.
+    pub async fn clone_sandbox(
+        &self,
+        id: Uuid,
+        spec: &CloneSandbox,
+        key: &str,
+    ) -> Result<SandboxBinding> {
+        let response = self
+            .send(
+                Method::POST,
+                &format!("v1/sandboxes/{id}/clone"),
+                Some(serde_json::json!(spec)),
+                Some(key),
+            )
+            .await?;
+        let fresh = response.status().as_u16() == 201;
+        let target: SandboxBinding = Self::json(response).await?;
+        valid_binding(&target, None)?;
+        if target.name != spec.name
+            || target.id == id
+            || target.persistence != SandboxPersistence::Files
+            || (fresh && (target.sandbox_id.is_some() || target.state != "stopped"))
+        {
+            return Err(Error::Protocol("sandbox copy mismatch"));
+        }
+        Ok(target)
+    }
+
     /// List visible personal and team presets, or the retained revisions of one preset.
     pub async fn sandbox_presets(&self, id: Option<Uuid>) -> Result<Value> {
         let path = id.map_or_else(

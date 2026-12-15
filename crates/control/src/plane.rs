@@ -561,12 +561,26 @@ impl Unified {
                 ("sandbox_launch", true),
                 ("workspace_variables", true),
                 ("workspace_versions", true),
+                ("workspace_presets", true),
+                (
+                    "service_connections",
+                    config.dev.as_ref().is_some_and(|hub| hub.vault.is_some()),
+                ),
                 (
                     "workspace_resize",
                     self.members.iter().any(|m| !m.catalog.is_empty()),
                 ),
                 ("development_desktop", desktop),
             ] {
+                let allowed = match name {
+                    "workspace_presets" => self
+                        .dev_permit(false, development::Network::Offline)
+                        .is_ok(),
+                    "service_connections" => self
+                        .dev_permit(true, development::Network::Allowlist)
+                        .is_ok(),
+                    _ => allowed,
+                };
                 let ready = allowed && eligible && supported;
                 report.actions.push(AgentAction {
                     id: name.into(),

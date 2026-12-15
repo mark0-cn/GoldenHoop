@@ -138,6 +138,25 @@ class Client(CodeClientMixin, TemplateClientMixin):
         result = self._request("PUT", f"v1/sandboxes/{current['id']}/variables", body)
         return _workbench.saved(current, expected_revision, variables, result)
 
+    def sandbox_versions(self, logical_id: str) -> dict:
+        """List retained file archives and the revision used on the next open."""
+        data = self._request("GET", "v1/sandboxes/" + _workbench.checked_id(logical_id) + "/versions")
+        if not isinstance(data, dict) or data.get("id") != logical_id or not isinstance(data.get("items"), list):
+            raise ProtocolError("sandbox version response mismatch")
+        return data
+
+    def clone_sandbox(self, logical_id: str, name: str, revision: dict, *, key: str) -> SandboxBinding:
+        """Copy one reviewed version to a separate offline sandbox without starting compute."""
+        if not key or type(revision.get("version")) is not int or revision["version"] <= 0:
+            raise ValueError("a positive version and stable request key are required")
+        body = dict(name=name, version=revision["version"], sha256=revision["sha256"])
+        path = "v1/sandboxes/" + _workbench.checked_id(logical_id) + "/clone"
+        reply = self._request("POST", path, body, key=key, timeout=120)
+        target = _workbench.binding(reply)
+        if target["name"] != name or target["id"] == logical_id or target["persistence"] != "files":
+            raise ProtocolError("unexpected sandbox clone")
+        return target
+
     def sandbox_presets(self, preset_id: str | None = None) -> dict:
         """List accessible presets or one preset's retained versions."""
         suffix = "" if preset_id is None else "/" + _workbench.checked_id(preset_id)

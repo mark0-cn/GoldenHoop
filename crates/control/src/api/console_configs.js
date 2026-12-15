@@ -38,7 +38,7 @@ export async function publishPreset(ctx,r){
   selected.input.onchange=scope.input.onchange=update;
   update();
   const definition={environment:r.environment,desktop:r.graphical,persistence:r.mode,network:s.network,ttl_seconds:s.ttl_seconds,
-    cpu_millis:s.cpu_millis,memory_mib:s.memory_mib,working_directory:s.working_directory,variables:{...s.template_variables,...s.variables},
+    cpu_millis:s.cpu_millis,memory_mib:s.memory_mib,prefer_warm:s.prefer_warm===true,working_directory:s.working_directory,variables:{...s.template_variables,...s.variables},
     labels:s.labels||{},startup:s.startup||"",allow_hosts:r.work.extra_hosts||[]};
   if(s.display)definition.resolution=s.display;
   if(r.mode==="memory"){definition.idle_seconds=s.idle_seconds;definition.retention_seconds=s.retention_seconds}

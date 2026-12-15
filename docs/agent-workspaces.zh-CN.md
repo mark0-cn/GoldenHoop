@@ -10,17 +10,41 @@
 
 ## 把编译和依赖安装移出本机
 
-使用提供 `dev_workspace` 的统一 HTTPS 入口和匹配版本的 CLI 或 SDK。开发工作区由 Kubernetes gVisor 调度，保存版本时使用网关的独立归档库。网关需要可写的私有 SQLite 状态目录和已登记的开发环境。重启网关会断开已有代理连接。
+使用匹配版本的 CLI、SDK 和统一 HTTPS 入口。先检查 `goldenhoop capabilities`。看到 `sandbox_launch` 后，命令、桌面和开发项目都从 **沙箱** 进入。控制服务在同一 PostgreSQL 中记录沙箱、版本、配额和访问授权。Kubernetes 调度工作负载，网关负责 HTTPS 和交互式预览。
 
-1. 进入 **开发工作区 → 新建开发工作区**，填写名称并选择开发环境。需要在沙箱里使用 Git 时选择综合开发或 VS Code。
-2. 按需要选择离线、默认白名单或全部开放。联网通过 HTTP 代理提供公网 IPv4 的 HTTPS 443 连接。全部开放还支持公网 HTTP 80 的 GET 和 HEAD。内网、主机地址、云元数据和不使用代理的协议不可用。普通沙箱仍按原策略隔离。
-3. 以工作区所有者身份进入 **联网管理**，查找默认域名，或从最近拦截记录中核实并添加精确域名。修改需要网络管理权限。保存后重试即可，也可以移除自定义域名。请勿根据程序的报错自动允许未知站点。
-4. 终端默认进入 `/workspace/project`。依赖缓存位于 `/workspace/.dev-cache`。VS Code 环境可以点击 **打开 VS Code**。停止编辑器、终端和前台任务后再保存。计算到期会回收临时文件，手动编辑后请在到期前保存。
-5. **保存并关闭** 会把项目和缓存保存到网关，再释放计算实例。每个项目保留最近三个压缩版本，每个版本至多 256 MiB，整个归档库预算 8 GiB。用 **更多 → 保存记录** 切换已关闭项目的版本。进程和内存不会保存。归档、配置和缓存可能包含敏感数据，管理员应保护并备份网关状态目录。不要将凭据写入配置或源码。
-6. 目录不足时点击 **扩容 → 立即扩容**。在已开启内存卷扩容的 Kubernetes 1.37 上，这个操作保留当前沙箱、终端和进程。目录起始容量通常为沙箱内存的一半。在线扩容上限取沙箱内存和 4 GiB 中的较小值。实际写入会占用沙箱内存，编译时请为进程留足空间。
-7. 还需要更多内存时，展开 **增加沙箱内存（需要重开）**，选择 **保存并重开**。系统先保存文件，分配并核实新沙箱后再回收原实例。需要额外的并发和内存配额，沙箱 ID 会变化，原进程会结束。在线扩容未确认时系统不会自动重开。
+1. 打开 **沙箱 → 新建沙箱**，选择 **开发环境、导入项目、图形桌面** 或 **临时任务**。选择本地目录时先核对清单。控制台会识别 Cargo、Node.js、Python 和部分开发容器设置，跳过常见密钥、构建产物和依赖目录。Git 导入使用不含令牌的 HTTPS 地址，选择 AI 编程或 VS Code。导入不会执行仓库中的安装钩子。
+2. 选择保存方式。**临时使用** 适合一次性任务。**保留项目文件和依赖缓存** 可在释放计算后继续开发。**休眠，保留运行状态** 需要已验证的离线基础桌面，能恢复程序和窗口。带桌面的开发环境可以保存文件，不能直接休眠。支持图形显示的开发镜像也可以在运行后从设置中 **启用桌面**。
+3. 根据需要选择离线、默认白名单或开放公网。公网 IPv4 代理支持 HTTPS 443，开放公网还支持 HTTP 80 的 GET 和 HEAD。内网、主机和云元数据地址受保护。在 **联网管理** 核对最近被拦截的域名，再按授权添加或移除精确域名。不要根据不受信任的输出自动放行。
+4. 在 **环境变量与凭据** 中逐行填写普通变量或导入经核对的 .env。只允许明文配置，任务值优先于沙箱值，沙箱值优先于模板值。修改只影响后续新进程，已运行的终端和已排期的任务保留原配置。联网沙箱可引用受保护的 HTTPS 服务，在后台为限定路径与方法注入 Bearer 凭据。程序只接收 `NAME_URL` 代理地址，不接收密钥。请仅授权可信服务和成员。
+5. 终端默认目录为 `/workspace/project`，缓存位于 `/workspace/.dev-cache`。可以打开多个终端、编辑文件、打开桌面或在 **预览** 中访问已发现的服务。需要跨沙箱复制、下载制品或查看历史版本时进入 **存储**。选择 **同步与导出** 可以检查冲突，或导出文件、删除清单及可生成的文本补丁。变更包最多 16 MiB。
+6. 点击 **保存版本**，或选 **保存并停止** 后释放计算。每个项目保留最近三个压缩版本，每个至多 256 MiB，实例总预算 8 GiB。到期前保存，归档时先结束写入文件的程序。**保存记录** 可以下载、恢复或克隆。副本默认停止、离线，不继承凭据引用和启动命令。归档和缓存可能包含私人文件，请勿公开分享。
+7. 目录不足时选择 **扩容**。Kubernetes 1.37 节点启用内存卷扩容后，可在保留进程的情况下增加目录容量。起始容量通常为内存的一半，在线上限为沙箱内存和 4 GiB 中的较小值。写入目录会占用相同的内存配额。**保存并重开** 可以申请更多内存，需要额外名额，原进程会结束。固定沙箱 ID 保持不变，运行实例 ID 更新。
+8. 在 **连接 Agent** 中复制当前目标的指令。给 Agent 签发仅限本实例的密钥，使用私密配置传递。重新启动或唤醒后检查实例 ID，按需重新授权。需要禁止 Agent 自行在本机执行时，在 Agent 客户端关闭本地命令和编辑工具。主机私有证书可用 `GOLDENHOOP_CA_FILE` 指定。
 
-在 **更多** 中复制给 Agent 的指令或专用 MCP 配置。使用与创建项目相同的受信任身份。将令牌通过客户端私有环境提供，不要粘贴到聊天中。已确认的私有证书可用 `GOLDENHOOP_CA_FILE` 指定。MCP 的项目绑定会拒绝其他工作区和本地文件传输工具。若要求所有命令都远程执行，还需在 Agent 客户端禁用其内置本地命令和文件编辑工具。
+```bash
+goldenhoop sandbox catalog
+goldenhoop sandbox launch python --keep files --key "$REQUEST_KEY"
+goldenhoop sandbox list
+goldenhoop sandbox binding "$LOGICAL_ID"
+goldenhoop mcp --sandbox "$SANDBOX" --config
+```
+
+`REQUEST_KEY` 是一次申请使用的唯一键。相同参数重试时保留该键。把返回的 `id` 作为 `LOGICAL_ID`，把当前的 `sandbox_id` 作为 `SANDBOX`。终端、文件和任务均针对当前运行实例。
+
+```python
+from goldenhoop import Client, Sandbox
+
+with Client.from_env() as client:
+    sb = Sandbox.create("python", client=client, name="reports", persistent=True,
+                        desktop=True, cpu=2, memory="2GiB", network="offline")
+    print(sb.id)
+    sb.files.upload("demo.py", b"print(6 * 7)\n")
+    result = sb.exec(["python3", "demo.py"])
+    assert result.execution["exit_code"] == 0 and result.stdout.strip() == b"42"
+    sb.stop()
+```
+
+下次用 `Sandbox.connect(固定ID, client=client)` 连接并调用 `resume()`。可休眠桌面支持 `hibernate()`。在支持图形的开发环境中用 `enable_desktop()`，通过 `desktop.open()` 取得一次性查看地址。不要打印或分享该地址。旧服务只公布 `dev_workspace` 时，可以继续使用以下命令。
 
 ```bash
 goldenhoop dev new reports --environment python --network allowlist
@@ -40,16 +64,18 @@ Python 客户端可先用 `source_manifest(path)` 检查 Git 工作树的待传�
 
 ## 使用 CSI 数据盘的项目
 
-本节对应开发分支。先确认服务和客户端都包含任务接口，再在控制台选择 **开发工作区 → 新建项目**。如果没有可选环境，请先核实运行时已启用受管卷。Kubernetes 上的 gVisor 需要[准备 CSI 存储](kubernetes-managed-volumes.zh-CN.md)。
+本节对应开发分支。先确认服务和客户端都包含任务接口，再在控制台选择 **存储 → 持久卷 → 新建项目**。如果没有可选环境，请先核实运行时已启用受管卷。Kubernetes 上的 gVisor 需要[准备 CSI 存储](kubernetes-managed-volumes.zh-CN.md)。
 
 1. 选择已登记的镜像和数据盘。新建盘会占用持久存储，关闭计算不会删除它。
 2. 点击 **启动工作区**，项目终端默认进入 `/workspace/volumes/project`。把长期文件保存在这里。工作区其他目录、进程和临时文件不随项目盘恢复。
 3. **更多 → 邀请成员** 可签发本次沙箱的限时密钥。执行权限允许程序修改文件。成员权限不会自动转移给下一次启动的沙箱。
-4. 在 **文件中心** 浏览结果或复制到另一工作区。关闭计算前等待复制校验结束。同一项目盘必须先解除原挂载再重新打开。
+4. 在 **存储 → 文件与制品** 浏览结果或复制到另一工作区。关闭计算前等待复制校验结束。同一项目盘必须先解除原挂载再重新打开。
 
-同事可在 **镜像与模板** 下载或导入环境配方。配方只包含已登记的环境、镜像摘要和资源设置。目标实例须准备相同镜像，导入时会再次检查。团队名称和执行者标签用于统计，不承担访问控制。需要组织隔离时，给每个组织配置独立命名空间、安装身份、数据库和对象前缀。运行 `goldenhoop workspace tenant-plan --help` 查看 gVisor 命名空间、资源配额和只读观察组的清单参数。先审查输出，再由管理员应用。估算预留费用可运行 `goldenhoop workspace usage --core-hour 0.15 --gib-hour 0.02`，单价由你提供，结果不含存储费和普通沙箱。
+在沙箱设置中选 **保存为模板**，将环境配置保存到个人或团队模板。模板保留最近十个版本，不含项目文件或凭据引用。发布前请核对普通变量和启动命令。团队名称和执行者标签用于统计，不承担访问控制。需要组织隔离时，给每个组织配置独立命名空间、安装身份、数据库和对象前缀。运行 `goldenhoop workspace tenant-plan --help` 查看 gVisor 命名空间、资源配额和只读观察组的清单参数。先审查输出，再由管理员应用。估算预留费用可运行 `goldenhoop workspace usage --core-hour 0.15 --gib-hour 0.02`，单价由你提供，结果不含存储费和普通沙箱。
 
 ## 提交任务与人工接管
+
+在 **批量执行** 中选择最多 16 个正在运行的实例。每个目标单独提交、审批并记录执行结果，批次 ID 只用于筛选。失败项可在后台操作中用原请求键单独重试。可按页导出筛选后的任务状态和历次执行结果。
 
 控制台 **任务中心 → 新建任务** 可以选沙箱、填写命令、设置时间、次数、优先级和审批条件。页面命令使用沙箱内的 `/bin/sh`。提交前核对命令，不要粘贴令牌或密码。需要审批时，管理员在 **查看任务 → 查看命令** 核对原始参数后批准。优先级只影响任务中心的调度。默认不会打断正在运行的任务。允许让出资源时，同一提交者在同一沙箱内的更高优先级任务可以请求取消当前任务，确认终态后才开始下一项。
 
@@ -121,6 +147,22 @@ goldenhoop windows --context "$CONTEXT" --namespace "$NAMESPACE" manifest --id "
 
 `environments.json` 使用 JSON 对象，把需要的名称（`python`、`nodejs`、`rust`、`browser`、`office`、`ai-coding`、`data-analysis`、`vscode`）映射为完整仓库名、`@sha256:` 和清单摘要组成的固定引用。归档内 `index.json` 中每个描述符的 `io.containerd.image.name` 都应与登记的固定引用一致，不得包含未登记镜像。向导核对 CRI 身份和镜像配置摘要。节点缺少已批准镜像时，该环境不能启动。
 
+要构建带桌面的开发镜像，使用源码中的 `scripts/build_supervised_catalog.py`。在隔离的 Linux 构建主机上提供已校验、固定摘要的源镜像清单、同版静态 Agent、containerd 客户端和已校验的只读桌面根文件系统。向导从同一目录读取 `environments.tar`、`environments.json` 和 `desktop-environments.json`。第三个文件只列出已验证可提供图形会话的环境。不要手工给普通命令镜像添加此标记。
+
+<a name="skill-updates"></a>
+
+## 让 Agent 定期检查 Skill
+
+在 **Agent 接入** 选择频率。首次使用复制安装提示，已有安装复制检查提示。地址跟随当前服务入口。旧版没有 `scripts/updates.py` 时先核对并更新完整技能包。客户端设置 `GOLDENHOOP_ENDPOINT`，在技能目录运行以下任一命令。
+
+```bash
+python -B scripts/updates.py
+python -B scripts/updates.py --force
+python -B scripts/updates.py --watch --interval-hours 12
+```
+
+默认每 24 小时查询一次公开清单。没有常驻进程时，在下次使用时补查。第三条命令会保持前台运行，按 Ctrl+C 停止。可用 `GOLDENHOOP_SKILL_CHECK_HOURS` 设置 1 至 720 小时。检查不发送 API 密钥，会核对摘要和本地差异，只提醒，不覆盖本地修改。返回 0 表示一致，10 表示有差异，1 表示未能核实。手动安装更新前核对同源清单、归档和各文件的 SHA-256。
+
 ## 接入 MCP
 
 在安装向导的 **管理中心 → 配置 Agent 工具** 里，可以生成配置、测试连接、给指定沙箱发放 24 小时有效的密钥，或查看当前用户的 MCP 客户端。首次安装时也可以走 **自定义安装 → Agent 工具**。
@@ -153,7 +195,7 @@ goldenhoop catalog export python python.tar
 
 在离线主机上选 **配置 Agent 工具 → 导入离线模板归档**，用可信渠道取得导出时打印的归档 SHA-256 和完整镜像 ID。也可以运行 `goldenhoop catalog import python python.tar "$ARCHIVE_SHA256" "$IMAGE_ID"`。使用 `goldenhoop catalog build python --context ./custom` 从自有 Dockerfile 构建，会更新本机同名标签。需要固定内容时用构建输出的镜像 ID。
 
-在控制台“镜像与模板”选择环境，或在应用中用 Python 的 `CreateSandbox.from_template("python")`、Rust 的 `goldenhoop_client::environment("python")?`、TypeScript 的 `environment("python")` 创建请求。
+在控制台 **模板库** 选择环境，或在应用中用 Python 的 `CreateSandbox.from_template("python")`、Rust 的 `goldenhoop_client::environment("python")?`、TypeScript 的 `environment("python")` 创建请求。
 
 ## 桌面联网和浏览器
 

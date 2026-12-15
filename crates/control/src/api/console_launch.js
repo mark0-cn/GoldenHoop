@@ -83,15 +83,15 @@ export function cards(ctx,current=null,onPick){
   }
   return list;
 }
-const skip=/^(?:\.git|\.ssh|\.gnupg|\.aws|\.kube|\.config|node_modules|\.?venv|__pycache__|target|\.terraform|\.cache|\.npmrc|\.pypirc|\.netrc|\.git-credentials|\.docker|\.azure|\.gcloud|\.env.*|id_rsa.*|id_ed25519.*|.+\.(?:pem|key|p12|pfx|jks|kdbx))$/i;
-function selection(files){
+const skip=/^(?:\.git|\.hg|\.svn|\.codex|\.github-secrets|\.dev-cache|credentials\.json|credentials\.toml|secrets\.json|\.ssh|\.gnupg|\.aws|\.kube|\.config|node_modules|\.?venv|__pycache__|target|\.terraform|\.cache|\.npmrc|\.pypirc|\.netrc|\.git-credentials|\.docker|\.azure|\.gcloud|\.env.*|id_rsa.*|id_ed25519.*|.+\.(?:pem|key|p12|pfx|jks|kdbx))$/i;
+export function selection(files){
   const seen=new Set(),items=[];
   let total=0,skipped=0;
   for(const file of files){
     const path=file.webkitRelativePath.split("/").slice(1);
-    if(!path.length||path.some(k=>!k||k==="."||k===".."||/[\u0000-\u001f\\]/.test(k)||skip.test(k))){skipped++;continue;}
+    if(!path.length||path.some(k=>!k||/[. ]$/.test(k)||/^(?:aux|con|nul|prn|com[0-9]|lpt[0-9])(?:\..*)?$/i.test(k)||/[\u0000-\u001f\\:*?"<>|]/.test(k)||skip.test(k))){skipped++;continue;}
     const name=path.join("/");
-    if(seen.has(name)||name.length>1000)throw new Error("文件路径过长或重复。");
+    if(seen.has(name)||name.length>=490)throw new Error("文件路径过长或重复。");
     seen.add(name);
     if(file.size>16*1024**2)throw new Error("单文件超过 16 MiB，请使用 SDK 分块传输。");
     total+=file.size;
@@ -102,18 +102,24 @@ function selection(files){
   return {items,skipped,total,seen};
 }
 
+function devcontainer(text){
+  // Dev Containers commonly use JSON with comments and trailing commas.
+  // Keep quoted URLs and escapes intact. Never evaluate expressions.
+  return JSON.parse(text.replace(/"(?:[^"\\]|\\.)*"|\/\/[^\r\n]*|\/\*[\s\S]*?\*\//g,x=>x.startsWith('"')?x:" ")
+    .replace(/"(?:[^"\\]|\\.)*"|,\s*(?=[}\]])/g,x=>x.startsWith('"')?x:""));
+}
 async function detectProject(files){
   const dev=files.items.find(f=>[".devcontainer/devcontainer.json",".devcontainer.json"].includes(f.name));
   let env="",variables={};
   if(dev&&dev.file.size<65536){
     try{
-      const config=JSON.parse(await dev.file.text());
+      const config=devcontainer(await dev.file.text());
       const custom=config?.customizations?.goldenhoop?.environment;
       const base=String(config?.image||"").split("/").pop().split(":")[0];
       env=typeof custom==="string"?custom:({node:"nodejs","javascript-node":"nodejs","typescript-node":"nodejs",python:"python",rust:"rust"})[base];
       variables=Object.fromEntries(Object.entries(config?.containerEnv||{}).filter(([k,v])=>
         typeof v==="string"&&variableAllowed(k,v)&&!v.includes("$")&&!v.includes("\n")).slice(0,32));
-    }catch{ /* Keep manual selection for JSONC and unsupported configurations. */ }
+    }catch{ /* Unsupported declarations leave the environment selectable. */ }
   }
   if(!env)env=files.seen.has("Cargo.toml")?"rust":files.seen.has("package.json")?"nodejs":
     ["pyproject.toml","requirements.txt","setup.py"].some(f=>files.seen.has(f))?"python":"ai-coding";
@@ -121,22 +127,38 @@ async function detectProject(files){
 }
 
 export async function syncProject(ctx,id,source){
+  const hashes=Object.create(null);
   const path="v1/sandboxes/"+id;
   if(source.kind==="git"){
-    await ctx.exec(id,["git","-c","credential.helper=","-c","http.followRedirects=false","clone","--depth","1","--",source.url,"."],180);
-    return;
+    await ctx.exec(id,["git","-c","credential.helper=","-c","http.followRedirects=false","clone","--depth","1","--",source.url,"."],180,{cwd:"/workspace/project"});
+    return hashes;
   }
   let next=0,done=0;
   const upload=async()=>{
     while(next<source.items.length){
       ctx.login.throwIfAborted();
       const {file,name}=source.items[next++];
-      await ctx.request(path+"/files",{method:"PUT",body:{path:"project/"+name,data_base64:ctx.base64(new Uint8Array(await file.arrayBuffer()))},signal:AbortSignal.timeout(90000)});
+      const data=new Uint8Array(await file.arrayBuffer());
+      hashes[name]=await fileHash(data);
+      if(source.expected)ctx.check(source.expected[name]===hashes[name],"本地文件已变化，请重新选择并核对。");
+      await ctx.request(path+"/files",{method:"PUT",body:{path:"project/"+name,data_base64:ctx.base64(data)},signal:AbortSignal.timeout(90000)});
       done++;
       if(done%8===0||done===source.items.length)ctx.notice("已上传 "+done+" / "+source.items.length+" 个文件",false,true);
     }
   };
-  await Promise.all(Array.from({length:Math.min(3,source.items.length)},upload));
+  const results=await Promise.allSettled(Array.from({length:Math.min(2,source.items.length)},upload));
+  const failed=results.find(r=>r.status==="rejected");
+  if(failed)throw failed.reason;
+  return hashes;
+}
+export async function fileHash(bytes){
+  return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),x=>x.toString(16).padStart(2,"0")).join("");
+}
+
+export async function sourceState(ctx,b,action){
+  const state=await ctx.request("v1/sandboxes/"+ctx.uuid(b.id)+"/source",{method:"POST",body:{action,sandbox_id:b.sandbox_id,generation:b.generation},signal:AbortSignal.timeout(295000)});
+  ctx.check(state.id===b.id&&state.generation===b.generation&&state.sandbox_id===b.sandbox_id&&state.files,"运行实例已变化，暂不继续同步。");
+  return state.files;
 }
 function repository(raw){
   const u=new URL(raw.trim());
@@ -239,6 +261,9 @@ export async function launchForm(ctx,preset="develop",initial={}){
   const memory=field("内存（GiB）","2","number",{min:0.25,max:16,step:0.25});
   const space=select("工作目录容量",[["auto","自动分配"],["1024","1 GiB"],["2048","2 GiB"],["3072","3 GiB"],["4096","4 GiB"]]);
   const ttl=select("单次有效期",[["1200","20 分钟"],["3600","1 小时"],["14400","4 小时"],["28800","8 小时"],["86400","24 小时"]]);
+  const replicas=field("创建数量", "1", "number",{min:1,max:16,step:1});
+  const warm=checkBox("优先使用预热实例","仅领取相同配置的实例。沿用原到期时间，可能早于所选有效期。没有匹配项时按当前规格新建。");
+  warm.input.checked=initial.prefer_warm===true;
   const idle=select("空闲后休眠",[["0","关闭"],["120","2 分钟"],["300","5 分钟"],["600","10 分钟"]]);
   const retention=select("休眠快照保留时间",[["0","手动删除"],["86400","1 天"],["604800","7 天"]]);
   const cwd=valueField("默认工作目录","/workspace/project","项目目录内的路径");
@@ -259,7 +284,7 @@ export async function launchForm(ctx,preset="develop",initial={}){
   });
   const source=fold("项目来源",project.node);
   const resourceHint=element("small");
-  const compute=fold("资源与有效期",group("wb-fields",cpu.label,memory.label,space.label,ttl.label,idle.label,retention.label),resourceHint);
+  const compute=fold("资源与有效期",group("wb-fields",cpu.label,memory.label,space.label,ttl.label,idle.label,retention.label,replicas.label),warm.label,resourceHint);
   const variables=fold("环境变量与凭据",inherited.length?group("wb-stack",element("strong","继承的普通变量 · 同名沙箱变量优先"),
     element("pre",inherited.map(([k,v])=>k+"="+v).join("\n"))):null,variable.node,envHelp,
     element("small",services.node?"联网后可以引用 HTTPS 服务凭据。请勿把令牌粘贴到普通变量。":"普通变量在配置和任务记录中可见。请勿填写令牌或密码。"),services.node);
@@ -342,19 +367,26 @@ export async function launchForm(ctx,preset="develop",initial={}){
     const available=quota?.available;
     const message=native?"到期前请主动休眠，或设置空闲休眠。":mode==="files"?
       "保存并停止会保留项目和缓存。到期前请保存，未保存的更改会丢失。":"停止或到期后，临时文件将被删除。";
-    const limit=available&&(available.sandboxes<1||available.memory_bytes<Number(memory.input.value)*2**30||available.cpu_millis<Number(cpu.input.value)*1000);
+    replicas.label.hidden=replicas.input.disabled=project.kind.value!=="empty";
+    const quantity=replicas.input.disabled?1:Math.max(1,replicas.input.valueAsNumber||1);
+    warm.label.hidden=warm.input.disabled=!catalog.prewarm||native&&(idle.input.value!=="0"||retention.input.value!=="0");
+    const pool=warm.input.checked&&!warm.input.disabled;
+    const limit=available&&!pool&&(available.sandboxes<quantity||available.memory_bytes<quantity*Number(memory.input.value)*2**30||available.cpu_millis<quantity*Number(cpu.input.value)*1000||
+      Number.isFinite(available.pids)&&available.pids<quantity*(caps?.pids||0));
     const warning=limit?"可用配额不足，请调整资源或先停止其他沙箱。":
       !native&&!item?.ready?"此开发环境暂时不可用。":native&&!item?.hibernate?"此环境不支持内存休眠。":"";
     const plan=group("wb-stack",
       element("h3","本次申请"),element("strong",(environmentNames[item.name]||item.name)+(desktop.input.checked?" · 桌面":"")),
-      element("span",cpu.input.value+" 核 · "+memory.input.value+" GiB · "+ttl.input.selectedOptions[0].textContent),
+      quantity>1?element("strong",quantity+" 个沙箱 · 共 "+Number(cpu.input.value)*quantity+" 核 · "+Number(memory.input.value)*quantity+" GiB"):null,
+      element("span",(quantity>1?"每个 ":"")+cpu.input.value+" 核 · "+memory.input.value+" GiB · "+(pool?"最长 ":"")+ttl.input.selectedOptions[0].textContent),
+      pool?element("small","匹配到预热实例时，以该实例的剩余时间为准。"):null,
       element("span",persistence.input.selectedOptions[0].textContent),
       element("span",network.input.selectedOptions[0].textContent),element("small",message),
       available?element("small","可用 "+available.sandboxes+" 个名额 · "+bytes(available.memory_bytes)):null,
       warning?element("p",warning,"error"):null);
     summary.replaceChildren(plan);
     submit.disabled=!!warning;
-    submit.textContent=selected==="import"?"导入并打开":desktop.input.checked?"创建并进入桌面":"创建并进入终端";
+    submit.textContent=quantity>1?"创建 "+quantity+" 个沙箱":selected==="import"?"导入并打开":desktop.input.checked?"创建并进入桌面":"创建并进入终端";
   }
   choose(preset);
   if(initial.environment&&entries.some(([n])=>n===initial.environment)){
@@ -383,7 +415,7 @@ export async function launchForm(ctx,preset="develop",initial={}){
     if(!picked()?.hibernate&&persistence.input.value==="memory")persistence.input.value="files";
   });
   form.addEventListener("change",update);
-  form.addEventListener("input",event=>{if([cpu.input,memory.input].includes(event.target))update()});
+  form.addEventListener("input",event=>{if([cpu.input,memory.input,replicas.input].includes(event.target))update()});
   form.addEventListener("invalid",e=>{const f=e.target.closest("details");if(f)f.open=true},true);
   let replay=ctx.key(),last;
   form.onsubmit=async e=>{
@@ -409,17 +441,33 @@ export async function launchForm(ctx,preset="develop",initial={}){
       if(spec.desktop)spec.resolution=size.input.value;
       if(native){spec.idle_seconds=Number(idle.input.value);spec.retention_seconds=Number(retention.input.value)}
       if(!space.label.hidden&&space.input.value!=="auto")spec.workspace_mib=Number(space.input.value);
-      const value=JSON.stringify(spec);
+      if(warm.input.checked&&!warm.input.disabled)spec.prefer_warm=true;
+      const quantity=input?1:replicas.input.valueAsNumber;
+      check(quantity===1||Number.isInteger(quantity)&&quantity>1&&quantity<=16,"一次可以创建 1 到 16 个沙箱。");
+      if(quantity>1){
+        check(spec.name.length<=57,"批量创建时名称不能超过 57 个字符。");
+        if(!await ctx.confirmAction("将按同一配置创建 "+quantity+" 个独立沙箱。每个沙箱都会占用配额。已创建的实例会保留，失败项可单独重试。","批量创建"))return;
+      }
+      const value=JSON.stringify([spec,quantity]);
       if(last&&last!==value)replay=ctx.key();
       last=value;
       const origin=location.hash;
       const preferred=input?"agent":spec.desktop?"desktop":"terminal";
       const key=replay;
-      const execute=async()=>{
-        const launched=await ctx.request("v1/sandboxes/launch",{method:"POST",key,body:spec,signal:AbortSignal.timeout(410000)});
+      const execute=async(index=0)=>{
+        const body=quantity===1||!spec.name?spec:{...spec,name:spec.name+"-"+(index+1)};
+        const launched=await ctx.request("v1/sandboxes/launch",{method:"POST",key:quantity===1?key:key+"-"+index,body,signal:AbortSignal.timeout(410000)});
         check(launched.sandbox_id&&launched.state==="running","已登记沙箱，请到沙箱列表检查启动状态。");
         if(input){
-          try{await syncProject(ctx,launched.sandbox_id,input)}
+          try{
+            const hashes=await syncProject(ctx,launched.sandbox_id,input);
+            ctx.notice("正在校验导入文件并保存首个版本…",false,true);
+            const current=await sourceState(ctx,launched,"baseline");
+            ctx.check(Object.keys(hashes).every(k=>current[k]===hashes[k]),"有文件内容与本地不符，请检查后重新同步。");
+            const saved=await ctx.request("v1/sandboxes/"+ctx.uuid(launched.id)+"/lifecycle",{method:"POST",body:{
+              action:"save",generation:launched.generation,sandbox_id:launched.sandbox_id},signal:AbortSignal.timeout(320000)});
+            ctx.check(saved.sandbox_id===launched.sandbox_id&&saved.id===launched.id,"未能核实导入后的保存结果。");
+          }
           catch(err){
             const text=ctx.userMessage(err);
             throw new Error("已创建「"+launched.name+"」，导入未完成。原始文件仍在本机，请进入沙箱检查已上传的内容。"+text);
@@ -435,7 +483,23 @@ export async function launchForm(ctx,preset="develop",initial={}){
       };
       submit.disabled=true;cancel.disabled=true;
       await panels.close();
-      await run();
+      if(quantity===1)await run();
+      else{
+        const launchOne=index=>ctx.operations.run("创建「"+(spec.name||environmentNames[spec.environment]||spec.environment)+"-"+(index+1)+"」",
+          ()=>execute(index),{open:r=>ctx.go(r.id,preferred),retry:()=>launchOne(index)});
+        let next=0,success=0;
+        const worker=async()=>{
+          while(next<quantity&&!ctx.login.aborted){
+            const index=next++;
+            try{await launchOne(index);success++}catch{ /* Each failure is inspectable in the operation center. */ }
+          }
+        };
+        await Promise.all([worker(),worker()]);
+        if(!ctx.login.aborted){
+          await ctx.refreshIfHome();
+          ctx.notice("已创建 "+success+" / "+quantity+" 个沙箱。"+(success<quantity?"请在后台操作中核对失败项。":""),success<quantity);
+        }
+      }
     }catch(err){
       if(err.name==="AbortError")return;
       if(form.isConnected){error.textContent=ctx.userMessage(err);submit.disabled=false;cancel.disabled=false}

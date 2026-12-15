@@ -1,6 +1,7 @@
 // Interactive sandbox detail. Each running terminal owns an independent session.
 import {element,group,badge,short,date,bytes,table} from "./ui.js";
 import {icon,tabControl} from "./navigation.js";
+import {projectTools} from "./source.js";
 import {explorer} from "./explorer.js";
 
 function linkedButton(ctx,title,glyph,fn,cls=""){
@@ -39,7 +40,8 @@ function terminals(ctx,r,pane){
   }
   async function spawn(){
     if(stopped)return;
-    if(slots.size>=4){notice("当前页面最多同时打开 4 个终端。",true);return}
+    const max=r.graphical&&r.box.profile==="kubernetes-gvisor"?3:4;
+    if(slots.size>=max){notice("当前沙箱可同时打开 "+max+" 个终端。请先关闭空闲终端。",true);return}
     if(!slots.size)display.replaceChildren();
     const slot={container:group("term-embedded"),closed:false};
     const title="终端 "+(++number);
@@ -178,7 +180,7 @@ export function sandboxDesk(ctx,current,preferred){
     element("small",(ctx.environmentNames[r.environment]||r.environment)+" · "+(r.graphical?"图形桌面 · ":"")+(r.mode==="memory"?"可休眠":r.mode==="files"?"保留项目":r.mode==="volume"?"持久卷":"临时使用")));
   const action=group("actions");
   const run=r.state==="running"&&r.box?.state==="running";
-  if(run)action.append(linkedButton(ctx,"连接 Agent","plug",()=>ctx.connect(r),"terminal-action"));
+  if(run&&can("execute"))action.append(linkedButton(ctx,"连接 Agent","plug",()=>ctx.connect(r),"terminal-action"));
   action.append(linkedButton(ctx,"设置","settings",()=>ctx.config(r)));
   if(run&&can("write")){
     if(r.mode==="files")action.append(button("保存并停止",()=>ctx.act(r,"close")));
@@ -188,7 +190,7 @@ export function sandboxDesk(ctx,current,preferred){
   const alert=group("desk-alerts");
   node.append(group("row desk-tools",head,action),alert);
   let files,terminal,desktop,preview;
-  const view={id:r.id,sid:r.box?.id,state:r.state,node,update(next){r=next;},dirty:()=>!!files?.dirty(),prepareLeave:async()=>{
+  const view={id:r.id,sid:r.box?.id,state:r.state,node,update(next){r=next;},dirty:()=>!!files?.dirty(),guardDirty:()=>files?.dirtyGuard()??true,prepareLeave:async()=>{
     if(!files)return true;
     if(!await files.dirtyGuard())return false;
     desktop?.dispose();
@@ -200,8 +202,8 @@ export function sandboxDesk(ctx,current,preferred){
   }};
   if(!run){
     const body=group("box wb-stack",element("h2",r.name),badge(r.state));
-    if(r.state==="stopped")body.append(element("p","启动后可继续使用已保存的文件。"),button("启动沙箱",()=>ctx.act(r,"open"),"primary"));
-    else if(r.state==="hibernated")body.append(element("p","程序和文件已保存，可从休眠处继续。"),button("唤醒沙箱",()=>ctx.act(r,"resume"),"primary"));
+    if(r.state==="stopped"&&can("write"))body.append(element("p","启动后可继续使用已保存的文件。"),button("启动沙箱",()=>ctx.act(r,"open"),"primary"));
+    else if(r.state==="hibernated"&&can("write"))body.append(element("p","程序和文件已保存，可从休眠处继续。"),button("唤醒沙箱",()=>ctx.act(r,"resume"),"primary"));
     else body.append(element("p",r.box?.reason||"此实例暂不可操作，请查看运行记录。"),button("刷新状态",()=>ctx.refresh()));
     node.append(body);
     view.mount=()=>{};
@@ -231,6 +233,7 @@ export function sandboxDesk(ctx,current,preferred){
     if(id==="preview")preview?.poll(true);
   }
   files=explorer(ctx,r,()=>activate("editor"));
+  if(r.binding&&r.mode==="files"&&can("write")&&can("execute"))files.side.append(projectTools(ctx,r,files));
   if(term)terminal=terminals(ctx,r,term);
   if(graph)desktop=displayPanel(ctx,r,graph);
   if(port)preview=previews(ctx,r,port);
@@ -250,11 +253,11 @@ export function sandboxDesk(ctx,current,preferred){
   if(can("execute"))commands.append(button("新建任务",()=>ctx.jobs.submit(r.box)));
   commands.append(button("执行日志",()=>ctx.executionLog(r.box)),button("任务时间线",()=>ctx.timeline(r.box.id,r.box.profile)));
   if(port)commands.append(button("端口",()=>activate("preview")));
-  if(r.work&&r.mode!=="memory"){
-    if(r.mode==="files")commands.append(button("保存版本",()=>ctx.act(r,"save")),button("保存记录",async()=>(await ctx.devTools()).versions(r.work)));
+  if(can("write")&&r.work&&r.mode!=="memory"){
+    if(r.mode==="files")commands.append(button("保存版本",()=>ctx.act(r,"save")),button("保存记录",()=>ctx.versions(r.work)));
     if(r.environment!=="base")commands.append(button("扩容",async()=>(await ctx.devTools()).expand(r.work)));
   }
-  if(r.work)commands.append(button("环境变量",()=>ctx.vars(r)));
+  if(r.work&&can("write")&&can("execute"))commands.append(button("环境变量",()=>ctx.vars(r)));
   if(admin())commands.append(button("人工接管",()=>ctx.handoff(r.box)));
   node.append(group("box desk-dock",commands,monitor));
   let clock=0,loading=false;

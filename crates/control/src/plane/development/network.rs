@@ -142,13 +142,23 @@ impl Unified {
             spec.env.entry(k.to_owned()).or_insert_with(|| v.to_owned());
         }
         if w.settings.network != Network::Offline {
-            if w.owner != self.dev_actor() {
+            if w.owner == self.dev_actor() {
+                self.dev_permit(true, w.settings.network)?;
+            } else if !self.caller.as_ref().is_some_and(|k| {
+                matches!(&k.resources,KeyResources::Sandboxes(ids) if ids.contains(&id))
+                    && [
+                        KeyPermission::Read,
+                        KeyPermission::Execute,
+                        KeyPermission::Network,
+                    ]
+                    .iter()
+                    .all(|p| k.permissions.contains(p))
+            }) {
                 return Err(Fault(
                     FORBIDDEN,
-                    "Online execution requires the workspace owner",
+                    "Online execution requires explicit network access to this run",
                 ));
             }
-            self.dev_permit(true, w.settings.network)?;
             let member = self.dev_member()?;
             let backend = super::super::live::LiveMember {
                 member: member.clone(),

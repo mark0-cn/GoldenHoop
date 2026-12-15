@@ -16,6 +16,20 @@ class Sandbox:
         self._closed = False
         self._delete_key = str(uuid4())
 
+    @classmethod
+    def create(cls, environment: str, *, client: Client | None = None, key: str | None = None, **options):
+        """Create a managed sandbox. Its stable ID survives save, stop and resume.
+        Closing this client handle detaches it. Explicitly stop or delete the run.
+        """
+        from .managed import ManagedSandbox
+        return ManagedSandbox.create(environment, client=client, key=key, **options)
+
+    @classmethod
+    def connect(cls, logical_id: str, *, client: Client | None = None):
+        """Read a saved or live sandbox without implicitly starting it."""
+        from .managed import ManagedSandbox
+        return ManagedSandbox.connect(logical_id, client=client)
+
     def _open(self):
         if self._closed:
             raise ProtocolError("sandbox handle closed")
@@ -83,6 +97,10 @@ class Sandboxes:
                 error.add_note(f"Sandbox {sandbox.id}, operation {error.operation_id}")
             sandbox.__exit__(type(error), error, error.__traceback__)
             raise
+
+    def launch(self, environment: str, *, key: str | None = None, **options):
+        """Launch with display, persistence, variables and other workbench options."""
+        return Sandbox.create(environment, client=self.client, key=key, **options)
 
     def connect(self, sandbox_id: str) -> Sandbox:
         if self.client.sandbox(sandbox_id)["state"] != "running":

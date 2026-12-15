@@ -9,6 +9,10 @@ use uuid::Uuid;
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct JobSpec {
+    /// Display correlation only. Each target needs independent authorization,
+    /// a separate request key and its own terminal result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch_id: Option<Uuid>,
     pub title: String,
     pub project: String,
     pub agent: String,
@@ -70,6 +74,9 @@ pub struct JobAttempt {
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
 pub struct Job {
     pub id: Uuid,
+    /// Correlation is never used to authorize another sandbox or bulk action.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch_id: Option<Uuid>,
     pub sandbox_id: Uuid,
     pub title: String,
     pub project: String,

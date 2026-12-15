@@ -43,6 +43,16 @@ pub(super) fn tools() -> Vec<Value> {
             "logical_id spec",
         ),
         (
+            "sandbox_versions",
+            "List file project revisions and checksums for one durable sandbox.",
+            "logical_id",
+        ),
+        (
+            "sandbox_clone",
+            "Copy one reviewed file version with name, version and sha256. No network or credentials are inherited.",
+            "logical_id spec key",
+        ),
+        (
             "sandbox_presets",
             "Inspect available personal and team presets before using a reviewed configuration.",
             "",

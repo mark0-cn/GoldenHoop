@@ -7,7 +7,7 @@ use goldenhoop_protocol::{
 use goldenhoop_protocol::SandboxAction as Action;
 
 impl Workspace {
-    fn binding(&self, state: &str) -> SandboxBinding {
+    pub(super) fn binding(&self, state: &str) -> SandboxBinding {
         SandboxBinding {
             id: self.id,
             sandbox_id: self.sandbox,
@@ -75,6 +75,7 @@ impl Workspace {
             }),
             labels: req.labels,
             temporary: req.persistence == Keep::Temporary,
+            prefer_warm: req.prefer_warm,
             memory,
             display,
             idle_seconds: req.idle_seconds.unwrap_or(0),
@@ -149,6 +150,7 @@ impl Unified {
             "service_connections":hub.vault.is_some() && self.dev_permit(true,Network::Allowlist).is_ok(),
             "can_network":self.dev_permit(true,Network::Allowlist).is_ok(),"history":3,
             "max_archive_bytes":MAX_ARCHIVE,"allowlist":&*policy::DEFAULTS,"source_groups":&*policy::GROUPS,
+            "prewarm":profiles.iter().any(|p|p.capabilities.contains(&goldenhoop_protocol::Capability::WarmPool)),
             "command_limits":command.map(|p|p.max_resources.clone()),"desktop_limits":desktop.map(|p|p.max_resources.clone())})).into_response())
     }
 
@@ -242,7 +244,7 @@ impl Unified {
         self.open_dev(config, limit, hub, w, true).await
     }
 
-    async fn resolve_binding(&self, w: &Workspace) -> Result<SandboxBinding, Fault> {
+    pub(super) async fn resolve_binding(&self, w: &Workspace) -> Result<SandboxBinding, Fault> {
         let Some(sid) = w.sandbox else {
             return Ok(w.binding("stopped"));
         };
@@ -433,10 +435,29 @@ impl Unified {
     ) -> Result<Response, Fault> {
         let hub = config.dev.as_ref().ok_or_else(missing)?;
         let owner = self.dev_actor();
+        if req.method() == Method::GET
+            && parts == ["v1", "sandbox-inventory"]
+            && let Some(key) = &self.caller
+            && key.permissions.contains(&KeyPermission::Read)
+            && let KeyResources::Sandboxes(ids) = &key.resources
+        {
+            // The key can enumerate only its own grant, never any owner's
+            // project settings or a replacement generation.
+            return Ok(Json(json!({"items":[],"permitted_sandbox_ids":ids})).into_response());
+        }
         self.dev_permit(false, Network::Offline)?;
         match (req.method(), parts) {
             (_, ["v1", "sandbox-connections", rest @ ..]) => self.connections(hub, req, rest).await,
             (_, ["v1", "sandbox-presets", rest @ ..]) => self.presets(config, req, rest).await,
+            (&Method::POST, ["v1", "sandboxes", id, "source"]) => {
+                self.source_changes(hub, id, req).await
+            }
+            (&Method::GET, ["v1", "sandboxes", id, "versions", rest @ ..]) => {
+                self.versions(hub, id, rest).await
+            }
+            (&Method::POST, ["v1", "sandboxes", id, "clone"]) => {
+                self.copy_project(hub, id, req).await
+            }
             (&Method::GET, ["v1", "sandboxes", "catalog"]) => self.sandbox_catalog(config).await,
             (&Method::POST, ["v1", "sandboxes", "launch"]) => {
                 self.launch_space(config, req, limit).await
@@ -447,10 +468,13 @@ impl Unified {
                     .map(|w|async move{
                         let binding=self.resolve_binding(&w).await?;
                         Ok::<_,Fault>(json!({"binding":binding,"settings":w.settings,"settings_revision":w.settings_revision,"extra_hosts":w.extra_hosts,
-                            "ready":w.ready,"saved_at":w.saved_at,"version":w.version,"expires_at":w.expires_at,
+                            "ready":w.ready,"warm_pool":w.warm_pool,"saved_at":w.saved_at,"version":w.version,"expires_at":w.expires_at,
                             "workspace_mib":w.workspace_mib,"retained_workspace_mib":w.retained_workspace_mib}))
                     }).buffered(4).try_collect::<Vec<_>>().await?;
-                Ok(Json(json!({"items":items})).into_response())
+                let used = hub.archive_usage(owner).await?;
+                Ok(Json(json!({"items":items,"archive_bytes":used,"history":3,
+                    "archive_limit_bytes":goldenhoop_store::WORKSPACE_ARCHIVE_BUDGET}))
+                .into_response())
             }
             (&Method::GET, ["v1", "sandboxes", id, "binding"]) => {
                 let w = hub

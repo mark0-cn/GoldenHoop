@@ -248,3 +248,20 @@ button:disabled:not([aria-busy=true]){cursor:not-allowed}
 .config-preview, .wb-fold pre, .wb-stack pre {white-space:pre-wrap;overflow-wrap:anywhere;max-width:100%}
 .inline-note {border-inline-start:3px solid #dcad3c;background:#fff9e9;border-radius:4px;padding:10px 14px;color:#654821;font-size:13px}
 .inline-note p {margin:4px 0 0}
+
+.skill-update {border-top:1px solid var(--line,#d7e3e2);margin-top:12px;padding-top:16px}
+.skill-update label {width:min(260px,100%);max-width:100%}
+.skill-update .row {flex-wrap:wrap;gap:12px}
+.skill-prompt {overflow-wrap:anywhere}
+
+.skill-install {gap:10px}
+.skill-install .skill-update {gap:8px;margin-top:5px;padding-top:12px}
+.skill-install .skill-update .row {justify-content:flex-start;align-items:end;border:0;padding:0}
+.skill-install .skill-update .row label {width:180px}
+.skill-install .skill-update .section-title {margin:0;gap:6px;flex-wrap:wrap}
+.skill-update .row .actions {justify-content:flex-start}
+@media(max-width:520px){.skill-install .skill-update .row label{width:100%}.skill-install .skill-prompt{padding:10px;line-height:1.65}}
+
+.job-targets{display:grid;gap:8px;max-height:260px;overflow:auto;min-width:0}
+.job-targets .wb-switch {justify-content:flex-start;gap:10px}
+.job-targets .wb-switch span {overflow-wrap:anywhere}

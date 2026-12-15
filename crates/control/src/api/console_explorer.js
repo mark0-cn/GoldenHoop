@@ -9,6 +9,7 @@ function human(n){return n<1024?n+" B":n<1048576?(n/1024).toFixed(1)+" KiB":byte
 export function explorer(ctx,record,focusEditor) {
   const {button,request,post,remove,confirmAction,check,notice,userMessage,base64,decode,operations,panels}=ctx;
   const box=record.box,endpoint="v1/sandboxes/"+box.id;
+  const writable=ctx.can("write");
   const start=record.project?"volumes/project":record.binding&&record.binding.persistence!=="memory"?"project":".";
   let cwd=start,epoch=0,selected=null,alive=true,original="",dirty=false,editing=0;
   const list=group("file-tree");
@@ -17,7 +18,38 @@ export function explorer(ctx,record,focusEditor) {
   const editor=group("wb-stack file-edit",detail);
   const side=group("file-browser");
   const upload=element("input");upload.type="file";upload.multiple=true;upload.hidden=true;upload.name="upload";
-  const dirtyGuard=async()=>!dirty||await confirmAction("有尚未保存的文本。确定放弃修改吗？","放弃修改");
+  let saveCurrent,asking;
+  const ask=async()=>{
+    if(!dirty)return true;
+    const dialog=element("dialog",null,"confirmation");
+    const title=element("h2","文件尚未保存");
+    const cancel=element("button","留在编辑器");
+    cancel.autofocus=true;
+    const discard=element("button","放弃修改","danger");
+    const save=element("button","保存并继续","primary");
+    dialog.setAttribute("aria-label","文件尚未保存");
+    dialog.append(title,element("p",display(selected)),group("actions",cancel,discard,save));
+    document.body.append(dialog);
+    const revision=editing;
+    let drop=false;
+    discard.onclick=()=>{drop=true;cancel.click()};
+    const keep=await panels.confirm(dialog,cancel,save);
+    if(!alive||revision!==editing||ctx.login.aborted)return false;
+    if(drop){dirty=false;return true;}
+    if(!keep)return false;
+    try{
+      await saveCurrent?.();
+      return !dirty;
+    }catch(error){
+      notice(userMessage(error),true);
+      return false;
+    }
+  };
+  function dirtyGuard(){
+    if(!dirty)return Promise.resolve(true);
+    if(!asking)asking=ask().finally(()=>{asking=null});
+    return asking;
+  }
   const get=path=>request(endpoint+"/files?"+new URLSearchParams({path}));
   const put=(path,data)=>request(endpoint+"/files",{method:"PUT",body:{path,data_base64:base64(data)},signal:AbortSignal.timeout(120000)});
   function actions(path){
@@ -44,14 +76,14 @@ export function explorer(ctx,record,focusEditor) {
       if(selected===path){dirty=false;selected=null;editing++;editor.replaceChildren(detail);}
       await refresh();notice("文件已删除");
     },"danger");
-    return group("actions",download,button("复制到…",()=>ctx.center().copyFile(box,path)),ctx.capable(box,"artifacts")?keep:null,discard);
+    return group("actions",download,writable&&ctx.access?.global_access!==false?button("复制到…",()=>ctx.center().copyFile(box,path)):null,writable&&ctx.capable(box,"artifacts")?keep:null,writable?discard:null);
   }
   async function edit(path,create=false){
     if(!await dirtyGuard())return;
     const seq=++editing;
     const current=create?"":(await get(path)).data_base64;
     if(!alive||seq!==editing)return;
-    selected=path;dirty=false;original=current;focusEditor();
+    selected=path;dirty=false;original=current;saveCurrent=null;focusEditor();
     const name=element("strong",display(path));
     const tools=actions(path);
     let value;
@@ -64,12 +96,13 @@ export function explorer(ctx,record,focusEditor) {
     }
     const input=element("textarea");input.name="contents";input.value=value;
     input.setAttribute("aria-label","编辑 "+leaf(path));input.autocomplete="off";input.autocapitalize="off";input.spellcheck=false;
-    input.wrap="off";
+    input.wrap="off";input.readOnly=!writable;
     let fresh=create;
     const status=element("small",fresh?"新文件":"已读取");status.setAttribute("role","status");
-    const save=button("保存文件",async()=>{
+    const commit=async()=>{
       if(seq!==editing)return;
-      const data=new TextEncoder().encode(input.value);
+      const saved=input.value;
+      const data=new TextEncoder().encode(saved);
       check(data.length<=2*1024**2,"文本超出编辑上限。");
       if(!fresh){
         const checkFile=await get(path);
@@ -79,7 +112,7 @@ export function explorer(ctx,record,focusEditor) {
         const items=await request(endpoint+"/directories?"+new URLSearchParams({path:parent}));
         check(!items.some(item=>leaf(item.path)===leaf(path)),"文件已存在，请从目录打开它。");
       }
-      const saved=input.value;
+      check(alive&&seq===editing,"文件选择已变化，请重新确认。");
       await put(path,data);
       const readback=await get(path);
       check(readback.data_base64===base64(data),"写入后的文件内容不匹配，请刷新核对。");
@@ -87,11 +120,15 @@ export function explorer(ctx,record,focusEditor) {
       original=readback.data_base64;fresh=false;dirty=input.value!==saved;
       status.textContent=dirty?"仍有新修改":"已写入沙箱";tools.hidden=false;
       notice("文件已保存到当前沙箱");await refresh();
-    },"primary");
-    tools.hidden=fresh;
+    };
+    let saving;
+    saveCurrent=()=>saving??=(commit().finally(()=>{saving=null}));
+    const save=button("保存文件",saveCurrent,"primary");
+    tools.hidden=fresh;save.hidden=!writable;
+    if(!writable)status.textContent="只读";
     input.oninput=()=>{dirty=true;status.textContent="尚未保存"};
     input.onkeydown=e=>{
-      if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="s"){e.preventDefault();save.click();}
+      if(writable&&(e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="s"){e.preventDefault();save.click();}
       else if(e.key==="Tab"&&!e.shiftKey&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&e.target.dataset.indent==="true"){
         e.preventDefault();input.setRangeText("  ",input.selectionStart,input.selectionEnd,"end");input.oninput();
       }
@@ -130,6 +167,7 @@ export function explorer(ctx,record,focusEditor) {
     finally{if(rev===epoch)list.removeAttribute("aria-busy")}
   }
   async function transfer(files){
+    check(writable,"此密钥只能读取文件。");
     const dir=cwd;
     const incoming=Array.from(files);
     if(!incoming.length)return;
@@ -156,6 +194,7 @@ export function explorer(ctx,record,focusEditor) {
   side.ondragleave=()=>side.classList.remove("file-drop");
   side.ondrop=e=>{e.preventDefault();side.classList.remove("file-drop");transfer(e.dataTransfer.files).catch(e=>notice(userMessage(e),true))};
   side.append(group("row",element("strong","项目文件"),reload),pathButton,
-    group("actions",up,button("新建",create),load),list,upload,button("更多文件操作",()=>ctx.files(box,cwd),"wb-link"));
+    group("actions",up,writable?button("新建",create):null,writable?load:null),list,upload);
+  if(writable)side.append(button("更多文件操作",()=>ctx.files(box,cwd),"wb-link"));
   return {side,editor,create,edit,refresh,dirtyGuard,dirty:()=>dirty,dispose:()=>{alive=false;epoch++;editing++;}};
 }

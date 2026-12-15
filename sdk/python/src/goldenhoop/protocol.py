@@ -466,6 +466,7 @@ class CodeRun(TypedDict):
 class JobSpec(TypedDict):
     agent: str
     approval: NotRequired[bool]
+    batch_id: NotRequired[str | None]
     command: CommandSpec
     interval_seconds: NotRequired[int | None]
     preemptible: NotRequired[bool]
@@ -814,6 +815,7 @@ class Job(TypedDict):
     agent: str
     approval: bool
     attempts: list[JobAttempt]
+    batch_id: NotRequired[str | None]
     command_sha256: str
     completed: int
     created_at: str

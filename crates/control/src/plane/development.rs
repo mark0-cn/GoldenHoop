@@ -16,6 +16,8 @@ mod policy;
 mod presets;
 mod resize;
 mod settings;
+mod versions;
+mod warm;
 pub(crate) use catalog::Hub;
 use catalog::MAX_ARCHIVE;
 const CONFLICT: StatusCode = StatusCode::CONFLICT;
@@ -95,6 +97,8 @@ struct Settings {
     #[serde(default)]
     temporary: bool,
     #[serde(default)]
+    prefer_warm: bool,
+    #[serde(default)]
     labels: BTreeMap<String, String>,
     #[serde(default)]
     display: Option<String>,
@@ -144,6 +148,10 @@ struct Workspace {
     #[serde(default)]
     display_execution: Option<Uuid>,
     #[serde(default)]
+    warm_checked: bool,
+    #[serde(default)]
+    warm_pool: Option<Uuid>,
+    #[serde(default)]
     original_lease: Option<Uuid>,
     #[serde(default)]
     generation: u64,
@@ -173,6 +181,8 @@ impl Workspace {
             settings_revision: 0,
             startup_execution: None,
             display_execution: None,
+            warm_checked: false,
+            warm_pool: None,
             original_lease: None,
             generation: 0,
             saved_at: None,
@@ -191,6 +201,8 @@ impl Workspace {
         self.sandbox = None;
         self.startup_execution = None;
         self.display_execution = None;
+        self.warm_pool = None;
+        self.warm_checked = false;
         self.workspace_mib = None;
         self.ready = false;
         self.expires_at = None;
@@ -546,6 +558,9 @@ impl Unified {
             .await
             .map_err(|_| Fault::conflict("Archive transfer busy"))?
             .map_err(|_| internal())?;
+        if publish && w.sandbox.is_none() && w.settings.prefer_warm {
+            self.try_warm(hub, w).await?;
+        }
         let sid = if let Some(id) = w.sandbox {
             id
         } else {

@@ -346,7 +346,8 @@ impl Client {
         for attempt in 0..3 {
             let dev = path.starts_with("v1/dev-workspaces")
                 || path == "v1/sandboxes/launch"
-                || path.ends_with("/lifecycle");
+                || path.ends_with("/lifecycle")
+                || path.ends_with("/clone");
             let http = if dev {
                 &self.0.development
             } else {

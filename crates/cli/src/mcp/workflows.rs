@@ -45,6 +45,7 @@ fn enabled(name: &str, report: &AgentCapabilities, transfer: bool) -> bool {
             global && access(KeyPermission::Read) && report.action("sandbox_launch").is_some()
         }
         "sandbox_lifecycle" => supported("sandbox_launch"),
+        "sandbox_versions" | "sandbox_clone" => supported("workspace_versions"),
         "sandbox_variables" => supported("workspace_variables"),
         n if n.starts_with("dev_") => supported("dev_workspace"),
         "preview_revoke" => supported("preview_link"),
@@ -196,6 +197,12 @@ pub(super) async fn call(
         "sandbox_catalog" => client.sandbox_catalog().await?,
         "sandbox_inventory" => client.sandbox_inventory().await?,
         "sandbox_presets" => client.sandbox_presets(None).await?,
+        "sandbox_versions" => client.sandbox_versions(id("logical_id")?).await?,
+        "sandbox_clone" => json!(
+            client
+                .clone_sandbox(id("logical_id")?, &serde_json::from_value(spec())?, key()?)
+                .await?
+        ),
         "sandbox_launch" => {
             let input: LaunchSandbox =
                 serde_json::from_value(spec()).map_err(|_| "invalid launch spec")?;

@@ -8402,6 +8402,14 @@
               "$ref": "#/components/schemas/JobAttempt"
             }
           },
+          "batch_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Correlation is never used to authorize another sandbox or bulk action."
+          },
           "command_sha256": {
             "type": "string"
           },
@@ -8601,6 +8609,14 @@
           },
           "approval": {
             "type": "boolean"
+          },
+          "batch_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Display correlation only. Each target needs independent authorization,\na separate request key and its own terminal result."
           },
           "command": {
             "$ref": "#/components/schemas/CommandSpec"

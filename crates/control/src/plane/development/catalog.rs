@@ -5,7 +5,7 @@ use sqlx::{AnyPool, any::AnyPoolOptions};
 use std::sync::Mutex;
 
 pub(super) const MAX_ARCHIVE: usize = 256 * 1024 * 1024;
-const MAX_TOTAL: i64 = 8 * 1024 * 1024 * 1024;
+const MAX_TOTAL: i64 = goldenhoop_store::WORKSPACE_ARCHIVE_BUDGET;
 pub(crate) struct Hub {
     pub(super) db: AnyPool,
     pub(in crate::plane) vault: Option<goldenhoop_credentials::VaultKey>,
@@ -192,6 +192,11 @@ impl Hub {
             return Err(missing());
         }
         Ok(())
+    }
+    pub(super) async fn archive_usage(&self, owner: Uuid) -> Result<i64, Fault> {
+        let bytes:i64=sqlx::query_scalar("SELECT COALESCE(sum(length(r.archive)),0) FROM revisions r JOIN workspaces w ON r.id=w.id WHERE w.owner=$1")
+            .bind(owner.to_string()).fetch_one(&self.db).await?;
+        Ok(bytes)
     }
     pub(super) async fn revisions(&self, id: Uuid) -> Result<Vec<Value>, Fault> {
         let rows:Vec<(i64,String,String,i64)>=sqlx::query_as("SELECT version,sha,created,CAST(length(archive) AS BIGINT) FROM revisions WHERE id=$1 ORDER BY version DESC")

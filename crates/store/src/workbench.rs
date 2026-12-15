@@ -343,3 +343,71 @@ impl Store {
         tx.commit().await.map_err(db)
     }
 }
+
+impl Store {
+    /// Copy an already saved and owned archive. Lock and revalidate the
+    /// immutable digest, budget and destination in one transaction. Copy
+    /// entirely inside PostgreSQL so a clone does not require another
+    /// archive-sized allocation in the API.
+    pub async fn clone_workspace(
+        &self,
+        owner: Uuid,
+        source: Uuid,
+        target: Uuid,
+        spec: &goldenhoop_protocol::CloneSandbox,
+        record: &str,
+        key: &str,
+    ) -> Result<Uuid, ApiError> {
+        self.development_catalog()?;
+        let mut tx = self.begin_write().await?;
+        let signature = fingerprint(&(source, spec))?;
+        if let Some(original) =
+            reserve(&mut tx, &format!("clone:{owner}"), key, &signature, target).await?
+        {
+            return Ok(original);
+        }
+        let namespace = owner.to_string();
+        sqlx::query("LOCK TABLE revisions IN SHARE ROW EXCLUSIVE MODE")
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        let used: i64 =
+            sqlx::query_scalar("SELECT COALESCE(sum(length(archive)),0) FROM revisions")
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(db)?;
+        let size:Option<i64>=sqlx::query_scalar("SELECT CAST(length(r.archive) AS BIGINT) FROM revisions r JOIN workspaces w ON r.id=w.id
+            WHERE w.id=$1 AND w.owner=$2 AND r.version=$3 AND r.sha=$4 AND encode(sha256(r.archive),'hex')=r.sha")
+            .bind(source.to_string()).bind(&namespace).bind(spec.version).bind(&spec.sha256).fetch_optional(&mut *tx).await.map_err(db)?;
+        let size = size.ok_or_else(|| not_found("saved version"))?;
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM workspaces WHERE owner=$1")
+            .bind(&namespace)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db)?;
+        if used.saturating_add(size) > WORKSPACE_ARCHIVE_BUDGET || count >= 64 {
+            return Err(ApiError::new(
+                ErrorCode::QuotaExceeded,
+                "project archive limit reached",
+            ));
+        }
+        let target_id = target.to_string();
+        let inserted=sqlx::query("INSERT INTO workspaces(id,owner,name,record) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING")
+            .bind(&target_id).bind(&namespace).bind(&spec.name).bind(record).execute(&mut *tx).await.map_err(db)?;
+        if inserted.rows_affected() != 1 {
+            return Err(ApiError::new(
+                ErrorCode::Conflict,
+                "sandbox name already used",
+            ));
+        }
+        let copy=sqlx::query("INSERT INTO revisions(id,version,sha,created,archive)
+            SELECT w.id,1,r.sha,w.record::jsonb->>'saved_at',r.archive FROM workspaces w, revisions r
+            WHERE w.id=$1 AND r.id=$2 AND r.version=$3 AND r.sha=$4")
+            .bind(target_id).bind(source.to_string()).bind(spec.version).bind(&spec.sha256).execute(&mut *tx).await.map_err(db)?;
+        if copy.rows_affected() != 1 {
+            return Err(internal());
+        }
+        tx.commit().await.map_err(db)?;
+        Ok(target)
+    }
+}

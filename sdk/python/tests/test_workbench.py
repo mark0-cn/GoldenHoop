@@ -79,3 +79,42 @@ class AsyncWorkbench(IsolatedAsyncioTestCase):
             self.assertEqual(await c.sandbox_binding(row["id"]), row)
             self.assertEqual((await c.set_sandbox_variables(row, {"B": "1"}, expected_revision=4))["settings_revision"], 5)
             self.assertEqual((await c.sandbox_action(row, "close"))["state"], "stopped")
+
+class ManagedHandle(TestCase):
+    def test_managed_options_and_generation_guard(self):
+        from goldenhoop import Sandbox
+        from unittest.mock import Mock
+        c = Mock()
+        row = binding()
+        c.launch_sandbox.return_value = row
+        s = Sandbox.create("python", client=c, key="stable", persistent=True, cpu=1.5, memory="2GiB", disk="1024MiB")
+        c.launch_sandbox.assert_called_once_with("python", key="stable", persistence="files", cpu_millis=1500,
+                                                memory_mib=2048, workspace_mib=1024)
+        self.assertEqual(s.id, row["id"])
+        c.sandbox_binding.return_value = row
+        s.files.upload("pkg/index.py", b"pass")
+        c.upload_file.assert_called_once_with(row["sandbox_id"], "project/pkg/index.py", b"pass")
+        with self.assertRaises(ValueError):
+            s.files.download("../outside")
+        c.sandbox_binding.return_value = dict(row, generation=4, sandbox_id=str(uuid4()))
+        with self.assertRaises(ProtocolError):
+            s.exec(["python", "--version"])
+        c.run.assert_not_called()
+        with self.assertRaises(ValueError):
+            s.delete()
+        s.close()
+        c.sandbox_action.assert_not_called()
+
+    def test_clone_with_checked_revision(self):
+        from goldenhoop import Sandbox
+        from unittest.mock import Mock
+        c = Mock()
+        row = binding()
+        c.sandbox_binding.return_value = row
+        handle = Sandbox.connect(row["id"], client=c)
+        saved = dict(version=7, sha256="3" * 64)
+        c.sandbox_versions.return_value = {"version": 7, "items": [saved]}
+        c.clone_sandbox.return_value = dict(row, id=str(uuid4()), name="new", sandbox_id=None, state="stopped")
+        copy = handle.clone("new", key="stable")
+        self.assertNotEqual(copy.id, row["id"])
+        c.clone_sandbox.assert_called_once_with(row["id"], "new", saved, key="stable")

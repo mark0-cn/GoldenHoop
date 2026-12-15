@@ -114,7 +114,8 @@ def user_database(archive, accounts):
     if not passwd or not group:
         raise ValueError("an existing guest account database is required")
     for path, raw in (("etc/passwd", passwd), ("etc/group", group)):
-        require(len(raw)<256*1024 and all(line.split(b":")[1] in (b"x",b"*",b"!",b"") for line in raw.splitlines() if line),
+        fields = 7 if path == "etc/passwd" else 4
+        require(len(raw)<256*1024 and all(len(line.split(b":")) == fields and line.split(b":")[1] in (b"x",b"*",b"!",b"") for line in raw.splitlines() if line),
                 "expected ordinary guest users without embedded passwords")
         rows = [line.split(":") for line in raw.decode().splitlines() if line]
         by_id = {int(entry[2]):entry[0] for entry in rows}
@@ -239,7 +240,7 @@ class Writer:
 
 def build(args):
     refs = json.loads(args.catalog.read_bytes())
-    require(isinstance(refs,dict) and refs and refs.keys()<=NAMES and len(set(refs.values()))==len(refs),
+    require(isinstance(refs,dict) and refs and refs.keys()<=NAMES and all(isinstance(v,str) for v in refs.values()) and len(set(refs.values()))==len(refs),
             "expected a catalog with unique reviewed images")
     require(not args.desktop_root or args.desktop_helper, "include the bundled desktop helper")
     require(args.agent.is_file() and args.agent.read_bytes()[:4]==b"\x7fELF", "expected the Linux GoldenHoop agent")

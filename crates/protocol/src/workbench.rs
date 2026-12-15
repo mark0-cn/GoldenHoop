@@ -35,6 +35,9 @@ pub struct LaunchSandbox {
     pub persistence: SandboxPersistence,
     pub network: WorkspaceNetwork,
     pub ttl_seconds: Option<u64>,
+    /// Accept an exact-match prewarmed instance with a shorter remaining
+    /// lifetime. The original expiry and pool minimum both remain in force.
+    pub prefer_warm: bool,
     pub cpu_millis: Option<u32>,
     pub memory_mib: Option<u64>,
     pub workspace_mib: Option<u32>,
@@ -148,4 +151,14 @@ pub struct SandboxVariables {
     /// Omit to retain the current references. An empty map removes them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub connections: Option<BTreeMap<String, Uuid>>,
+}
+
+/// Copy one immutable file revision into a new, stopped sandbox. The source
+/// keeps its processes. No network or connection grants are inherited.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CloneSandbox {
+    pub name: String,
+    pub version: i64,
+    pub sha256: String,
 }

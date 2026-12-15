@@ -8,10 +8,14 @@ export function projectCenter({request,post,remove,key,button,form,panels,comple
   const boxPath=id=>"v1/sandboxes/"+id;
   const usable=p=>p.availability==="available" && p.capabilities.includes("managed_volumes") && p.capabilities.includes("commands");
   const folder="/workspace/volumes/project";
-  function share(box) {
-    const access=select("成员角色",[["read","查看者 · 只读"],["read,execute","执行者 · 查看和执行命令"],["read,write,execute","维护者 · 读写与执行"]]);
+  function share(box,network) {
+    const online=["allowlist","public"].includes(network);
+    const roles=online?[["read","查看者 · 只读"],["read,execute,network","执行者 · 执行和联网"],["read,write,execute,network","维护者 · 读写、执行和联网"]]:
+      [["read","查看者 · 只读"],["read,execute","执行者 · 查看和执行命令"],["read,write,execute","维护者 · 读写与执行"]];
+    const access=select("成员角色",roles);
     const lifetime=select("访问有效期",[["1","1 小时"],["8","8 小时"],["24","24 小时"]]);
-    const hint=element("small","权限仅绑定本次计算实例。持有执行权限的成员可以通过程序修改项目文件。实例关闭后须重新授权。");
+    const hint=element("small","权限仅绑定本次运行实例。持有执行权限的成员可以通过程序修改项目文件。实例关闭后须重新授权。"+(online?
+      "执行者和维护者获得联网权限，并可使用该沙箱已授权的服务凭据。请只邀请可信成员。":""));
     panels.open("邀请成员",form([hint,access,lifetime],"生成成员密钥",async()=>{
       const active=panels.guard();
       const response=await request("v1/api-keys",{method:"POST",body:{permissions:access.input.value.split(","),

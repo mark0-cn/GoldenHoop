@@ -10,17 +10,41 @@ Choose the CLI and SDK for your server version. The client can run on Windows. B
 
 ## Move builds and dependency installation off your computer
 
-Use a unified HTTPS gateway advertising `dev_workspace`, a registered Kubernetes gVisor catalog and a private writable SQLite state directory. Each workspace has its own save history on the gateway. Restarting the gateway disconnects active proxies.
+Use a matching CLI or SDK with the unified HTTPS endpoint. Run `goldenhoop capabilities`. When the service advertises `sandbox_launch`, use **Sandboxes** for commands, graphical sessions and saved projects. One PostgreSQL control store tracks identities, history, quota and grants. Kubernetes schedules workloads. The gateway serves HTTPS and interactive previews.
 
-1. Open **Development workspaces → New development workspace**, enter a name and select a toolchain. Choose AI coding or VS Code for Git.
-2. Select offline, default allowlist or public access. The proxy supports HTTPS on public IPv4 port 443. Public access additionally supports HTTP GET and HEAD on port 80. Private destinations, the host, cloud metadata and protocols that ignore the proxy remain unavailable. Ordinary sandboxes keep their existing policy.
-3. Under **Network management**, search the built-in list or review blocked requests. The owner can add an exact public hostname or remove an addition with Network permission. Retry the request in the same process. Never grant a domain automatically from an error message.
-4. Edit in `/workspace/project`. Package caches use `/workspace/.dev-cache`. VS Code workspaces offer a browser editor. Stop foreground apps and close terminals before saving. Save manual edits before expiry.
-5. **Save and close** stores the source and caches before releasing compute. Keep up to three compressed versions of up to 256 MiB each, within an 8 GiB gateway budget. Revert a closed project under **More → History**. Running processes are lost. Protect and back up gateway state. Archives and caches may contain private data. Keep credentials out of project variables and files.
-6. Select **Expand** on a running development workspace. **Grow in place** increases the RAM-backed directory on Kubernetes 1.37 with the memory-volume feature enabled. It preserves the sandbox, terminal and running processes. The limit starts at half the reserved memory, up to 4 GiB. Growth is capped at the smaller of 4 GiB and the existing memory limit. Files consume the same memory as your processes. Increasing this ceiling does not reserve more RAM.
-7. To increase memory as well, explicitly select **Save and reopen**. It saves the project and verifies a replacement before collecting the original. This needs another slot and enough memory for both sandboxes. Stop foreground jobs first. The sandbox ID changes, and the old processes exit. A pending live resize never automatically replaces a sandbox.
+1. Choose **Sandboxes → New sandbox**. Start with development, project import, a graphical desktop or a temporary task. Review the files before uploading a folder. The console detects Cargo, Node.js, Python and declarative development container hints. Common secrets, dependencies and build directories are skipped. Git import uses an HTTPS URL without credentials and requires AI coding or VS Code. It does not run repository setup hooks.
+2. Choose what to keep. Temporary runs are disposable. Saving files preserves the project and dependency caches after releasing compute. Hibernation requires an approved offline base desktop and also restores programs and windows. A development image can offer a desktop with file retention. Compatible running sandboxes can enable a desktop without replacing the run.
+3. Choose offline, default allowlist or public access. The proxy supports HTTPS on public IPv4 port 443. Public access also supports HTTP GET and HEAD on port 80. Private addresses, host and metadata destinations remain blocked. Review blocked domains under **Network management**. Add or remove exact hostnames with permission.
+4. Supply ordinary variables individually or import reviewed .env values. Task variables override sandbox variables, which override template defaults. Existing processes and submitted jobs keep their values. Online projects can reference protected HTTPS services. The platform injects a Bearer credential only for matching targets, methods and paths. Workloads receive a `NAME_URL` proxy address. Trust both the service and the people allowed to run commands.
+5. Edit in `/workspace/project`. Dependency caches use `/workspace/.dev-cache`. Open terminals, the editor, the display and discovered web services in the same workbench. Find artifacts and project versions under **Storage**. **Sync and export** checks conflicts or exports changed files, a deletion list and text patches where available. A change archive is limited to 16 MiB.
+6. Use **Save version** or **Save and stop** before expiry. Stop active writers before archiving. The service keeps the latest three versions, each up to 256 MiB compressed, within an 8 GiB installation budget. Use history to download, restore or copy a version. A clone starts offline with no compute allocation, service references or startup command. Archives and caches can contain private files.
+7. Use **Expand** on eligible Kubernetes 1.37 nodes. The RAM-backed directory starts at half of sandbox memory, capped at 4 GiB. Live growth cannot exceed the smaller of 4 GiB and the sandbox memory limit. Files consume the same RAM as programs. **Save and reopen** explicitly obtains a larger memory budget. It needs an extra slot and stops old processes. The logical ID stays fixed. The physical run ID changes.
+8. Choose **Connect Agent** and copy the instructions for the target. Pass a run-scoped credential through private client settings. Check the new run ID after restart or wake. Configure a trusted private certificate through `GOLDENHOOP_CA_FILE`. If all work must stay remote, also disable the agent client's built-in local shell and editor tools.
 
-Copy the agent prompt or dedicated MCP configuration under **More**. Use the workspace creator's trusted identity. Supply the token through private client configuration. Set `GOLDENHOOP_CA_FILE` to a verified private certificate if needed. A bound MCP server restricts requests to that project and exposes no local transfer tools. Separately disable the agent's built-in local execution and file editing tools if those must never run.
+```bash
+goldenhoop sandbox catalog
+goldenhoop sandbox launch python --keep files --key "$REQUEST_KEY"
+goldenhoop sandbox list
+goldenhoop sandbox binding "$LOGICAL_ID"
+goldenhoop mcp --sandbox "$SANDBOX" --config
+```
+
+Use one unique `REQUEST_KEY` per launch intent. Preserve the original key and parameters on retries. Use the returned `id` for `LOGICAL_ID` and its current `sandbox_id` for `SANDBOX`. Commands, files and jobs target that specific run.
+
+```python
+from goldenhoop import Client, Sandbox
+
+with Client.from_env() as client:
+    sb = Sandbox.create("python", client=client, name="reports", persistent=True,
+                        desktop=True, cpu=2, memory="2GiB", network="offline")
+    print(sb.id)
+    sb.files.upload("demo.py", b"print(6 * 7)\n")
+    result = sb.exec(["python3", "demo.py"])
+    assert result.execution["exit_code"] == 0 and result.stdout.strip() == b"42"
+    sb.stop()
+```
+
+To continue, call `Sandbox.connect(logical_id, client=client)` and then `resume()`. Memory desktops support `hibernate()`. On compatible development images use `enable_desktop()` and `desktop.open()` for a private single-use viewer URL. Keep it out of logs. If an older installation only advertises `dev_workspace`, use the following commands.
 
 ```bash
 goldenhoop dev new reports --environment python --network allowlist
@@ -40,16 +64,18 @@ In Python, review `source_manifest(path)` for a trusted Git checkout. Open `work
 
 ## Volume-backed projects
 
-These commands require a development build with the jobs API. Choose **Development workspaces → New project**. A managed-volume runtime is required. For Kubernetes gVisor, [prepare the CSI storage](kubernetes-managed-volumes.md) first.
+These commands require a development build with the jobs API. Choose **Storage → Volumes → New project**. A managed-volume runtime is required. For Kubernetes gVisor, [prepare the CSI storage](kubernetes-managed-volumes.md) first.
 
 1. Select an approved image and a data volume. A new disk consumes persistent storage even after you close compute.
 2. **Start workspace** opens a terminal in `/workspace/volumes/project`. Save long-lived files there. Other directories and processes do not follow the disk.
 3. Under **More → Invite a member**, choose a role and lifetime. An execution grant can modify files through a program. The key is scoped to this sandbox and ends with the lease.
-4. Use **File center** for retained artifacts and verified copies between running workspaces. Wait for file verification before stopping compute. Only one sandbox may hold the disk at a time.
+4. Use **Storage → Files and artifacts** for retained artifacts and verified copies between running workspaces. Wait for file verification before stopping compute. Only one sandbox may hold the disk at a time.
 
-Download an environment recipe from **Images and templates** to share a registered image digest and resource settings. Import requires a matching local catalog. A team or agent label is for attribution. For tenant isolation give each organization a separate namespace, installation identity, database and object prefix. See `goldenhoop workspace tenant-plan --help` to render a gVisor namespace, quota and read-only observer group. Review the generated objects before applying them. Estimate project reservation costs with `goldenhoop workspace usage --core-hour 0.15 --gib-hour 0.02` using your own rates. The estimate excludes storage and ordinary sandbox charges.
+Open a sandbox's settings and choose **Save as template**. Personal and team configuration templates keep the last ten versions. They contain settings and ordinary variables only. Review commands and variables before team publication. For shared file contents, use project archives or verified artifacts. A team or agent label is for attribution. For tenant isolation give each organization a separate namespace, installation identity, database and object prefix. See `goldenhoop workspace tenant-plan --help` to render a gVisor namespace, quota and read-only observer group. Review the generated objects before applying them. Estimate project reservation costs with `goldenhoop workspace usage --core-hour 0.15 --gib-hour 0.02` using your own rates. The estimate excludes storage and ordinary sandbox charges.
 
 ## Schedule work and hand over control
+
+**Run batch** submits separate jobs to up to 16 selected running instances. Each job retains its own review decision, execution ID and result. The shared batch ID is for filtering. Inspect failed items in background operations. Retrying an item uses its original key. You can export status and attempts for the filtered page.
 
 Choose **Task center → New task**. Select a sandbox, enter a command, then set the start time, repetition count, priority and approval requirements. Console commands use the sandbox's `/bin/sh`. Keep passwords and tokens out of arguments. Administrators review exact arguments before approving a task. High priority only affects task center scheduling. A job must opt into interruption before another job from the same principal on the same sandbox may request its cancellation. The next job waits for a confirmed terminal state.
 
@@ -120,6 +146,22 @@ Use `goldenhoop backup archive --store "$COLD" pack "$SOURCE"` on a quiesced dis
 The trusted cluster installer accepts an administrator-prepared Linux amd64 OCI archive. Each image contains the release's verified static supervisor at `/usr/local/bin/goldenhoop-agent` and the workload tools. Validate the entire image and its provenance before approval. A plain local Docker export cannot substitute for this archive.
 
 The root-private JSON object maps each selected name (`python`, `nodejs`, `rust`, `browser`, `office`, `ai-coding`, `data-analysis`, `vscode`) to a complete repository reference pinned with `@sha256:` and the manifest digest. Set `io.containerd.image.name` on every descriptor in `index.json` to that same reference. The archive must contain precisely those descriptors. The installer checks CRI identity and config hashes. A node without an approved image cannot run that environment.
+
+To build graphical development environments use `scripts/build_supervised_catalog.py` from the source tree with a reviewed digest-pinned source catalog, the matching static agent, containerd and a verified read-only desktop root filesystem. Supply `environments.tar`, `environments.json` and `desktop-environments.json` together to the installer. Only list environments tested with a working graphical session. A command-only image needs the actual display binaries and session support before it can be advertised.
+
+<a name="skill-updates"></a>
+
+## Check the Skill periodically
+
+Choose an interval under **Agent access**. Copy the installation prompt for a new agent or the check prompt for an existing installation. Both use the current service address. If the installed Skill lacks `scripts/updates.py`, review and update the complete bundle once. Set `GOLDENHOOP_ENDPOINT` and run one of these commands inside the installed Skill.
+
+```bash
+python -B scripts/updates.py
+python -B scripts/updates.py --force
+python -B scripts/updates.py --watch --interval-hours 12
+```
+
+The default interval is 24 hours. An on-demand agent checks at the next use after the interval expires. The third command stays in the foreground until interrupted. Set `GOLDENHOOP_SKILL_CHECK_HOURS` to a value between 1 and 720. Checks compare public digests and local changes without sending an API key or replacing files. Exit code 0 means a match, 10 means differences and 1 means verification failed. Verify the same-origin manifest, archive and individual SHA-256 values before approving any replacement.
 
 ## Connect an MCP client
 

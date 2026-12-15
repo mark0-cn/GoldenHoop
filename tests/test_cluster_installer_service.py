@@ -43,8 +43,20 @@ class ServiceChecks(unittest.TestCase):
             plan={"backend":"gvisor","installation_id":ident}
             checked=service.shared_control(core,spec,plan)
             self.assertEqual(set(checked["control_files"]),service.SHARED_FILES)
+            key = root/"service.key"
+            key.write_bytes(secrets.token_bytes(32))
+            key.chmod(0o600)
+            spec["credentialKeyFile"]=str(key)
+            checked=service.shared_control(core,spec,plan)
+            self.assertIn("credentialKeyFile",checked["control_files"])
             api,worker=service.commands("goldenhoopd",spec)
             node=service.node_command("goldenhoopd",spec)
+            self.assertEqual(api[api.index("--credential-key-file")+1],str(key))
+            self.assertNotIn(str(key),worker+node)
+            key.write_bytes(b"bad")
+            with self.assertRaises(core.Refused):
+                service.shared_control(core,spec,plan)
+            key.write_bytes(secrets.token_bytes(32))
             self.assertIn("--control-config",api)
             for child in (worker,node):
                 self.assertEqual(child[:3],api[:3])

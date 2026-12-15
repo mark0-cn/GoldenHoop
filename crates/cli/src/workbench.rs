@@ -46,6 +46,20 @@ pub(super) enum Action {
         #[arg(long)]
         config: PathBuf,
     },
+    /// List saved archives and their checksums.
+    Versions { id: Uuid },
+    /// Clone a saved version of a file project without reusing its network or grants.
+    Clone {
+        id: Uuid,
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        version: i64,
+        #[arg(long)]
+        sha256: String,
+        #[arg(long)]
+        key: String,
+    },
     /// List personal and team presets, optionally selecting one version history.
     Presets { id: Option<Uuid> },
     /// Publish a reviewed JSON preset with its expected version.
@@ -134,6 +148,26 @@ pub(super) async fn run(client: &Client, command: Action) -> CliResult<u8> {
         Action::Variables { id, config } => {
             print_json(&client.set_sandbox_variables(id, &read(config)?).await?)?
         }
+        Action::Versions { id } => print_json(&client.sandbox_versions(id).await?)?,
+        Action::Clone {
+            id,
+            name,
+            version,
+            sha256,
+            key,
+        } => print_json(
+            &client
+                .clone_sandbox(
+                    id,
+                    &CloneSandbox {
+                        name,
+                        version,
+                        sha256,
+                    },
+                    &key,
+                )
+                .await?,
+        )?,
         Action::Presets { id } => print_json(&client.sandbox_presets(id).await?)?,
         Action::Publish { id, config } => {
             print_json(&client.publish_sandbox_preset(id, &read(config)?).await?)?

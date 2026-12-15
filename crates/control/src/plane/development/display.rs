@@ -52,6 +52,9 @@ impl Unified {
 
     /// A successful start also requires a live RFB handshake at the native worker.
     pub(super) async fn provision_memory(&self, hub: &Hub, w: &mut Workspace) -> Result<(), Fault> {
+        if w.sandbox.is_none() && w.settings.prefer_warm {
+            self.try_warm(hub, w).await?;
+        }
         let member = self.dev_member()?;
         let s = &w.settings;
         let size = s.display.as_deref().ok_or_else(invalid)?;
@@ -136,6 +139,16 @@ impl Unified {
                 .saturating_sub(if memory { 60 } else { 30 })
                 .max(1);
             self.configure_command(hub, w, sid, &mut spec, "commands")?;
+            if !memory {
+                // XFCE runs under an independent session UID with a private umask.
+                // Its font and session state cannot be read by the project archiver.
+                // Keep it in the lifetime of this display, away from dependency caches.
+                spec.env.insert(
+                    "XDG_CACHE_HOME".into(),
+                    "/tmp/goldenhoop-desktop/.cache".into(),
+                );
+                spec.cwd = settings::project_dir();
+            }
             let exec: Execution = if memory {
                 member
                     .submit(&format!("/v1/sandboxes/{sid}/commands"), &key, &spec)

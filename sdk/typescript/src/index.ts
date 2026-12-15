@@ -28,6 +28,7 @@ export interface LaunchSandbox {
   cpu_millis?:number;
   memory_mib?:number;
   workspace_mib?:number;
+  prefer_warm?:boolean;
   working_directory?:string;
   variables?:Record<string,string>;
   template_variables?:Record<string,string>;
@@ -209,7 +210,7 @@ export class Client {
     }
     const events = path.includes("/events?");
     if (events) headers.set("Accept", "text/event-stream");
-    const longOperation=path==="v1/sandboxes/launch"||path.endsWith("/lifecycle")||path.startsWith("v1/dev-workspaces/");
+    const longOperation=path==="v1/sandboxes/launch"||path.endsWith("/lifecycle")||path.endsWith("/clone")||path.startsWith("v1/dev-workspaces/");
     const timeout = AbortSignal.timeout(longOperation ? 430000 : path.includes("/files/content?") ? 120000 : events ? 60000 : 30000);
     const signal = deadline ? AbortSignal.any([timeout, deadline]) : timeout;
     const options: RequestInit & {duplex?: "half"} = {
@@ -283,6 +284,19 @@ export class Client {
           Object.keys(result.variables??{}).length===Object.keys(variables).length &&
           Object.entries(variables).every(([name,value])=>result.variables[name]===value),"Variable update mismatch");
     return result;
+  }
+  async sandboxVersions(logicalId:Id){
+    const page=await this.request<{id:Id;version:number;items:{version:number;sha256:string;created_at:string;bytes:number}[]}>("v1/sandboxes/"+id(logicalId)+"/versions");
+    check(page?.id===logicalId&&Array.isArray(page.items),"Missing file version history");
+    return page;
+  }
+  /** Create an independent stopped file copy without service credentials or network access. */
+  async cloneSandbox(logicalId:Id,name:string,revision:{version:number;sha256:string},key:string){
+    check(typeof key==="string"&&key.length>0&&Number.isSafeInteger(revision.version)&&revision.version>0,"Expected version and stable key");
+    const target=checkBinding(await this.request<SandboxBinding>("v1/sandboxes/"+id(logicalId)+"/clone","POST",
+      {name,version:revision.version,sha256:revision.sha256},key));
+    check(target.id!==logicalId&&target.persistence==="files"&&target.name===name,"Unexpected sandbox copy");
+    return target;
   }
   sandboxPresets(presetId?:Id){
     return this.request<{items:SandboxPreset[];can_publish:boolean;can_publish_team:boolean}>("v1/sandbox-presets"+(presetId===undefined?"":"/"+id(presetId)));

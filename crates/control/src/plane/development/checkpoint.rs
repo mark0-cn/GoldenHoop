@@ -82,6 +82,11 @@ pub(super) async fn execute(
         if v["state"] == "succeeded" && v["exit_code"] == 0 && v["cleanup"] == "complete" {
             return Ok(());
         }
+        if v["state"] == "failed" && v["exit_code"] == 4 {
+            return Err(Fault::conflict(
+                "Project archive not saved. Check file permissions or stop busy writers",
+            ));
+        }
         if v["state"] == "pending" {
             pending += 1;
             if pending > 30 {

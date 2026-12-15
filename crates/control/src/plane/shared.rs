@@ -152,7 +152,13 @@ impl Unified {
                 | ["v1", "sandbox-inventory"]
                 | ["v1", "sandbox-presets", ..]
                 | ["v1", "sandbox-connections", ..]
-                | ["v1", "sandboxes", _, "binding" | "lifecycle" | "variables"]
+                | [
+                    "v1",
+                    "sandboxes",
+                    _,
+                    "binding" | "lifecycle" | "variables" | "versions" | "clone" | "source"
+                ]
+                | ["v1", "sandboxes", _, "versions", _]
         );
         let preview = post && matches!(parts.as_slice(), ["v1", "sandboxes", _, "preview"]);
         let extension = preview
@@ -416,6 +422,109 @@ mod tests {
         )
     }
 
+    async fn test_version_copy(api: &Router, store: &Store, admin: &str, reader: &str) {
+        use sha2::{Digest, Sha256};
+        let (status,w)=call(api,admin,Method::POST,"/v1/dev-workspaces",
+            json!({"name":"sample-project","environment":"python","network":"allowlist","startup":"echo boot"})).await;
+        assert_eq!(status, StatusCode::CREATED);
+        let source = w["id"].as_str().unwrap();
+        let archive = b"opaque-bytes";
+        let sha = format!("{:x}", Sha256::digest(archive));
+        let db = store.development_catalog().unwrap();
+        sqlx::query("INSERT INTO revisions(id,version,sha,created,archive) VALUES($1,1,$2,$3,$4)")
+            .bind(source)
+            .bind(&sha)
+            .bind(chrono::Utc::now().to_rfc3339())
+            .bind(&archive[..])
+            .execute(&db)
+            .await
+            .unwrap();
+        let endpoint = format!("/v1/sandboxes/{source}");
+        let copy = json!({"version":1,"sha256":sha,"name":"sample-copy"});
+        assert_eq!(
+            call(
+                api,
+                reader,
+                Method::GET,
+                &format!("{endpoint}/versions"),
+                Value::Null
+            )
+            .await
+            .0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            call(
+                api,
+                reader,
+                Method::POST,
+                &format!("{endpoint}/clone"),
+                copy.clone()
+            )
+            .await
+            .0,
+            StatusCode::FORBIDDEN
+        );
+        let mut invalid = copy.clone();
+        invalid["sha256"] = json!("0".repeat(64));
+        assert_eq!(
+            call(
+                api,
+                admin,
+                Method::POST,
+                &format!("{endpoint}/clone"),
+                invalid
+            )
+            .await
+            .0,
+            StatusCode::NOT_FOUND
+        );
+        let (status, created) =
+            call(api, admin, Method::POST, &format!("{endpoint}/clone"), copy).await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        let id = created["id"].as_str().unwrap();
+        assert_ne!(source, id);
+        assert_eq!(created["state"], "stopped");
+        assert_eq!(created["generation"], 0);
+        let url = format!("/v1/dev-workspaces/{id}");
+        let (_, current) = call(api, admin, Method::GET, &url, Value::Null).await;
+        assert_eq!(current["workspace"]["settings"]["network"], "offline");
+        assert_eq!(current["workspace"]["settings"]["startup"], "");
+        assert_eq!(current["versions"][0]["sha256"], sha);
+        let response = api
+            .clone()
+            .oneshot(
+                Request::get(format!("/v1/sandboxes/{id}/versions/1"))
+                    .header(header::AUTHORIZATION, format!("Bearer {admin}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::ETAG], format!("\"{sha}\""));
+        assert_eq!(
+            axum::body::to_bytes(response.into_body(), 128)
+                .await
+                .unwrap(),
+            &archive[..]
+        );
+        for target in [id, source] {
+            assert_eq!(
+                call(
+                    api,
+                    admin,
+                    Method::DELETE,
+                    &format!("/v1/dev-workspaces/{target}"),
+                    Value::Null
+                )
+                .await
+                .0,
+                StatusCode::NO_CONTENT
+            );
+        }
+    }
+
     async fn personal_config(api: &Router, store: &Store, admin: &str, reader: &str) {
         let id = Uuid::new_v4();
         let path = format!("/v1/sandbox-presets/{id}");
@@ -658,6 +767,7 @@ mod tests {
             .await
             .unwrap();
         personal_config(&api, &store, &admin, &user.token).await;
+        test_version_copy(&api, &store, &admin, &user.token).await;
         for port in [5900, 31808, 31809] {
             assert_eq!(
                 call(
