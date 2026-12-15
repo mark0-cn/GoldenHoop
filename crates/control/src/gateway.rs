@@ -49,6 +49,8 @@ struct Config {
     unified: Option<unified::Unified>,
     #[serde(skip)]
     live: Option<goldenhoop_control::interactive::Hub>,
+    #[serde(skip)]
+    dev: Option<unified::development::Hub>,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
@@ -520,6 +522,14 @@ pub(super) async fn run(
     }
     if let Some(group) = config.unified.as_mut() {
         group.routing = Some(metadata.open_api().await?);
+        if let crate::Metadata::Sqlite(path) = metadata
+            && group.has_development()
+        {
+            config.dev = Some(
+                unified::development::Hub::start(path, group.installation(), *config.bind.ip())
+                    .await?,
+            );
+        }
     }
     let listener = TcpListener::bind(config.bind).await?;
     if let Some(group) = config.unified.clone() {
@@ -594,6 +604,7 @@ mod tests {
             clients: vec!["10.2.3.4/32".parse().unwrap()],
             unified: None,
             live: None,
+            dev: None,
             instances: vec![Instance {
                 port: 17892,
                 kind: Kind::Desktop,

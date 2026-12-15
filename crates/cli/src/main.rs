@@ -12,6 +12,7 @@ use uuid::Uuid;
 
 mod backup;
 mod code;
+mod dev;
 mod windows;
 mod workspace;
 use code::CodeCommand;
@@ -109,6 +110,11 @@ impl ScopeArgs {
 enum Command {
     /// Operate a KubeVirt Windows guest with a prepared disk and independent Kubernetes credentials.
     Windows(windows::Options),
+    /// Work inside a persistent remote development workspace.
+    Dev {
+        #[command(subcommand)]
+        command: dev::Action,
+    },
     /// Reopen projects, move files, import Git and manage server-side tasks.
     Workspace {
         #[command(subcommand)]
@@ -151,6 +157,9 @@ enum Command {
     },
     /// Run a stdio MCP server, or print connection settings and run a live API check.
     Mcp {
+        /// Limit this server to remote tools for a single development workspace.
+        #[arg(long, conflicts_with = "clients")]
+        workspace: Option<Uuid>,
         #[arg(long, conflicts_with_all=["check","clients"])]
         config: bool,
         #[arg(long, conflicts_with = "clients")]
@@ -262,9 +271,22 @@ async fn run(args: Args) -> CliResult<u8> {
     if let Command::Catalog { command } = args.command {
         return catalog::run(command);
     }
-    if let Command::Mcp { config: true, .. } = &args.command {
+    if let Command::Mcp {
+        config: true,
+        workspace,
+        ..
+    } = &args.command
+    {
+        let mut command = vec![
+            "--endpoint".to_owned(),
+            args.endpoint.clone(),
+            "mcp".to_owned(),
+        ];
+        if let Some(id) = workspace {
+            command.extend(["--workspace".into(), id.to_string()]);
+        }
         print_json(&serde_json::json!({"mcpServers":{"goldenhoop":{
-            "command":"goldenhoop","args":["--endpoint",args.endpoint,"mcp"]}}}))?;
+            "command":"goldenhoop","args":command}}}))?;
         return Ok(0);
     }
     if let Command::Mcp { clients: true, .. } = &args.command {
@@ -273,12 +295,16 @@ async fn run(args: Args) -> CliResult<u8> {
     }
     let token = std::env::var("GOLDENHOOP_API_TOKEN")
         .map_err(|_| "set GOLDENHOOP_API_TOKEN in the environment")?;
-    let client = Client::new(&args.endpoint, &token)?;
+    let ca = std::env::var_os("GOLDENHOOP_CA_FILE")
+        .map(std::fs::read)
+        .transpose()?;
+    let client = Client::with_ca(&args.endpoint, &token, ca.as_deref())?;
     match args.command {
         Command::Windows(_)
         | Command::Catalog { .. }
         | Command::Capacity(_)
         | Command::Backup(_) => unreachable!(),
+        Command::Dev { command } => return dev::run(&client, command).await,
         Command::Workspace { command } => return workspace::run(&client, command).await,
         Command::Profiles => print_json(&client.profiles().await?)?,
         Command::Capabilities => print_json(&client.capabilities().await?)?,
@@ -306,14 +332,18 @@ async fn run(args: Args) -> CliResult<u8> {
             port,
             seconds,
         } => preview::start(client, sandbox, port, seconds).await?,
-        Command::Mcp { check: true, .. } => {
+        Command::Mcp {
+            check: true,
+            workspace,
+            ..
+        } => {
             let profiles = client.profiles().await?;
             let report = client.capabilities().await?;
             print_json(
-                &serde_json::json!({"profiles":profiles,"tools":mcp::allowed(&report),"capabilities":report}),
+                &serde_json::json!({"profiles":profiles,"tools":mcp::bound_tools(mcp::allowed(&report),workspace),"capabilities":report}),
             )?;
         }
-        Command::Mcp { .. } => mcp::serve(&client).await?,
+        Command::Mcp { workspace, .. } => mcp::serve(&client, workspace).await?,
         Command::Fork {
             snapshot,
             count,

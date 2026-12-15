@@ -482,3 +482,42 @@ button[aria-busy=true]::after { margin-inline-start:7px; }
 .job-summary .fact strong { font-size:21px; }
 .job-results .box-name { overflow-wrap:anywhere; }
 @media(max-width:800px){.job-filter{grid-template-columns:1fr}.job-summary{grid-template-columns:repeat(2,minmax(0,1fr));}}
+
+/* Developer projects and access choices */
+.dev-grid {display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,385px),1fr));gap:16px}
+.dev-card {display:flex;flex-direction:column;gap:12px;min-width:0;overflow-wrap:anywhere}
+.dev-card .row {padding:0;font-size:16px}
+.dev-card>.actions {margin-top:auto;padding-top:14px;border-top:1px solid var(--border)}
+.dev-status,.dev-hosts {display:flex;flex-wrap:wrap;align-items:center;gap:9px}
+.dev-net,.dev-hosts code {border-radius:6px;background:#eef2f4;color:#3b5264;font-size:12px;padding:4px 8px}
+.dev-net.allowlist {background:#e6f7f0;color:#145842}
+.dev-net.public {background:#fff1d1;color:#824308}
+.dev-fields {display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:14px}
+.dev-network {display:grid;gap:10px;border:0;min-width:0;margin:0;padding:0}
+.dev-network legend {font-weight:650;padding:0;margin-bottom:8px}
+.dev-radio {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.dev-radio label {display:flex;gap:8px;align-items:flex-start;border:1px solid var(--border);border-radius:10px;padding:13px 11px;cursor:pointer}
+.dev-radio label:has(input:checked) {border-color:#15694e;background:#f1faf6;box-shadow:0 0 0 1px #15694e}
+.dev-radio label:has(input:disabled) {opacity:.62;cursor:not-allowed}
+.dev-radio input {width:16px;height:16px;flex:none;margin:2px 0;accent-color:#15694e}
+.dev-radio small {display:block;margin-top:5px;font-weight:400;line-height:1.55}
+.dev-details summary {color:#165c50;font-weight:600;cursor:pointer}
+.dev-details[open] summary,.dev-details .quota-fields {margin-bottom:10px}
+.dev-details textarea {margin-top:8px;resize:vertical;font:13px/1.55 var(--mono,monospace)}
+@media(max-width:600px){.dev-fields,.dev-radio{grid-template-columns:1fr}.dev-radio label{padding:10px}.dev-card>.actions button{flex:1 1 84px}}
+
+.dev-hosts {max-height:206px;overflow:auto;align-content:start;overscroll-behavior:contain;padding:3px 0}
+.dev-hosts code,.dev-sites code {overflow-wrap:anywhere;white-space:normal}
+.dev-details[open],.dev-section,.dev-edit {display:grid;gap:10px;min-width:0}
+.dev-section,.dev-edit {padding:14px 16px;border:1px solid var(--border);border-radius:10px;background:#fff}
+.dev-edit {background:#f5faf8}
+.dev-edit [role=status]:empty {display:none}
+.dev-edit [role=status] {color:#135f4b;font-weight:600;overflow-wrap:anywhere}
+form.dev-add {display:grid;align-items:end;grid-template-columns:minmax(0,1fr) auto;gap:10px}
+.dev-sites {overflow:auto;max-height:186px;overscroll-behavior:contain}
+.dev-sites .row {display:grid;grid-template-columns:minmax(0,1fr) auto;padding:6px 0}
+.dev-sites .row + .row {border-top:1px solid var(--border)}
+.dev-sites button {min-height:32px;padding:5px 11px}
+@media (max-width:480px) {form.dev-add{grid-template-columns:1fr}.dev-section,.dev-edit{padding:11px}}
+.dev-choice {padding:12px 14px;border-radius:8px;background:#eff8f4;border:1px solid #d7ebe3}
+.dev-choice[hidden] {display:none}

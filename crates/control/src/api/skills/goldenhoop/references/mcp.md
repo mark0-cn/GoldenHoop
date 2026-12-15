@@ -10,3 +10,7 @@
 任务工具使用 sandbox_id。job_submit 另需 key 和 spec，最小 spec 如 `{"title":"检查","project":"report","agent":"assistant","runs":1,"command":{"argv":["python","--version"]}}`。job_control 传入 job_id、key 和 `{"expected_revision":1,"action":"cancel"}`，操作只能是 cancel 或 retry。查看每次执行的执行 ID、最终状态、退出码。超时先查询，不能重复提交。
 
 预览工具 preview_link 需要 sandbox_id 和监听端口 port，返回相对于已验证服务根地址的 relative_url。preview_revoke 使用 sandbox_id 与 link_id。未配置任务或项目工具时按本实例公布的 OpenAPI 和当前权限处理。
+
+## 绑定一个开发工作区
+
+使用 goldenhoop mcp --workspace WORKSPACE_ID --config 生成只含远程开发工具的 MCP 配置。令牌由运行环境提供。所有工具都校验 workspace_id 与启动参数一致。dev_open 打开或沿用原会话。dev_run 额外需要 argv 和 key，dev_read 需要 path，dev_write 需要 path 和 text。dev_save 和 dev_close 使用当前 sandbox_id。关闭前核对执行状态并征得用户同意。其他 MCP 或客户端内置的本地工具需由客户端策略单独限制。

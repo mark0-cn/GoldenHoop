@@ -8,9 +8,33 @@
 
 <a name="project-work"></a>
 
-## 从一个项目开始
+## 把编译和依赖安装移出本机
 
-本节对应开发分支。先确认服务和客户端都包含任务接口，再在控制台选择 **持久项目 → 新建项目**。如果没有可选环境，请先核实运行时已启用受管卷。Kubernetes 上的 gVisor 需要[准备 CSI 存储](kubernetes-managed-volumes.zh-CN.md)。
+使用提供 `dev_workspace` 的统一 HTTPS 入口和匹配版本的 CLI 或 SDK。开发工作区由 Kubernetes gVisor 调度，保存版本时使用网关的独立归档库。网关需要可写的私有 SQLite 状态目录和已登记的开发环境。重启网关会断开已有代理连接。
+
+1. 进入 **开发工作区 → 新建开发工作区**，填写名称并选择开发环境。需要在沙箱里使用 Git 时选择综合开发或 VS Code。
+2. 按需要选择离线、默认白名单或全部开放。联网通过 HTTP 代理提供公网 IPv4 的 HTTPS 443 连接。全部开放还支持公网 HTTP 80 的 GET 和 HEAD。内网、主机地址、云元数据和不使用代理的协议不可用。普通沙箱仍按原策略隔离。
+3. 以工作区所有者身份进入 **联网管理**，查找默认域名，或从最近拦截记录中核实并添加精确域名。修改需要网络管理权限。保存后重试即可，也可以移除自定义域名。请勿根据程序的报错自动允许未知站点。
+4. 终端默认进入 `/workspace/project`。依赖缓存位于 `/workspace/.dev-cache`。VS Code 环境可以点击 **打开 VS Code**。停止编辑器、终端和前台任务后再保存。计算到期会回收临时文件，手动编辑后请在到期前保存。
+5. **保存并关闭** 会把项目和缓存保存到网关，再释放计算实例。每个项目保留最近三个压缩版本，每个版本至多 256 MiB，整个归档库预算 8 GiB。用 **更多 → 保存记录** 切换已关闭项目的版本。进程和内存不会保存。归档、配置和缓存可能包含敏感数据，管理员应保护并备份网关状态目录。不要将凭据写入配置或源码。
+6. 目录不足时点击 **扩容**。目录由内存提供，通常为沙箱内存的一半，最大 4 GiB。扩容先保存文件，再分配并验证替代沙箱，之后回收原实例。需要额外的并发和内存配额，会更换沙箱 ID。它不会让正在运行的编译进程继续。若压缩包超限，请先移出构建产物或使用下方的数据盘项目。
+
+在 **更多** 中复制给 Agent 的指令或专用 MCP 配置。使用与创建项目相同的受信任身份。将令牌通过客户端私有环境提供，不要粘贴到聊天中。已确认的私有证书可用 `GOLDENHOOP_CA_FILE` 指定。MCP 的项目绑定会拒绝其他工作区和本地文件传输工具。若要求所有命令都远程执行，还需在 Agent 客户端禁用其内置本地命令和文件编辑工具。
+
+```bash
+goldenhoop dev new reports --environment python --network allowlist
+goldenhoop dev run "$WORKSPACE" -- python3 -c 'print(6 * 7)'
+goldenhoop mcp --workspace "$WORKSPACE" --config
+goldenhoop dev close "$WORKSPACE" "$SANDBOX"
+```
+
+将 `WORKSPACE` 和 `SANDBOX` 设为打开操作返回的工作区 ID 和本次沙箱 ID。MCP 的 `dev_run`、`dev_write` 会在操作后保存。网络策略和归档按创建者密钥隔离，密钥轮换或过期前请导出重要文件。
+
+Python 客户端可先用 `source_manifest(path)` 检查 Git 工作树的待传文件。确认后再用 `Development(client, workspace_id).open()` 和 `workspace.push(path, approved=manifest)` 上传。它包含未提交的修改和未被忽略的新文件，跳过常见凭据、依赖和输出目录。文件级增量传输会报告双方冲突，删除需明确允许。用 `workspace.export_changes(new_path)` 导出到新目录核对，源目录不会被覆盖。自动识别支持 Cargo、Node、Python 清单和声明式 devcontainer JSON 中的镜像提示与非敏感环境变量，不执行仓库提供的初始化命令。旧版 Rust 环境可用 `workspace.cargo_locked("test")` 按已有 Cargo.lock 校验 crates.io 依赖，再离线编译。项目需要与实际 Rust 工具链兼容。
+
+## 使用 CSI 数据盘的项目
+
+本节对应开发分支。先确认服务和客户端都包含任务接口，再在控制台选择 **开发工作区 → 新建项目**。如果没有可选环境，请先核实运行时已启用受管卷。Kubernetes 上的 gVisor 需要[准备 CSI 存储](kubernetes-managed-volumes.zh-CN.md)。
 
 1. 选择已登记的镜像和数据盘。新建盘会占用持久存储，关闭计算不会删除它。
 2. 点击 **启动工作区**，项目终端默认进入 `/workspace/volumes/project`。把长期文件保存在这里。工作区其他目录、进程和临时文件不随项目盘恢复。

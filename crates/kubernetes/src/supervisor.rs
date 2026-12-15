@@ -33,6 +33,7 @@ const MOUNTS: [(&str, &str, &str); 3] = [
 pub(crate) fn project(
     container: &mut Container,
     guest_task_limit: Option<u32>,
+    development_mib: Option<u32>,
 ) -> (PodSecurityContext, Vec<Volume>) {
     container.command = Some(vec![AGENT_BINARY.into()]);
     let mut args = vec!["serve".into()];
@@ -78,7 +79,7 @@ pub(crate) fn project(
             name: name.into(),
             empty_dir: Some(EmptyDirVolumeSource {
                 medium: Some("Memory".into()),
-                size_limit: Some(Quantity(capacity.into())),
+                size_limit: Some(Quantity(workspace_limit(name, capacity, development_mib))),
             }),
             ..Volume::default()
         })
@@ -96,4 +97,44 @@ pub(crate) fn project(
         },
         volumes,
     )
+}
+
+// Developer toolchains, source and restore buffers share the existing
+// memory limit. These tmpfs ceilings do not change requests or pod memory.
+fn workspace_limit(name: &str, base: &str, memory_mib: Option<u32>) -> String {
+    let Some(budget) = memory_mib else {
+        return base.to_owned();
+    };
+    match name {
+        "agent-workspace" => {
+            // Kubernetes canonicalizes exact GiB quantities before admission returns.
+            let mib = (budget / 2).clamp(64, 4096);
+            if mib.is_multiple_of(1024) {
+                format!("{}Gi", mib / 1024)
+            } else {
+                format!("{mib}Mi")
+            }
+        }
+        "agent-tmp" => format!("{}Mi", (budget / 8).clamp(16, 512)),
+        _ => base.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_developer_image_mounts_grow_within_existing_budget() {
+        assert_eq!(workspace_limit("agent-run", "4Mi", Some(8192)), "4Mi");
+        assert_eq!(workspace_limit("agent-workspace", "64Mi", None), "64Mi");
+        assert_eq!(
+            workspace_limit("agent-workspace", "64Mi", Some(2048)),
+            "1Gi"
+        );
+        assert_eq!(
+            workspace_limit("agent-workspace", "64Mi", Some(65536)),
+            "4Gi"
+        );
+        assert_eq!(workspace_limit("agent-tmp", "16Mi", Some(2048)), "256Mi");
+    }
 }

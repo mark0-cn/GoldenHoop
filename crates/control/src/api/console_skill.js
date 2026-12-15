@@ -79,6 +79,7 @@ export async function skillView({health,profiles,request,copyButton,environmentN
   add("并行任务","批量启动沙箱，逐项检查结果和清理。","分别测试两个版本，比较运行结果。",["batch","sandbox_exec"]);
   add("保存制品","保留运行结果，之后可以独立取回。","把本次构建报告保存为制品。",["artifacts"]);
   add("任务中心","在已有沙箱中定时执行，检查结果或取消后续任务。","每隔五分钟检查一次构建结果，共检查三次。",["job_submit","job_list"]);
+  add("远程开发","在开发工作区编辑、编译和测试，保存项目与依赖缓存。","用 GoldenHoop 开发这个项目，只在远程运行和安装依赖。先确认同步范围和网络权限，完成后保存版本。",["dev_workspace"]);
   add("交互预览","在独立页面操作应用，支持表单和 WebSocket。","帮我打开沙箱 8000 端口的交互预览。",["interactive_preview"]);
   add("内存副本","管理员确认后，从同一休眠状态创建独立副本。","确认工作负载可安全重复执行后，为我的休眠桌面创建两个副本。",["memory_fork"]);
   add("只读预览","创建最长十分钟的只读首页链接。","打开当前沙箱中 8000 端口的首页预览。",["preview_link"]);

@@ -28,6 +28,7 @@ use tokio_rustls::TlsAcceptor;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 mod bridge;
+pub use bridge::relay_bytes;
 mod cookies;
 #[cfg(test)]
 mod tests;

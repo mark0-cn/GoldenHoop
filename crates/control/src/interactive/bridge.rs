@@ -141,7 +141,7 @@ impl Session {
         tokio::spawn(async move {
             let _permit = permit;
             let mut stop = session.cancelled.clone();
-            tokio::select! {biased;_=stop.changed()=>{},_=pipe(&*session.backend,stream,b)=>{}}
+            tokio::select! {biased;_=stop.changed()=>{},_=relay_bytes(&*session.backend,stream,b)=>{}}
             let _ = timeout(
                 Duration::from_secs(6),
                 session.backend.rpc(PreviewRequest::Close { stream }),
@@ -217,7 +217,8 @@ impl Session {
     }
 }
 
-async fn pipe(
+/// Relay this already-authorized stream until EOF. The caller owns cancellation and closure.
+pub async fn relay_bytes(
     backend: &dyn Backend,
     stream: Uuid,
     mut socket: DuplexStream,

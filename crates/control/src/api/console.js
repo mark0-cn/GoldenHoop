@@ -376,7 +376,14 @@ function chooseEnvironment(defaults) {
     submit.textContent=limits.hidden?"下一步 · 设置云电脑":"启动并打开终端";
   };
   env.input.onchange();
-  openPanel("创建沙箱",create);
+  if(health.dev_workspaces){
+    const remote=button("新建开发工作区",()=>center().startDevelopment(target().id));
+    const more=group("row dev-choice",element("small","需要联网装包、保存代码或扩大工作目录？"),remote);
+    const change=env.input.onchange;
+    env.input.onchange=()=>{change();more.hidden=target().id==="desktop";};
+    env.input.onchange();
+    openPanel("创建沙箱",more,create);
+  }else openPanel("创建沙箱",create);
 }
 
 async function createSandbox(defaults) {
@@ -517,7 +524,7 @@ async function previewServices(box) {
   };
   check(response.kind === "ports" && Array.isArray(response.ports),"当前 Agent 未提供服务预览。");
   const names = {3000:"Web",5173:"Vite",8000:"HTTP",8080:"HTTP",8888:"Jupyter"};
-  const rows = response.ports.map(port => {
+  const rows = response.ports.filter(p=>!box.devWorkspace || ![31808,31809].includes(p)).map(port => {
     check(Number.isInteger(port) && port >= 1024 && port <= 65535, "端口无效。");
     const command = "goldenhoop preview "+uuid(box.id)+" --port "+port+" --seconds 600";
     const links=group("actions");
@@ -1792,7 +1799,8 @@ async function keys() {
     throw error;
   }), unified ? request("v1/api-keys").then(p=>p.items) : [],unified?[]:recentAudit(null)]);
   session.throwIfAborted();
-  const grant = select("权限", [["read","只读"],["read,execute","读取和执行"],["read,write,execute","读写和执行"]]);
+  const grant = select("权限", [["read","只读"],["read,execute","读取和执行"],["read,write,execute","读写和执行"],
+    ...(health?.dev_workspaces?[["read,write,execute,network","读写、执行和联网管理"]]:[])]);
   const live = boxes.filter(b => b.cleanup !== "complete" && !["terminated","failed","stopping"].includes(b.state));
   const target = optionList("授权范围",[
     ...live.map(b => ({value:b.id,label:short(b.id)+" · "+environmentLabel(b.profile),note:"只授权所选资源 · "+b.id})),
@@ -1990,7 +1998,7 @@ async function sandboxes() {
 
 const jobs=jobBoard({request,post,button,form,panels,complete,confirmAction,streamEvents,notice,refresh,createSandbox,key});
 function center(){
-  return projectCenter({request,post,remove,key,button,form,panels,complete,notice,confirmAction,
+  return projectCenter({request,post,remove,key,button,form,panels,complete,notice,confirmAction,refresh,development:health?.dev_workspaces,
     profiles,operation,terminal,files,createSandbox,preview:previewServices,jobs,copyButton,decode,check,
     images:p=>({boxes:[],pools:[],prepared:ownerFor(p.id)?.catalog||{},
       approved:health.instances?.flatMap(m=>Object.entries(m.images||{}))||[]})});

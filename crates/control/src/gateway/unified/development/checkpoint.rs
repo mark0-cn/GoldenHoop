@@ -1,0 +1,271 @@
+//! Transfer bounded, hashed chunks via the existing workload file API.
+//! The archive never gets expanded or executed on the gateway.
+use super::*;
+use tokio::time::{Instant, sleep};
+const CHUNK: usize = 4 * 1024 * 1024;
+fn unavailable() -> Fault {
+    Fault(
+        UNAVAILABLE,
+        "Workspace operation did not finish. Keep the current session and retry",
+    )
+}
+pub(super) async fn running(member: &Member, sid: Uuid) -> Result<(), Fault> {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let b = member.get(&format!("/v1/sandboxes/{sid}")).await?;
+        if b["id"] != sid.to_string() {
+            return Err(unavailable());
+        }
+        if b["state"] == "running" {
+            return Ok(());
+        }
+        if b["state"] == "failed" || b["state"] == "terminated" || Instant::now() >= deadline {
+            return Err(unavailable());
+        }
+        sleep(Duration::from_millis(450)).await;
+    }
+}
+pub(super) async fn close(member: &Member, sid: Uuid) -> Result<(), Fault> {
+    let path = format!("/v1/sandboxes/{sid}");
+    let _: Value = member
+        .exchange(Method::DELETE, &path, Some(b"null".to_vec()))
+        .await?;
+    for _ in 0..100 {
+        let b = member.get(&path).await?;
+        if b["id"] == sid.to_string() && b["cleanup"] == "complete" {
+            return Ok(());
+        }
+        sleep(Duration::from_millis(450)).await;
+    }
+    Err(unavailable())
+}
+async fn execute(m: &Member, id: Uuid, script: &str, params: &[&str]) -> Result<(), Fault> {
+    let mut spec = CommandSpec::new(
+        ["/bin/sh", "-ceu", script, "development"]
+            .into_iter()
+            .chain(params.iter().copied()),
+    );
+    spec.timeout_seconds = 250;
+    spec.max_output_bytes = 65536;
+    let job: Value = m
+        .exchange(
+            Method::POST,
+            &format!("/v1/sandboxes/{id}/commands"),
+            Some(serde_json::to_vec(&spec).map_err(|_| invalid())?),
+        )
+        .await?;
+    if job["sandbox_id"] != id.to_string() {
+        return Err(unavailable());
+    }
+    let op =
+        Uuid::parse_str(job["id"].as_str().ok_or_else(unavailable)?).map_err(|_| unavailable())?;
+    let deadline = Instant::now() + Duration::from_secs(262);
+    let mut pending = 0;
+    loop {
+        let v = m.get(&format!("/v1/executions/{op}")).await?;
+        if v["sandbox_id"] != id.to_string() || v["id"] != op.to_string() {
+            return Err(unavailable());
+        }
+        if v["state"] == "succeeded" && v["exit_code"] == 0 && v["cleanup"] == "complete" {
+            return Ok(());
+        }
+        if v["state"] == "pending" {
+            pending += 1;
+            if pending > 30 {
+                let _: Result<Value, _> = m
+                    .exchange(
+                        Method::POST,
+                        &format!("/v1/executions/{op}/cancel"),
+                        Some(b"null".to_vec()),
+                    )
+                    .await;
+                return Err(Fault::conflict(
+                    "Finish running commands and close terminals before saving",
+                ));
+            }
+        }
+        if !matches!(v["state"].as_str(), Some("running" | "pending" | "queued"))
+            || Instant::now() >= deadline
+        {
+            return Err(unavailable());
+        }
+        sleep(Duration::from_millis(400)).await;
+    }
+}
+async fn read(m: &Member, sid: Uuid, name: &str) -> Result<Vec<u8>, Fault> {
+    let v: Value = m
+        .get(&format!(
+            "/v1/sandboxes/{sid}/files?path={name}&max_bytes={CHUNK}"
+        ))
+        .await?;
+    STANDARD
+        .decode(v["data_base64"].as_str().ok_or_else(unavailable)?)
+        .map_err(|_| unavailable())
+}
+pub(super) async fn prepare(
+    m: &Member,
+    sid: Uuid,
+    archive: Option<Vec<u8>>,
+    lease: Uuid,
+) -> Result<u64, Fault> {
+    let prefix = format!("gh-{}", lease.simple());
+    let hash = if let Some(bytes) = archive {
+        for (i, data) in bytes.chunks(CHUNK).enumerate() {
+            let file =
+                json!({"path":format!("{prefix}.{i:03}"),"data_base64":STANDARD.encode(data)});
+            let _: Value = m
+                .exchange(
+                    Method::PUT,
+                    &format!("/v1/sandboxes/{sid}/files"),
+                    Some(file.to_string().into_bytes()),
+                )
+                .await?;
+        }
+        digest(&bytes)
+    } else {
+        String::new()
+    };
+    execute(
+        m,
+        sid,
+        r#"umask 077
+test ! -f ".$1.ready" || exit 0
+test ! -e project && test ! -e .dev-cache
+if test -n "$2"; then
+  cat "$1".??? > "$1.tar.gz"
+  printf '%s  %s\n' "$2" "$1.tar.gz" | sha256sum -c -
+  tar --no-same-owner -xzf "$1.tar.gz"
+  rm -f "$1".??? "$1.tar.gz"
+fi
+mkdir -p project .dev-cache/home
+test ! -L project && test ! -L .dev-cache
+df -Pk /workspace | awk 'NR==2 {print $2}' > "$1.capacity"
+: > ".$1.ready"
+"#,
+        &[&prefix, &hash],
+    )
+    .await?;
+    let bytes = read(m, sid, &format!("{prefix}.capacity")).await?;
+    let kb = std::str::from_utf8(&bytes)
+        .map_err(|_| unavailable())?
+        .trim()
+        .parse::<u64>()
+        .map_err(|_| unavailable())?;
+    Ok(kb / 1024)
+}
+async fn transfer(
+    m: &Member,
+    sid: Uuid,
+    request: PreviewRequest,
+) -> Result<PreviewResponse, Fault> {
+    m.exchange(
+        Method::POST,
+        &format!("/v1/sandboxes/{sid}/preview"),
+        Some(serde_json::to_vec(&request).map_err(|_| invalid())?),
+    )
+    .await
+    .map_err(Fault::from)
+}
+async fn stream_archive(m: &Member, sid: Uuid, port: u16, token: &str) -> Result<Vec<u8>, Fault> {
+    let until = Instant::now() + Duration::from_secs(29);
+    let stream = loop {
+        if let Ok(PreviewResponse::Opened { stream }) =
+            transfer(m, sid, PreviewRequest::Open { port }).await
+        {
+            break stream;
+        }
+        if Instant::now() >= until {
+            return Err(unavailable());
+        }
+        sleep(Duration::from_millis(350)).await;
+    };
+    let received = async {
+        let mut archive = Vec::new();
+        let mut sequence = 0;
+        loop {
+            sequence += 1;
+            let data_base64 = if sequence == 1 {
+                STANDARD.encode(format!("{token}\n"))
+            } else {
+                String::new()
+            };
+            let PreviewResponse::Data {
+                sequence: seen,
+                data_base64,
+                eof,
+            } = transfer(
+                m,
+                sid,
+                PreviewRequest::Exchange {
+                    stream,
+                    sequence,
+                    data_base64,
+                },
+            )
+            .await?
+            else {
+                return Err(unavailable());
+            };
+            if seen != sequence {
+                return Err(unavailable());
+            }
+            let chunk = STANDARD.decode(data_base64).map_err(|_| unavailable())?;
+            if chunk.len() > 65536 || archive.len() + chunk.len() > MAX_ARCHIVE + 37 {
+                return Err(too_large());
+            }
+            archive.extend_from_slice(&chunk);
+            if eof {
+                break;
+            }
+        }
+        verify_stream(archive)
+    };
+    let result = timeout(Duration::from_secs(240), received).await;
+    let _ = transfer(m, sid, PreviewRequest::Close { stream }).await;
+    result.map_err(|_| unavailable())?
+}
+fn verify_stream(mut archive: Vec<u8>) -> Result<Vec<u8>, Fault> {
+    if archive.len() <= 37 {
+        return Err(unavailable());
+    }
+    let length = archive.len() - 37;
+    let (bytes, footer) = archive.split_at(length);
+    if !footer.starts_with(b"GHWS1") || Sha256::digest(bytes)[..] != footer[5..] {
+        return Err(Fault::conflict("Saved file checksum mismatch"));
+    }
+    archive.truncate(length);
+    Ok(archive)
+}
+pub(super) async fn save(m: &Member, sid: Uuid) -> Result<Vec<u8>, Fault> {
+    let nonce = Uuid::new_v4();
+    let port = 32000 + (nonce.as_u128() % 28000) as u16;
+    let token = nonce.simple().to_string();
+    let number = port.to_string();
+    let params = [include_str!("workloads/checkpoint.py"), &number, &token];
+    let sender = execute(
+        m,
+        sid,
+        r#"exec /usr/bin/python3 -I -S -B -c "$1" "$2" "$3""#,
+        &params,
+    );
+    let (completed, data) = tokio::join!(sender, stream_archive(m, sid, port, &token));
+    if matches!(&data, Err(Fault(StatusCode::PAYLOAD_TOO_LARGE, _))) {
+        return data;
+    }
+    completed?;
+    data
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn archive_needs_a_matching_complete_receipt() {
+        let mut wire = b"sampleGHWS1".to_vec();
+        wire.extend_from_slice(&Sha256::digest(b"sample"));
+        assert_eq!(verify_stream(wire.clone()).unwrap(), b"sample");
+        wire[0] = 0;
+        assert!(verify_stream(wire).is_err());
+        assert!(verify_stream(vec![0; 37]).is_err());
+    }
+}
