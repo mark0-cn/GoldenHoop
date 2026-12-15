@@ -111,9 +111,7 @@ impl Workspace {
         w.original_lease = Some(w.lease);
         for name in req.allow_hosts {
             let name = policy::domain(&name)?;
-            if !policy::DEFAULTS.contains(&name) {
-                w.extra_hosts.insert(name);
-            }
+            w.extra_hosts.insert(name);
         }
         Ok(w)
     }
@@ -141,6 +139,7 @@ impl Unified {
                 .contains(&goldenhoop_protocol::Capability::MemorySnapshot)
         });
         let command = ready(self.catalog_profile());
+        let defaults = hub.defaults.borrow().clone();
         let options=self.dev_envs()?.into_iter().map(|name|{
             let paired=hub.displays.contains(&name) && command.is_some();
             json!({"name":name,"ready":command.is_some(),"desktop":paired,
@@ -149,7 +148,7 @@ impl Unified {
         Ok(Json(json!({"environments":options,"can_create":self.dev_permit(true,Network::Offline).is_ok(),
             "service_connections":hub.vault.is_some() && self.dev_permit(true,Network::Allowlist).is_ok(),
             "can_network":self.dev_permit(true,Network::Allowlist).is_ok(),"history":3,
-            "max_archive_bytes":MAX_ARCHIVE,"allowlist":&*policy::DEFAULTS,"source_groups":&*policy::GROUPS,
+            "max_archive_bytes":MAX_ARCHIVE,"allowlist":defaults.domains,"source_groups":defaults.groups(),
             "prewarm":profiles.iter().any(|p|p.capabilities.contains(&goldenhoop_protocol::Capability::WarmPool)),
             "command_limits":command.map(|p|p.max_resources.clone()),"desktop_limits":desktop.map(|p|p.max_resources.clone())})).into_response())
     }
@@ -180,7 +179,10 @@ impl Unified {
         self.dev_permit(true, launch.network)?;
         let fingerprint = goldenhoop_store::fingerprint(&launch).map_err(|_| invalid())?;
         let owner = self.dev_actor();
-        let proposal = Workspace::from_launch(owner, launch)?;
+        let mut proposal = Workspace::from_launch(owner, launch)?;
+        proposal
+            .extra_hosts
+            .retain(|h| !hub.defaults.borrow().domains.contains(h));
         proposal.settings.check(&self.dev_envs()?)?;
         self.check_display(config, &proposal.settings)?;
         hub.check_connections(owner, &proposal.settings).await?;
@@ -448,6 +450,7 @@ impl Unified {
         self.dev_permit(false, Network::Offline)?;
         match (req.method(), parts) {
             (_, ["v1", "sandbox-connections", rest @ ..]) => self.connections(hub, req, rest).await,
+            (_, ["v1", "sandbox-network"]) => self.software_sources(hub, req).await,
             (_, ["v1", "sandbox-presets", rest @ ..]) => self.presets(config, req, rest).await,
             (&Method::POST, ["v1", "sandboxes", id, "source"]) => {
                 self.source_changes(hub, id, req).await

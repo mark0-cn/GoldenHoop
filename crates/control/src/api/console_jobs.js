@@ -14,7 +14,15 @@ function status(j) {
 export function jobBoard({request,post,button,form,panels,complete,confirmAction,streamEvents,notice,refresh,createSandbox,key,variableFields,capabilities,targets,shared,background}) {
   let filter="all", term="", pageCursor="",section="all";
   const global=()=>capabilities()?.global_access!==false;
-  const execute=()=>!capabilities()||capabilities().administrator||capabilities().permissions?.includes("execute");
+  const execute=()=>{
+    const grant=capabilities();
+    if(!grant||grant.administrator)return true;
+    if(Array.isArray(grant.permissions))return grant.permissions.includes("execute");
+    // Older discovery responses include actions only. Respect an explicit
+    // job decision before considering their general execution capability.
+    const action=id=>grant.actions?.find(a=>a.id===id);
+    return (action("job_submit")||action("sandbox_exec"))?.authorized===true;
+  };
   const manage=()=>capabilities()?.administrator!==false;
   const initial=()=>{filter="all";term="";pageCursor="";section="all"};
   const eligible=async()=>shared()?(await targets()).filter(r=>r.state==="running"&&r.box).map(r=>({...r.box,display:r.name})):

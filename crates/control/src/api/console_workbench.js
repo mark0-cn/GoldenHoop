@@ -1,7 +1,7 @@
 // The workbench joins durable sandbox identities with currently allocated runs.
 import {element,group,badge,short,bytes,date,table,field,select,labels} from "./ui.js";
 import {icon,tabControl} from "./navigation.js";
-import {savedTemplates,publishPreset,connectionPage,connectionFields} from "./configs.js";
+import {savedTemplates,publishPreset,connectionPage,connectionFields,networkPage} from "./configs.js";
 import {agentConnect} from "./agent.js";
 import {cards,fold,variableFields} from "./launch.js";
 import {explorer} from "./explorer.js";
@@ -273,7 +273,7 @@ export function workspaceUI(source){
     const controls=group("sandbox-toolbar");
     const render=group("wb-stack");
     const tabs=[
-      ["current","全部",r=>!retired.has(r.state)],["running","运行中",r=>r.state==="running"],
+      ["current","当前",r=>!retired.has(r.state)],["running","运行中",r=>r.state==="running"],
       ["asleep","已停止 / 休眠",r=>["hibernated","stopped","paused"].includes(r.state)],
       ["desktop","含桌面",r=>r.graphical&&!retired.has(r.state)],["history","已回收",r=>retired.has(r.state)]
     ];
@@ -292,7 +292,7 @@ export function workspaceUI(source){
         result.classList.add("wb-list");
       }else{
         const first=!interim.length&&!query&&filter==="current";
-        result=group("box wb-empty",icon(first?"box":"folder"),element("h2",first?"开始第一个沙箱":"没有匹配的沙箱"),
+        result=group("box wb-empty",icon(first?"box":"folder"),element("h2",first?(rows.length?"开始新的工作":"开始第一个沙箱"):"没有匹配的沙箱"),
           element("p",first?"导入已有项目，或从开发环境和图形桌面开始。":"试试其他状态或清空搜索内容。"));
         if(eligible()&&first)result.append(cards(ctx,null,id=>launch(id)));
         else if(!first)result.append(button("查看全部",()=>{filter="current";query=input.input.value="";display()}));
@@ -414,13 +414,20 @@ export function workspaceUI(source){
     if(!grant())return [group("box wb-stack",element("h2","此密钥只允许访问指定实例"),links("打开已授权的沙箱","sandboxes"))];
     const catalog=await request("v1/sandboxes/catalog");
     const gallery=group("template-catalog");
-    for(const opt of catalog.environments){
+    const order=["base","python","nodejs","rust","vscode","ai-coding","browser","data-analysis","office"];
+    for(const opt of [...catalog.environments].sort((a,b)=>order.indexOf(a.name)-order.indexOf(b.name))){
       const title=environmentNames[opt.name]||opt.name;
       const use=button("使用模板",()=>launch("develop",{environment:opt.name}),"primary");
       use.disabled=!catalog.can_create||!opt.ready;
       gallery.append(group("box wb-template",
         group("wb-identity",labelFor(opt.name),element("h3",title)),element("p",recipes.find(([key])=>key===opt.name)?.[1]||"Shell · 常用命令"),
         group("row",element("small",!opt.ready?"运行环境暂不可用":opt.desktop?"终端 · 桌面":"终端"),use)));
+    }
+    if(catalog.environments.some(opt=>opt.hibernate)){
+      const use=button("使用模板",()=>launch("desktop"),"primary");
+      use.disabled=!catalog.can_create;
+      gallery.append(group("box wb-template",group("wb-identity",labelFor("desktop"),element("h3","图形桌面")),
+        element("p","Linux · XFCE"),group("row",element("small","桌面 · 可休眠"),use)));
     }
     return [group("section-title",element("h2","预置环境"),element("small","选择一个模板，再按需调整显示、存储和联网方式。")),gallery,
       ...await savedTemplates(ctx,catalog)];
@@ -492,5 +499,5 @@ export function workspaceUI(source){
   unload=e=>{if(active?.dirty()){e.preventDefault();e.returnValue=true}};
   window.addEventListener("beforeunload",unload);
   Object.assign(ctx,{go,toList,can,admin,exec,refreshIfHome,config,act,connect,devTools,versions,vars,hasViewer,inventory,launch,optional});
-  return {list,inventory,storage,archives,volumes,templates,images,connections:()=>connectionPage(ctx),preferences,account,integrations,detail,create:launch,approveNavigation,leaveUnless,mounted,dispose};
+  return {list,inventory,storage,archives,volumes,templates,images,network:()=>networkPage(ctx),connections:()=>connectionPage(ctx),preferences,account,integrations,detail,create:launch,approveNavigation,leaveUnless,mounted,dispose};
 }

@@ -2054,7 +2054,7 @@ function center(){
 const views = {
   projects:()=>center().view(),files:()=>workbench.storage(),
   archives:()=>workbench.archives(),volumes:()=>workbench.volumes(),images:()=>workbench.images(),
-  connections:()=>workbench.connections(),client:()=>workbench.preferences(),sandbox:()=>workbench.detail(),
+  network:()=>workbench.network(),connections:()=>workbench.connections(),client:()=>workbench.preferences(),sandbox:()=>workbench.detail(),
   jobs:jobs.view,
   overview, sandboxes:()=>workbench.list(),
   workspaces:()=>health.shared_control?workbench.list("desktop"):desktops(),

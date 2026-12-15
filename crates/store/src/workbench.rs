@@ -411,3 +411,59 @@ impl Store {
         Ok(target)
     }
 }
+
+/// Administrative changes to the development proxy are serialized with
+/// other control mutations and audited before any live connection changes.
+impl Store {
+    /// Persist exact JSON selected by the caller after validating every
+    /// hostname and verifying the input revision. A concurrent edit fails.
+    pub async fn update_software_sources(
+        &self,
+        previous: u64,
+        record: &str,
+    ) -> Result<(), ApiError> {
+        self.development_catalog()?;
+        let mut tx = self.begin_write().await?;
+        let current: Option<String> =
+            sqlx::query_scalar("SELECT value FROM meta WHERE key='workbench.software-sources'")
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db)?;
+        let expected = match current {
+            None => 0,
+            Some(old) => {
+                serde_json::from_str::<serde_json::Value>(&old).map_err(|_| internal())?["revision"]
+                    .as_u64()
+                    .ok_or_else(internal)?
+            }
+        };
+        if previous != expected {
+            return Err(ApiError::new(
+                ErrorCode::Conflict,
+                "software source list changed",
+            ));
+        }
+        let next = serde_json::from_str::<serde_json::Value>(record).map_err(|_| internal())?;
+        if next["revision"].as_u64() != previous.checked_add(1) || previous == u64::MAX {
+            return Err(internal());
+        }
+        sqlx::query("INSERT INTO meta(key,value) VALUES('workbench.software-sources',$1) ON CONFLICT(key) DO UPDATE SET value=excluded.value")
+            .bind(record).execute(&mut *tx).await.map_err(db)?;
+        let event = AuditEvent {
+            actor: AuditActor::Bootstrap,
+            key_id: None,
+            request_id: Some(Uuid::new_v4()),
+            target_id: Some(self.installation_id()),
+            sandbox_id: None,
+            action: AuditAction::Network,
+            phase: AuditPhase::Observed,
+            http_status: Some(200),
+        };
+        sqlx::query("INSERT INTO audit(event) VALUES($1)")
+            .bind(encode(&event)?)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        tx.commit().await.map_err(db)
+    }
+}

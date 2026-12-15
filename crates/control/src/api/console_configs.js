@@ -59,6 +59,7 @@ export async function publishPreset(ctx,r){
 
 export async function savedTemplates(ctx,catalog){
   const list=await ctx.request(presets);
+  if(!list.items.length)return [element("h2","我的模板与团队模板"),group("box empty",list.can_publish?"在沙箱设置中选择「保存为模板」，即可复用环境、资源和普通变量。":"还没有可用的自定义模板。")];
   const use=t=>ctx.launch(t.definition.persistence==="memory"?"desktop":t.definition.persistence==="temporary"?"temporary":"develop",
     {...t.definition,presetName:t.name+" · 第 "+t.version+" 版"});
   const nodes=[];
@@ -83,7 +84,7 @@ export async function savedTemplates(ctx,catalog){
   };
   for(const team of [false,true]){
     const entries=list.items.filter(t=>t.team===team);
-    if(!entries.length&&team&&!list.can_publish_team)continue;
+    if(!entries.length)continue;
     const section=element("h2",team?"团队模板":"我的模板");
     const grid=group("template-catalog");
     for(const t of entries){
@@ -168,4 +169,52 @@ export async function connectionFields(ctx,current={},enabled=true){
       }
       return value;
     }};
+}
+
+export async function networkPage(ctx){
+  const {button,request,form,operations,confirmAction,refresh}=ctx;
+  const policy=await request("v1/sandbox-network");
+  const extra=new Set(policy.added);
+  const pending=async(host,add)=>{
+    ctx.check(host&&host.length<=253&&host.includes(".")&&!host.includes("/")&&!host.includes("*"),"请填写准确的公网域名。");
+    const message=(add?"允许所有使用默认白名单的沙箱访问 ":"从默认白名单移除 ")+host+
+      (add?"？请先核对域名和用途。":"？依赖该规则的连接将断开，项目单独授权的例外仍然有效。");
+    if(!await confirmAction(message,add?"允许此域名":"移除默认域名"))return;
+    const body={expected_revision:policy.revision,add:add?[host]:[],remove:add?[]:[host]};
+    const frame=ctx.panels.current();
+    await operations.run("更新默认白名单",()=>request("v1/sandbox-network",{method:"PUT",body}));
+    if(frame&&ctx.panels.current()===frame)await ctx.panels.close();
+    if(location.hash==="#network")await refresh();
+  };
+  const add=button("添加默认域名",()=>{
+    const host=field("公网域名","","text",{maxLength:253,placeholder:"packages.example.com"});
+    ctx.openPanel("添加默认域名",form([host,element("small","影响所有选择白名单的现有和新建沙箱。仅为单个项目授权时，请到该沙箱的联网管理。")],
+      "核对范围",()=>{
+        const name=host.input.value.trim().toLowerCase().replace(/[.]$/,"");
+        ctx.check(!policy.domains.includes(name),"该域名已包含在默认白名单中。");
+        return pending(name,true);
+      }));
+  },"primary");
+  const top=group("section-title",element("h2","默认白名单 · "+policy.domains.length+" 个域名"),add);
+  const intro=element("p","这里的调整对使用白名单的沙箱立即生效，不影响离线和开放公网模式。单个项目的例外请在沙箱内管理。");
+  const input=field("查找域名或分类","","search",{required:false,placeholder:"例如 PyPI、GitHub、企业镜像"});
+  const category=select("分类",[["all","全部"],["removed","已移除的内置域名"],...Object.keys(policy.groups).map(k=>[k,k])]);
+  const rows=group("wb-stack");
+  function draw(){
+    const q=input.input.value.trim().toLowerCase();
+    const selected=category.input.value;
+    const items=[];
+    for(const [name,domains] of Object.entries({...policy.groups,removed:policy.removed})){
+      if(name==="removed"?selected!=="removed":!["all",name].includes(selected))continue;
+      for(const domain of domains){
+        if(!(name+" "+domain).toLowerCase().includes(q))continue;
+        const removed=name==="removed";
+        items.push([element("code",domain),removed?"已移除":extra.has(domain)?"自定义":name,
+          button(removed?"恢复默认":"移除",()=>pending(domain,removed),removed?"":"danger")]);
+      }
+    }
+    rows.replaceChildren(table(["域名","来源","操作"],items,"没有匹配的域名。"));
+  }
+  input.input.oninput=category.input.onchange=draw;draw();
+  return [top,intro,group("box wb-fields",input.label,category.label),rows];
 }

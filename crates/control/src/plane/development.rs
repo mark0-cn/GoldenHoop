@@ -273,6 +273,7 @@ impl Unified {
             return match method {
                 Method::GET => {
                     let mut items = hub.list(owner).await?;
+                    let defaults = hub.defaults.borrow().clone();
                     items.retain(|w| !w.settings.memory);
                     for w in items.iter_mut().filter(|w| w.sandbox.is_some()) {
                         if let Some(sid) = w.sandbox
@@ -286,7 +287,7 @@ impl Unified {
                         }
                     }
                     Ok(Json(json!({"items":items,"environments":envs,"can_edit":self.dev_permit(true,Network::Offline).is_ok(),
- "can_network":self.dev_permit(true,Network::Public).is_ok(),"allowlist":&*policy::DEFAULTS,"source_groups":&*policy::GROUPS,
+ "can_network":self.dev_permit(true,Network::Public).is_ok(),"allowlist":defaults.domains,"source_groups":defaults.groups(),
  "max_archive_bytes":MAX_ARCHIVE,"history":3})).into_response())
                 }
                 Method::POST => {

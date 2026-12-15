@@ -67,6 +67,9 @@ pub(crate) async fn router(
         return Err("unknown environment in the graphical catalog".into());
     }
     let mut hub = development::Hub::shared(&store, settings.public_ip)?;
+    hub.load_sources()
+        .await
+        .map_err(|_| "unable to load verified installation allowlist")?;
     hub.displays = settings.desktop_environments;
     hub.vault = vault;
     hub.registry = Some(store.clone());
@@ -149,7 +152,7 @@ impl Unified {
         let workbench = matches!(
             parts.as_slice(),
             ["v1", "sandboxes", "launch" | "catalog"]
-                | ["v1", "sandbox-inventory"]
+                | ["v1", "sandbox-inventory" | "sandbox-network"]
                 | ["v1", "sandbox-presets", ..]
                 | ["v1", "sandbox-connections", ..]
                 | [
@@ -766,6 +769,57 @@ mod tests {
             )
             .await
             .unwrap();
+        let policies = "/v1/sandbox-network";
+        let tune =
+            json!({"expected_revision":0,"add":["packages.example.org"],"remove":["pypi.org"]});
+        assert_eq!(
+            call(&api, &user.token, Method::PUT, policies, tune.clone())
+                .await
+                .0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            call(
+                &api,
+                &admin,
+                Method::PUT,
+                policies,
+                json!({"expected_revision":0,"add":["127.0.0.1"]})
+            )
+            .await
+            .0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            call(&api, &admin, Method::PUT, policies, tune.clone())
+                .await
+                .0,
+            StatusCode::OK
+        );
+        assert_eq!(
+            call(&api, &admin, Method::PUT, policies, tune).await.0,
+            StatusCode::CONFLICT
+        );
+        let (_, catalog) = call(
+            &api,
+            &admin,
+            Method::GET,
+            "/v1/sandboxes/catalog",
+            Value::Null,
+        )
+        .await;
+        assert!(
+            catalog["allowlist"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("packages.example.org"))
+        );
+        assert!(
+            !catalog["allowlist"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("pypi.org"))
+        );
         personal_config(&api, &store, &admin, &user.token).await;
         test_version_copy(&api, &store, &admin, &user.token).await;
         for port in [5900, 31808, 31809] {
@@ -882,6 +936,17 @@ mod tests {
         let (_, items) = call(&api, &admin, Method::GET, "/v1/dev-workspaces", Value::Null).await;
         assert_eq!(items["items"].as_array().unwrap().len(), 1);
         assert_eq!(store.installation_quota().await.unwrap().used.sandboxes, 2);
+        let (_, effective) = call(
+            &api,
+            &admin,
+            Method::GET,
+            "/v1/sandbox-network",
+            Value::Null,
+        )
+        .await;
+        assert_eq!(effective["revision"], 1);
+        assert_eq!(effective["added"], json!(["packages.example.org"]));
+        assert_eq!(effective["removed"], json!(["pypi.org"]));
         store.close().await;
         node.close().await;
         kube.close().await;
