@@ -186,6 +186,8 @@ Firecracker 直接使用节点服务。每台允许接收虚拟机的节点都�
 
 需要自行准备依赖包的管理员，可在联网的 Ubuntu 机器上用相同版本的源码运行 `sudo python3 scripts/prepare_installer_offline.py --help`。使用目标机的 dpkg 状态和[有官方签名的 Ubuntu 软件源快照](https://snapshot.ubuntu.com/)。核对制作时输出的 SHA-256 后，在启动向导时传入 `--offline-deps "$dependencies" "$sha256"`。K3s 依赖包还包括指定版本的程序、系统镜像和 PostgreSQL、S3 镜像。
 
+制备依赖包时默认只用指定时间的 Ubuntu 签名快照。CI 显式启用 `--allow-signed-archive`，仅在软件源临时不可用时，改用 Ubuntu 官方主归档和全新的 APT 缓存。系统仍会验证签名，并在格式 2 的清单中记录三个已核验的 InRelease 索引摘要。请用配套安装向导读取此类包。签名、证书或完整性错误会中止制备。需要严格复现历史快照时不要开启这个选项。
+
 <a name="batch"></a>
 
 ## 在多台机器上重复安装
