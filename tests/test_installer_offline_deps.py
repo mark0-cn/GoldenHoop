@@ -89,7 +89,8 @@ class OfflineBundleTest(unittest.TestCase):
             self.assertFalse(deps.AptFailure(("update",), 100, issue+" 503 Service Unavailable").transient)
         missing = deps.AptFailure(("-s", "install"), 100, "E: Unable to locate package docker.io")
         self.assertFalse(missing.transient)
-        self.assertIn("resolve", str(missing))
+        self.assertEqual(missing.phase, "resolve")
+        self.assertIn("解析软件包依赖", str(missing))
         self.assertIn("docker.io", str(missing))
 
     @unittest.skipUnless(os.name == "posix", "Linux-only installer imports")

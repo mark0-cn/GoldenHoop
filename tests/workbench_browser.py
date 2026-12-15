@@ -179,6 +179,10 @@ def workbench_flows(browser, assets, origin, token):
         connect()
         expect(page.locator("#adminNav")).to_be_hidden()
         expect(page.locator("#create")).to_be_hidden()
+        page.locator("#navigation a[href='#jobs']").click()
+        expect(page.locator(".job-results")).to_contain_text("当前授权范围内还没有任务")
+        expect(btn("＋ 新建任务")).to_have_count(0)
+        expect(btn("批量执行")).to_have_count(0)
         assert token not in page.evaluate("JSON.stringify(history.state)+JSON.stringify(localStorage)+JSON.stringify(sessionStorage)")
         assert not issues, issues
     finally:

@@ -175,22 +175,25 @@ class AptFailure(ValueError):
     def __init__(self, args, status, output):
         phase = ("update" if "update" in args else "resolve" if "-s" in args
                  else "download" if "--download-only" in args else "install")
+        self.phase = phase
+        operation = {"update": "刷新软件源索引", "resolve": "解析软件包依赖",
+                     "download": "下载依赖包", "install": "安装依赖包"}[phase]
         self.transient = False
         if re.search(r"(?i)NO_PUBKEY|EXPKEYSIG|BADSIG|signatures?|not signed|hash sum mismatch|certificate verification|not valid yet|expired|unauthenticated|size mismatch", output):
-            detail = "repository or package verification failed"
+            detail = "软件源或软件包校验未通过"
         elif re.search(r"(?i)temporary failure resolving|connection (?:failed|timed out|refused)|could not (?:resolve|connect)|timeout was reached", output):
-            detail = "repository connection failed"
+            detail = "无法连接软件源"
             self.transient = True
         elif match := re.search(r"(?i)(?<!\d)(429|500|502|503|504)\s+(?:too many requests|bad gateway|service unavailable|gateway time-?out|internal server error)", output):
-            detail = "repository HTTP " + match[1]
+            detail = "软件源限流或返回服务错误" + " (HTTP " + match[1] + ")"
             self.transient = True
         elif match := re.search(r"(?m)^E: Unable to locate package ([a-z0-9][a-z0-9.+-]{0,99})$", output):
-            detail = "missing package " + match[1]
+            detail = "当前软件源中没有所需软件包" + " " + match[1]
         elif "unmet dependencies" in output or "held broken packages" in output:
-            detail = "dependency conflict"
+            detail = "软件包依赖冲突或需要移除已有软件包"
         else:
-            detail = "check the signed index, package selection and disk space"
-        super().__init__(f"APT {phase} failed (exit {status}, {detail})")
+            detail = "请检查软件源索引、软件包选择和可用磁盘空间"
+        super().__init__(f"APT {operation}失败（{status}）。{detail}。")
 
 
 def apt(env, *args, timeout=420):

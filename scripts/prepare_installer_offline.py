@@ -65,7 +65,8 @@ def packages(work, baseline, suite, snapshot, mode, *, allow_archive=False):
     except AptFailure as error:
         if not allow_archive or not error.transient:
             raise
-        print(f"{error}. Retrying with a fresh signed Ubuntu archive index for {suite}.", file=sys.stderr)
+        print(error, file=sys.stderr)
+        print(f"Retrying with a fresh signed Ubuntu archive index for {suite}.", file=sys.stderr)
         cache, hashes = signed_packages(work, status, suite, snapshot, mode, archive=True)
         source = {"format": 2, "apt_archive": {"base": ARCHIVE, "requested_snapshot": snapshot, "inrelease_sha256": hashes}}
     repo = work / "repo"

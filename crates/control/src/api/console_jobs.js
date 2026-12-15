@@ -189,7 +189,7 @@ export function jobBoard({request,post,button,form,panels,complete,confirmAction
       list.replaceChildren(table(["任务 / 项目","执行者","状态","完成次数","下次执行","累计运行","操作"],found.map(j=>[
         group("box-name",element("strong",j.title),element("small",j.project+" · "+short(j.sandbox_id)+(j.batch_id?" · 批次 "+short(j.batch_id):""))),
         j.agent,status(j),j.completed+" / "+j.runs,j.next_at && j.phase==="scheduled"?date(j.next_at):"—",time(j.elapsed_ms),button("查看任务",()=>inspect(j))
-      ]),items.length?"没有匹配的任务。":"还没有任务。新建任务后，即使关闭网页，服务端也会按计划运行。"));
+      ]),items.length?"没有匹配的任务。":execute()?"还没有任务。新建任务后，即使关闭网页，服务端也会按计划运行。":"当前授权范围内还没有任务。"));
     }
     for(const [mode,title] of [["all","全部"],["scheduled","定时与重复"],["batch","批量"],["review","待审批"]]){
       const item=button(title+" "+items.filter(choose[mode]).length,()=>{section=mode;filter=state.input.value="all";input.input.value=term="";render()},"filter-item");
