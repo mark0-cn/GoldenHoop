@@ -26,7 +26,7 @@ def validate(manifest):
             or not re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z.+-]{0,79}", str(manifest.get("version", "")))
             or not isinstance(manifest.get("version"), str) or manifest.get("archive") != "bundle.tar"
             or type(manifest.get("bytes")) is not int or not 0 < manifest["bytes"] <= MAX_TOTAL
-            or not DIGEST.fullmatch(str(manifest.get("sha256", "")))
+            or not isinstance(manifest.get("sha256"), str) or not DIGEST.fullmatch(manifest["sha256"])
             or not isinstance(manifest.get("files"), list) or len(manifest["files"]) > 256):
         raise ValueError("unrecognized manifest")
     paths = set()
@@ -38,7 +38,7 @@ def validate(manifest):
         if (not isinstance(name, str) or len(name) > 240 or name.casefold() in paths
                 or any(not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9._-]*", p) or p.endswith(".")
                        or PureWindowsPath(p).is_reserved() for p in name.split("/"))
-                or not DIGEST.fullmatch(str(entry.get("sha256", "")))
+                or not isinstance(entry.get("sha256"), str) or not DIGEST.fullmatch(entry["sha256"])
                 or type(entry.get("bytes")) is not int or entry["bytes"] < 0):
             raise ValueError("invalid manifest entry")
         paths.add(name.casefold())
@@ -93,7 +93,7 @@ def load(path, now):
             return {}
         validate(state["manifest"])
         return state
-    except (OSError, ValueError, TypeError, KeyError):
+    except (OSError, ValueError, TypeError, KeyError, RecursionError):
         return {}
 
 

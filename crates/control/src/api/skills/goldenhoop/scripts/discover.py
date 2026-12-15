@@ -1,4 +1,5 @@
 """Read a GoldenHoop capability document with only Python's standard library."""
+from http.client import HTTPException
 import json
 import os
 import ssl
@@ -28,6 +29,20 @@ def transport():
     return build_opener(ProxyHandler({}), SameService, HTTPSHandler(context=context))
 
 
+def read_document(response, limit):
+    length = response.headers.get("Content-Length")
+    declared = int(length) if length is not None else None
+    if response.status != 200 or (declared is not None and not 0 <= declared <= limit):
+        raise ValueError("unexpected response")
+    raw = response.read(limit + 1)
+    if len(raw) > limit or (declared is not None and declared != len(raw)):
+        raise ValueError("incomplete or oversized response")
+    document = json.loads(raw)
+    if not isinstance(document, dict):
+        # Only a matching HTTP 304 permits reuse of a previously verified manifest.
+        raise ValueError("expected a JSON object")
+    return document
+
 
 def read_manifest(root, etag=None):
     """Public, same-service request. Never attach the user's API credential."""
@@ -37,15 +52,14 @@ def read_manifest(root, etag=None):
                       headers={"If-None-Match": etag} if etag else {})
     try:
         with transport().open(request, timeout=10) as response:
-            raw = response.read(128 * 1024 + 1)
-            if len(raw) > 128 * 1024 or response.status != 200:
-                raise ValueError("unexpected manifest")
-            return json.loads(raw), response.headers.get("ETag")
+            return read_document(response, 128 * 1024), response.headers.get("ETag")
     except HTTPError as exc:
         if exc.code == 304 and etag and exc.headers.get("ETag") == etag:
             exc.close()
             return None, etag
         raise
+    except (HTTPException, RecursionError) as exc:
+        raise ValueError("invalid manifest response") from exc
 
 
 def read_service(*, manifest=False):
@@ -57,9 +71,11 @@ def read_service(*, manifest=False):
     if not token.isascii() or not token.isprintable() or " " in token or not 32 <= len(token) <= 512:
         raise ValueError("invalid credential format")
     request = Request(endpoint.rstrip("/") + "/v1/capabilities", headers={"Authorization": "Bearer " + token})
-    with http.open(request, timeout=10) as response:
-        data = json.loads(response.read(1024 * 1024))
-    return data
+    try:
+        with http.open(request, timeout=10) as response:
+            return read_document(response, 1024 * 1024)
+    except (HTTPException, RecursionError) as exc:
+        raise ValueError("invalid capability response") from exc
 
 
 def discover():

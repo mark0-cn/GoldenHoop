@@ -45,6 +45,8 @@ class Updates(unittest.TestCase):
         self.calls = []
         self.document = manifest()
         self.failure = None
+        self.truncate = False
+        self.extra_length = 0
         fixture = self
 
         class Server(BaseHTTPRequestHandler):
@@ -58,11 +60,20 @@ class Updates(unittest.TestCase):
                     self.send_header("Location", "/other")
                     self.end_headers()
                     return
+                if fixture.truncate:
+                    self.send_response(200)
+                    self.send_header("Transfer-Encoding", "chunked")
+                    self.end_headers()
+                    self.wfile.write(b'100\r\n{"version":"0.1.0"')
+                    self.close_connection = True
+                    return
                 payload = json.dumps(fixture.document).encode()
                 etag = '"' + hashlib.sha256(payload).hexdigest() + '"'
                 cached = self.headers.get("If-None-Match") == etag
                 self.send_response(304 if cached else 200)
                 self.send_header("ETag", etag)
+                if not cached:
+                    self.send_header("Content-Length", str(len(payload) + fixture.extra_length))
                 self.end_headers()
                 if not cached:
                     self.wfile.write(payload)
@@ -120,6 +131,34 @@ class Updates(unittest.TestCase):
             self.check(25, force=True)
         self.assertNotIn("/other", [name for name, _, _ in self.calls])
 
+    def test_json_null_is_not_a_conditional_response_and_does_not_advance_cache(self):
+        self.check(0)
+        self.document = None
+        with self.assertRaises(ValueError):
+            self.check(24)
+        self.document = manifest(b"corrected")
+        self.assertEqual(self.check(24)["status"], "update_available")
+        self.assertEqual(len(self.calls), 3)
+
+    def test_short_body_cannot_pass_even_when_its_json_is_valid(self):
+        self.extra_length = 3
+        with self.assertRaises(ValueError):
+            self.check(0)
+        self.extra_length = 0
+        self.assertTrue(self.check(1)["checked_now"])
+        self.assertIsNone(self.calls[-1][2])
+
+    def test_interrupted_chunked_response_does_not_stop_watch(self):
+        self.truncate = True
+        with patch.object(sys, "argv", ["updates.py", "--watch"]), patch.object(
+                updates.time, "sleep", side_effect=KeyboardInterrupt) as sleep, patch("builtins.print") as output:
+            with self.assertRaises(KeyboardInterrupt):
+                updates.main()
+        sleep.assert_called_once_with(300)
+        self.assertEqual(json.loads(output.call_args.args[0])["status"], "unavailable")
+        self.truncate = False
+        self.assertEqual(self.check(0)["status"], "current")
+
     def test_customized_before_first_check_still_notices_remote_update(self):
         self.entry.write_bytes(b"deliberate local edits")
         self.assertEqual(self.check(0)["status"], "different")
@@ -154,6 +193,12 @@ class Updates(unittest.TestCase):
         self.document["files"] *= 2
         with self.assertRaises(ValueError):
             self.check(0)
+        for item in ("archive", "file"):
+            self.document = manifest()
+            target = self.document if item == "archive" else self.document["files"][0]
+            target["sha256"] = int("1" * 64)
+            with self.subTest(item=item), self.assertRaises(ValueError):
+                self.check(0)
         self.document = dict(manifest(), schema_version=2)
         with self.assertRaises(ValueError):
             self.check(0)
