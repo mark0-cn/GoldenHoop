@@ -32,6 +32,7 @@
 
 | 方法 | 路径 | 操作 | 请求 | 幂等键 | 成功响应 |
 | --- | --- | --- | --- | --- | --- |
+| POST | /preview/{installation} | openPreviewDocument | — | — | 200 application/json |
 | POST | /v1/api-keys | securityIssue | CreateApiKey | — | 201 ApiKeyIssued |
 | GET | /v1/api-keys/{id} | securityInspect | — | — | 200 ApiKey |
 | DELETE | /v1/api-keys/{id} | securityRevoke | — | — | 200 ApiKey |
@@ -49,6 +50,8 @@
 | GET | /v1/code-runs/{id} | contextsRun | — | — | 200 CodeRun |
 | POST | /v1/code-runs/{id}/cancel | contextsCancel | — | — | 202 CodeRun |
 | POST | /v1/executions/{id}/cancel | cancel | — | — | 202 Execution |
+| GET | /v1/jobs | listJobs | — | — | 200 JobPage |
+| GET | /v1/projects | listProjects | — | — | 200 ProjectPage |
 | GET | /v1/sandbox-batches | batchesList | — | — | 200 SandboxBatchPage |
 | POST | /v1/sandbox-batches | batchesCreate | CreateSandboxBatch | 必填 | 202 SandboxBatch |
 | GET | /v1/sandbox-batches/{id} | batchesInspect | — | — | 200 SandboxBatch |
@@ -74,17 +77,27 @@
 | PUT | /v1/sandboxes/{id}/files/content | uploadFile | application/octet-stream | — | 204 — |
 | PUT | /v1/sandboxes/{id}/files/upload | uploadFilePart | application/octet-stream | — | 200 UploadProgress |
 | DELETE | /v1/sandboxes/{id}/files/upload | cancelFileUpload | — | — | 204 — |
+| GET | /v1/sandboxes/{id}/handoff | getHandoff | — | — | 200 Handoff |
+| POST | /v1/sandboxes/{id}/handoff | setHandoff | ChangeHandoff | 必填 | 200 Handoff |
 | GET | /v1/sandboxes/{id}/isolated-sessions | isolatedList | — | — | 200 SandboxPage |
 | POST | /v1/sandboxes/{id}/isolated-sessions | isolatedCreate | CreateIsolatedSession | 必填 | 202 IsolatedSessionCreated |
+| GET | /v1/sandboxes/{id}/jobs | listSandboxJobs | — | — | 200 JobPage |
+| POST | /v1/sandboxes/{id}/jobs | submitJob | JobSpec | 必填 | 202 Job |
+| GET | /v1/sandboxes/{id}/jobs/{job} | reviewJobCommand | — | — | 200 CommandSpec |
+| POST | /v1/sandboxes/{id}/jobs/{job} | controlJob | JobControl | 必填 | 200 Job |
 | GET | /v1/sandboxes/{id}/network-policy | networkPolicyGetPolicy | — | — | 200 NetworkPolicyState |
 | PUT | /v1/sandboxes/{id}/network-policy | networkPolicySetPolicy | SetNetworkPolicy | 必填 | 202 NetworkPolicyChanged |
 | POST | /v1/sandboxes/{id}/pause | pause | — | 必填 | 202 Operation |
+| GET | /v1/sandboxes/{id}/preview-links | listPreviewLinks | — | — | 200 PreviewAccess[] |
+| POST | /v1/sandboxes/{id}/preview-links | issuePreviewLink | CreatePreviewLink | — | 201 PreviewLink |
+| DELETE | /v1/sandboxes/{id}/preview-links/{link} | revokePreviewLink | — | — | 204 — |
 | GET | /v1/sandboxes/{id}/restoration | snapshotsRestoration | — | — | 200 SnapshotRestored |
 | POST | /v1/sandboxes/{id}/resume | resume | — | 必填 | 202 Operation |
 | GET | /v1/sandboxes/{id}/scope | isolatedScope | — | — | 200 SandboxScope |
 | POST | /v1/sandboxes/{id}/sessions | sessionsCreate | SessionSpec | 必填 | 202 Session |
 | POST | /v1/sandboxes/{id}/snapshots | snapshotsCreate | CreateSnapshot | 必填 | 202 SnapshotCreated |
 | GET | /v1/sandboxes/{id}/template-allocation | templateAllocationsInspect | — | — | 200 TemplateAllocation |
+| GET | /v1/sandboxes/{id}/timeline | sandboxTimeline | — | — | 200 SandboxTimeline |
 | GET | /v1/sessions | sessionsList | — | — | 200 SessionPage |
 | GET | /v1/sessions/{id} | sessionsGetSession | — | — | 200 Session |
 | POST | /v1/sessions/{id}/cancel | sessionsCancelSession | — | — | 202 Execution |
@@ -109,6 +122,8 @@
 | POST | /v1/volumes | volumesCreate | CreateVolume | 必填 | 202 Volume |
 | GET | /v1/volumes/{id} | volumesInspect | — | — | 200 Volume |
 | DELETE | /v1/volumes/{id} | volumesDelete | — | — | 202 Volume |
+| POST | /v1/volumes/{id}/open | openProject | — | 必填 | 202 SandboxCreated |
+| POST | /v1/volumes/{id}/project | registerProject | ProjectSpec | — | 200 Project |
 | GET | /v1/workspaces | listDesktopWorkspaces | — | — | 200 DesktopPage |
 | GET | /v1/workspaces/{id}/desktop | getWorkspaceDesktop | — | — | 200 WorkspaceDesktop |
 | GET | /v1/workspaces/{id}/desktop-state | getDesktopLifecycle | — | — | 200 DesktopLifecycleState |

@@ -86,6 +86,7 @@ pub use goldenhoop_credentials::{
     BindingSpec, CredentialBinding, CredentialState, Injection, Scheme, Secret, SecretSource,
     SubstituteAt, Substitution, WriteCredential,
 };
+mod jobs;
 mod sessions;
 mod snapshots;
 mod templates;

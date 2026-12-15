@@ -58,18 +58,27 @@ pub(super) async fn ready(State(app): State<AppState>) -> StatusCode {
 )]
 pub(super) async fn metrics(State(app): State<AppState>) -> Result<impl IntoResponse, HttpError> {
     let now = Utc::now();
-    let (heartbeat, cleanup, operations, quota) = tokio::time::timeout(SAMPLE_DEADLINE, async {
-        let heartbeat = app.store.worker_heartbeat().await?;
-        let cleanup = app
-            .store
-            .cleanup_summary(now - chrono::Duration::seconds(STALE_SECONDS))
-            .await?;
-        let operations = app.store.operational_metrics(now).await?;
-        let quota = app.store.installation_quota().await?.available;
-        Ok::<_, ApiError>((heartbeat, cleanup, operations, quota))
-    })
-    .await
-    .map_err(|_| ApiError::new(ErrorCode::BackendUnavailable, "metrics sampling timed out"))??;
+    let (heartbeat, cleanup, operations, quota, jobs) =
+        tokio::time::timeout(SAMPLE_DEADLINE, async {
+            let heartbeat = app.store.worker_heartbeat().await?;
+            let cleanup = app
+                .store
+                .cleanup_summary(now - chrono::Duration::seconds(STALE_SECONDS))
+                .await?;
+            let operations = app.store.operational_metrics(now).await?;
+            let quota = app.store.installation_quota().await?.available;
+            Ok::<_, ApiError>((
+                heartbeat,
+                cleanup,
+                operations,
+                quota,
+                app.store.job_metrics(now).await?,
+            ))
+        })
+        .await
+        .map_err(|_| {
+            ApiError::new(ErrorCode::BackendUnavailable, "metrics sampling timed out")
+        })??;
 
     let age = heartbeat.map(|value| now.signed_duration_since(value).num_seconds());
     let ready = heartbeat.is_some_and(|value| Store::is_worker_heartbeat_current(value, now));
@@ -88,6 +97,10 @@ pub(super) async fn metrics(State(app): State<AppState>) -> Result<impl IntoResp
     );
     for (name, value) in [
         ("worker_ready", i64::from(ready)),
+        ("jobs_awaiting_approval", jobs[0]),
+        ("jobs_scheduled", jobs[1]),
+        ("jobs_running_or_cancelling", jobs[2]),
+        ("jobs_oldest_due_seconds", jobs[3]),
         ("cleanup_unknown", cleanup.unknown),
         ("termination_cleanup_pending", cleanup.pending_termination),
         ("termination_observation_stale", cleanup.stale_termination),

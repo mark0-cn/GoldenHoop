@@ -6,6 +6,83 @@
 
 Choose the CLI and SDK for your server version. The client can run on Windows. Build images and adjust desktop network access on the server.
 
+<a name="project-work"></a>
+
+## Start with a project
+
+These commands require a development build with the jobs API. Choose **Persistent projects → New project**. A managed-volume runtime is required. For Kubernetes gVisor, [prepare the CSI storage](kubernetes-managed-volumes.md) first.
+
+1. Select an approved image and a data volume. A new disk consumes persistent storage even after you close compute.
+2. **Start workspace** opens a terminal in `/workspace/volumes/project`. Save long-lived files there. Other directories and processes do not follow the disk.
+3. Under **More → Invite a member**, choose a role and lifetime. An execution grant can modify files through a program. The key is scoped to this sandbox and ends with the lease.
+4. Use **File center** for retained artifacts and verified copies between running workspaces. Wait for file verification before stopping compute. Only one sandbox may hold the disk at a time.
+
+Download an environment recipe from **Images and templates** to share a registered image digest and resource settings. Import requires a matching local catalog. A team or agent label is for attribution. For tenant isolation give each organization a separate namespace, installation identity, database and object prefix. See `goldenhoop workspace tenant-plan --help` to render a gVisor namespace, quota and read-only observer group. Review the generated objects before applying them. Estimate project reservation costs with `goldenhoop workspace usage --core-hour 0.15 --gib-hour 0.02` using your own rates. The estimate excludes storage and ordinary sandbox charges.
+
+## Schedule work and hand over control
+
+Choose **Task center → New task**. Select a sandbox, enter a command, then set the start time, repetition count, priority and approval requirements. Console commands use the sandbox's `/bin/sh`. Keep passwords and tokens out of arguments. Administrators review exact arguments before approving a task. High priority only affects task center scheduling. A job must opt into interruption before another job from the same principal on the same sandbox may request its cancellation. The next job waits for a confirmed terminal state.
+
+The server keeps the schedule after the browser closes. The next delay starts after a successful execution. You can run up to 100 times at intervals of at least 60 seconds. Expiration, grant revocation or failure stops future runs. Inspect the queue delay, runtime, exit code and output for each attempt, or export a timeline without command arguments.
+
+Save this definition as `job.yaml`. Set `SANDBOX` to the running sandbox ID. Retain your original request key across network errors.
+
+```yaml
+title: Check interpreter
+project: reports
+agent: assistant
+command:
+  argv: ["python", "--version"]
+  timeout_seconds: 60
+runs: 1
+```
+
+```bash
+goldenhoop workspace submit "$SANDBOX" job.yaml --key reports-check-1
+goldenhoop workspace jobs --sandbox "$SANDBOX"
+```
+
+Use `goldenhoop workspace schedule-plan --help` for calendar schedules. It prints a Kubernetes CronJob referencing a ConfigMap with `job.yaml` and a Secret with `GOLDENHOOP_ENDPOINT` and `GOLDENHOOP_API_TOKEN`. Provide a digest-pinned image containing the matching CLI. Each trusted submitter runs `goldenhoop workspace run-once python job.yaml`, leases a fresh environment, observes the result and confirms cleanup. Do not depend on an earlier temporary directory.
+
+Choose **Take control** on a running cloud desktop and connect as the administrator. This holds new commands, terminal input and scheduled dispatch, and ends delegated viewer connections. Already running programs continue. Hand the desktop back or let the control window expire. Check handoff state again after a restore.
+
+## Git, files and notifications
+
+Online import needs Git in the guest and a network policy allowing the destination. Use an HTTPS URL without credentials. For private code, inspect a trusted local checkout and import the committed HEAD tree. Local Git configuration and client credentials stay on the client. The sandbox needs Git, tar, a shell and core utilities including sha256sum. The destination directory must be new.
+
+```bash
+goldenhoop workspace import "$SANDBOX" . --destination repo
+goldenhoop workspace diff "$SANDBOX" changes.patch --directory repo
+goldenhoop workspace upload "$SANDBOX" input.zip input.zip
+goldenhoop workspace download "$SANDBOX" output.zip ./output.zip
+```
+
+Use `volumes/project/repo` for a persistent project. Exported binary patches contain tracked changes. Check the patch in a private Git index on a trusted client. Set `SOURCE_COMMIT` to the imported revision and `REPO` to the GitHub owner and repository in `owner/name` form.
+
+```bash
+goldenhoop workspace review-patch . changes.patch --repo "$REPO" --base-commit "$SOURCE_COMMIT"
+```
+
+Inspect the patch content and listed paths before approving. Publication requires both `--publish --approved-sha256 "$REVIEWED_SHA256"`. This creates a fresh branch and opens a draft PR via your local GitHub CLI. A changed base, an existing branch or protected paths block publication. If pushing succeeds but PR creation fails, inspect the branch in GitHub before retrying.
+
+ Single file API calls retain the 16 MiB limit. The CLI transfers up to 1 GiB in 8 MiB parts and verifies SHA-256. Keep the original sandbox, source and destination unchanged for a retry. Transfers use temporary disk space and command history. Downloads refuse existing destinations.
+
+Run `python -m goldenhoop.job_events --checkpoint ./deliveries.db` on a trusted client with the Python SDK. Set `GOLDENHOOP_WEBHOOK_URL` to an HTTPS endpoint and `GOLDENHOOP_WEBHOOK_SECRET` to an independent signing secret of at least 32 bytes. Verify `X-GoldenHoop-Signature` using HMAC-SHA256 over the timestamp, a literal period and the original body. Enforce freshness of `X-GoldenHoop-Time` and deduplicate by `Idempotency-Key`. Only 2xx replies advance the checkpoint. Polling reports the latest state, so fast transitions can coalesce. Commands, output and API credentials are excluded.
+
+For common creation, command, file and cleanup calls, use `from goldenhoop.compat import Sandbox, Daytona`. These adapters use GoldenHoop credentials and workspace paths. Use native clients for the full API.
+
+## Windows desktops and offline archives
+
+Use a dedicated KubeVirt namespace and a licensed, preinstalled SATA-compatible Windows disk on a bound Filesystem PVC. Run `goldenhoop windows --help`. This command only prints the planned object.
+
+```bash
+goldenhoop windows --context "$CONTEXT" --namespace "$NAMESPACE" manifest --id "$VM_ID" --pvc "$WINDOWS_PVC" --uefi
+```
+
+Choose a fresh UUID for `VM_ID`. Change `manifest` to `start` to submit the object. Retain the Kubernetes UID. Use the same context and namespace with `status "$VM_ID"`, `connect "$VM_ID" --uid "$UID_FROM_KUBERNETES"` or `stop "$VM_ID" --uid "$UID_FROM_KUBERNETES"`. Save any work before stopping the VM. The [ephemeral disk](https://kubevirt.io/user-guide/storage/disks_and_volumes/#ephemeral) discards writes on stop. Pod network attachment is disabled. Check Windows readiness through virtctl. This path has no Linux sandbox API or Firecracker hibernation.
+
+Use `goldenhoop backup archive --store "$COLD" pack "$SOURCE"` on a quiesced disk or image in a private storage area. Save the archive ID. Subsequent captures reuse identical compressed 4 MiB chunks. Use `restore "$ARCHIVE_ID" "$NEW_PATH"` for a new output file, or `extract "$ARCHIVE_ID" "$NEW_PATH" --offset 0 --length 4096` to read a verified range. Keep storage separate from active files and protect it with encryption and backups. Archive extraction does not transfer ownership of a live VM. Memory snapshots retain the [single-resume rule](public-snapshot-restoration.md).
+
 <a name="scheduled-images"></a>
 
 ## Supervised Kubernetes images
@@ -88,11 +165,11 @@ Rust and TypeScript expose the same operations asynchronously through `desktop.b
 
 ## Preview a website running inside a sandbox
 
-Start the web app in a local Docker sandbox. In the console, select **More → Service preview**. Alternatively, set `SANDBOX` on your computer to its sandbox ID and run `goldenhoop preview "$SANDBOX"`. The command lists ports owned by the workload user.
+Start the web app in a supported local container, Kubernetes gVisor or Kata sandbox. A read-only preview link loads the root UTF-8 document up to 2 MiB with scripts and external resources disabled. Keep this link private and revoke it when finished. It expires within ten minutes. Use the CLI for interactive apps. In the console, select **More → Service preview**. Alternatively, set `SANDBOX` on your computer to its sandbox ID and run `goldenhoop preview "$SANDBOX"`. The command lists ports owned by the workload user.
 
 If the app listens on port 5173, run `goldenhoop preview "$SANDBOX" --port 5173 --seconds 600`. Open the temporary local address in Edge or Chrome on the same computer. Preview supports HTTP and WebSocket. Press Ctrl+C to revoke access. Expiration, sandbox termination or loss of permission also closes the connection.
 
-See [record and replay](desktop.md#replay) to save a desktop video. The console task timeline displays audit records and requires audit access.
+See [record and replay](desktop.md#replay) to save a desktop video. The task timeline replays retained execution output and shows the last 128 file API changes, desktop lifecycle requests and operator handoffs. It does not track filesystem activity inside a command. Full audit history requires administrator access.
 
 <a name="fork"></a>
 

@@ -78,9 +78,12 @@ export async function skillView({health,profiles,request,copyButton,environmentN
   add("领取预热实例","查看预热池并领取已就绪的环境。","看看有没有已经启动的实例。",["pool_list","pool_claim"]);
   add("并行任务","批量启动沙箱，逐项检查结果和清理。","分别测试两个版本，比较运行结果。",["batch","sandbox_exec"]);
   add("保存制品","保留运行结果，之后可以独立取回。","把本次构建报告保存为制品。",["artifacts"]);
+  add("任务中心","在已有沙箱中定时执行，检查结果或取消后续任务。","每隔五分钟检查一次构建结果，共检查三次。",["job_submit","job_list"]);
+  add("应用预览","创建最长十分钟的只读首页链接。","打开当前沙箱中 8000 端口的首页预览。",["preview_link"]);
   add("代码上下文","在同一内核执行多段代码。","把上一步的变量用于下一段计算。",["code_context"]);
   add("磁盘快照","保存可复用的系统磁盘。","把我的沙箱保存为快照。",["snapshot"]);
   add("模板复用","从已发布的版本分配环境。","基于我指定的模板创建一个副本。",["template_use"]);
+  add("持久项目","用同一块数据盘重新启动项目，继续使用上次保存的文件。","打开我的报表项目，检查上一次的输出。",["project_list","project_open"]);
   add("持久卷","管理可在沙箱之间复用的存储。","列出可挂载的卷。",["volume"]);
   const summary=group("section-title",element("h2","安装后，Agent 能做什么？"),
     element("small","当前支持 "+cards.length+" 项 · "+new Date().toLocaleTimeString("zh-CN",{hour12:false})+" 更新"));

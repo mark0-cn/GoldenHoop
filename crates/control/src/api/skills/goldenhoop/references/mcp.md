@@ -6,3 +6,7 @@
 - 配置 GOLDENHOOP_TRANSFER_DIR 后才会显示二进制文件工具。在客户端准备专用目录，仅放任务文件。file_upload 输入 sandbox_id、local_path、path、upload_id（稳定 UUID），file_download 输入 sandbox_id、path、local_path。两个路径都为相对路径。单文件最多 16 MiB，下载不覆盖已有文件。文件校验后再交付。
 - CLI 的 goldenhoop environment python --key <唯一请求键> 返回受理记录。用返回的操作和沙箱 ID 检查状态。详见 [HTTP 指南](http.md)。
 - 当工具表里没有某项时，按授权检查 SDK 或 HTTP 是否支持。不能绕过权限、身份或网络限制。
+
+任务工具使用 sandbox_id。job_submit 另需 key 和 spec，最小 spec 如 `{"title":"检查","project":"report","agent":"assistant","runs":1,"command":{"argv":["python","--version"]}}`。job_control 传入 job_id、key 和 `{"expected_revision":1,"action":"cancel"}`，操作只能是 cancel 或 retry。查看每次执行的执行 ID、最终状态、退出码。超时先查询，不能重复提交。
+
+预览工具 preview_link 需要 sandbox_id 和监听端口 port，返回相对于已验证服务根地址的 relative_url。preview_revoke 使用 sandbox_id 与 link_id。未配置任务或项目工具时按本实例公布的 OpenAPI 和当前权限处理。

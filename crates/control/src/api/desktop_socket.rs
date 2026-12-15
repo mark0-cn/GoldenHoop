@@ -26,6 +26,15 @@ async fn current(
     binding: WorkspaceDesktop,
     worker_id: Uuid,
 ) -> bool {
+    if principal.key.is_some()
+        && !app
+            .store
+            .handoff(binding.sandbox_id)
+            .await
+            .is_ok_and(|h| !h.active)
+    {
+        return false;
+    }
     if principal.check(&app.store).await.is_err() {
         return false;
     }

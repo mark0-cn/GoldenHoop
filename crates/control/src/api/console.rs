@@ -106,6 +106,14 @@ pub fn routes() -> Router {
             "/console/app.js",
             get(move || async move { asset(javascript, include_str!("console.js")) }),
         )
+        .route("/console/preview.html",get(||async{
+            let mut page=asset("text/html; charset=utf-8",include_str!("console_preview.html"));
+            page.headers_mut().insert(axum::http::header::CONTENT_SECURITY_POLICY,axum::http::HeaderValue::from_static("default-src 'none'; frame-src 'self' blob:; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"));
+            page
+        }))
+        .route("/console/preview.js",get(move||async move{asset(javascript,include_str!("console_preview.js"))}))
+        .route("/console/projects.js",get(move||async move {asset(javascript,include_str!("console_projects.js"))}))
+        .route("/console/jobs.js",get(move ||async move { asset(javascript,include_str!("console_jobs.js")) }))
         .route(
             "/console/inventory.js",
             get(move || async move { asset(javascript, include_str!("console_inventory.js")) }),

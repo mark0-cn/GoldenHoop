@@ -23,6 +23,6 @@ export function evaluation({ button, form, openPanel }) {
       ])));
   });
   return [group("box",element("h2","运行评测"),
-    element("code","goldenhoop eval task.yaml --agent ./adapter --repeat 3 --output results"),
-    element("small","报告仅在当前浏览器中读取。"),load),view];
+    element("code","goldenhoop eval task.yaml --agent ./adapter --repeat 3 --parallel 2 --output results"),
+    element("small","使用已登记的集群环境时加 --scheduled。报告只在此浏览器读取，训练记录保存在 results/training.jsonl。"),load),view];
 }

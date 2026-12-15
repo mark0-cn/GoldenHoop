@@ -9,6 +9,7 @@ use std::{
 };
 use uuid::Uuid;
 
+mod archive;
 mod database;
 mod files;
 mod gateway;
@@ -24,6 +25,8 @@ pub(super) struct Options {
 
 #[derive(clap::Subcommand)]
 enum Action {
+    /// Incrementally archive or materialize a quiesced disk or image file.
+    Archive(archive::Archive),
     /// Capture data after stopping writes on the installation and volumes.
     Create {
         /// Confirm that the API, workers, guests and other writers are stopped.
@@ -334,6 +337,9 @@ struct Summary {
 }
 
 pub(super) async fn run(options: Options) -> CliResult<u8> {
+    if let Action::Archive(archive) = options.action {
+        return archive::run(archive);
+    }
     let config = Config::load(
         options
             .config
@@ -341,6 +347,7 @@ pub(super) async fn run(options: Options) -> CliResult<u8> {
             .ok_or("specify --config with an installation recovery plan")?,
     )?;
     match options.action {
+        Action::Archive(_) => unreachable!(),
         Action::List => print_json(&config.backups()?)?,
         Action::Create { quiesced } => {
             if !quiesced {

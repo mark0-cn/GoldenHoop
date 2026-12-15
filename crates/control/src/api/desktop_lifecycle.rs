@@ -116,6 +116,13 @@ pub(super) async fn hibernate(
         )
         .into());
     }
+    super::jobs::ack(
+        &app.store,
+        state.sandbox_id,
+        ActivityKind::DesktopHibernate,
+        None,
+    )
+    .await;
     Ok((StatusCode::ACCEPTED, Json(state)))
 }
 
@@ -130,6 +137,13 @@ pub(super) async fn discard(
     ApiPath((id, generation)): ApiPath<(Uuid, NonZeroU64)>,
 ) -> Result<(StatusCode, Json<DesktopLifecycleState>), HttpError> {
     let state = app.store.discard_desktop(id, generation, scope(&p)).await?;
+    super::jobs::ack(
+        &app.store,
+        state.sandbox_id,
+        ActivityKind::DesktopDiscard,
+        None,
+    )
+    .await;
     Ok((StatusCode::ACCEPTED, Json(state)))
 }
 
@@ -188,5 +202,12 @@ pub(super) async fn resume(
         )
         .into());
     }
+    super::jobs::ack(
+        &app.store,
+        state.sandbox_id,
+        ActivityKind::DesktopResume,
+        None,
+    )
+    .await;
     Ok((StatusCode::ACCEPTED, Json(state)))
 }

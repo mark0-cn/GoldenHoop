@@ -493,6 +493,7 @@ impl Unified {
                     | "environment_create"
                     | "batch"
                     | "template_use"
+                    | "project_open"
             );
             if admission && a.ready && a.profiles.iter().all(|p| unknown_quota.contains(p)) {
                 a.ready = false;
@@ -554,6 +555,23 @@ impl Unified {
                             | "/desktop/app.css"
                             | "/desktop/provision.js"
                     )));
+        if let ["preview", installation] = parts.as_slice()
+            && req.method() == Method::POST
+        {
+            if req.headers().contains_key(header::AUTHORIZATION)
+                || req.headers().contains_key(header::COOKIE)
+                || req.headers().contains_key(header::UPGRADE)
+            {
+                return Err(FORBIDDEN);
+            }
+            let id = Uuid::parse_str(installation).map_err(|_| OFFLINE)?;
+            let target = config
+                .instances
+                .iter()
+                .find(|i| self.member(i.port).is_some_and(|m| m.installation == id))
+                .ok_or(StatusCode::NOT_FOUND)?;
+            return forward(req, target, limit, None, false).await;
+        }
         if public_desktop && !req.headers().contains_key(header::AUTHORIZATION) {
             return forward(req, desktop()?, limit, None, false).await;
         }
@@ -685,6 +703,8 @@ impl Unified {
                     path.as_str(),
                     "/v1/sandboxes"
                         | "/v1/sandbox-pools"
+                        | "/v1/jobs"
+                        | "/v1/projects"
                         | "/v1/templates"
                         | "/v1/sandbox-batches"
                         | "/v1/volumes"

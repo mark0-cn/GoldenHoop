@@ -123,7 +123,7 @@ export async function openTerminal(box, {recipe, button, openPanel, streamEvents
     status.textContent="执行中";
     executing="starting";
     try {
-      const cmd=await post(path+"/commands",{argv:["/bin/sh","-c",value]});
+      const cmd=await post(path+"/commands",{argv:["/bin/sh","-c",value],cwd:box.metadata?.["goldenhoop.project"]?"/workspace/volumes/project":"/workspace"});
       context();
       check(cmd.sandbox_id===box.id,"命令不属于当前沙箱。");
       executing=uuid(cmd.id);
@@ -198,6 +198,7 @@ export async function openTerminal(box, {recipe, button, openPanel, streamEvents
   const argv=pty ? ["/bin/sh","-c","if [ -x /bin/bash ]; then exec /bin/bash --noprofile --norc -i; else exec /bin/sh -i; fi"] : ["/bin/sh"];
   const spec={command:{argv,timeout_seconds:600,env:{TERM:pty?"xterm-256color":"dumb",PS1:"$ ",HISTFILE:"/dev/null"}}};
   if (pty) spec.terminal=size();
+  if(box.metadata?.["goldenhoop.project"])spec.command.cwd="/workspace/volumes/project";
   if (recipe==="rust" && box.profile==="local-gvisor") spec.command.env.CARGO_TARGET_DIR="/tmp/cargo-target";
   const result=await post(path+"/sessions",spec);
   login.throwIfAborted();

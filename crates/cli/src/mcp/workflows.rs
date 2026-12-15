@@ -41,6 +41,7 @@ fn enabled(name: &str, report: &AgentCapabilities, transfer: bool) -> bool {
         "profiles" | "capabilities" | "operation_get" | "sandbox_get" | "execution_get" => true,
         "nodes" | "quota" | "sandbox_list" | "batch_get" => global,
         "sandbox_diagnostics" => has(Capability::Diagnostics),
+        "preview_revoke" => supported("preview_link"),
         "sandbox_destroy" => supported("sandbox_terminate"),
         "sandbox_pause" | "sandbox_resume" => {
             has(Capability::Pause) && access(KeyPermission::Write)
@@ -186,6 +187,48 @@ pub(super) async fn call(
     let spec = || args["spec"].clone();
     let v = match name {
         "capabilities" => json!(client.capabilities().await?),
+        "project_list" => json!(client.projects(None).await?),
+        "project_open" => {
+            let made = client.open_project(id("volume_id")?, key()?).await?;
+            let sid = made.sandbox.id;
+            client
+                .wait_operation(made.operation.id, wait)
+                .await
+                .map_err(|e| {
+                    format!("project sandbox {sid} operation {}: {e}", made.operation.id)
+                })?;
+            let box_state = client.sandbox(sid).await?;
+            if box_state.state != SandboxState::Running {
+                return Err(format!("project sandbox {sid} is not running").into());
+            }
+            json!(box_state)
+        }
+        "job_list" => json!(client.jobs(Some(sid()?), None).await?),
+        "job_submit" => json!(
+            client
+                .submit_job(sid()?, &serde_json::from_value(spec())?, key()?)
+                .await?
+        ),
+        "job_control" => {
+            let change: JobControl = serde_json::from_value(spec())?;
+            if change.action == JobAction::Approve {
+                return Err("approval requires an operator in the console".into());
+            }
+            json!(
+                client
+                    .control_job(sid()?, id("job_id")?, &change, key()?)
+                    .await?
+            )
+        }
+        "preview_link" => json!(
+            client
+                .preview_link(sid()?, number("port")?.try_into()?, 600)
+                .await?
+        ),
+        "preview_revoke" => {
+            client.revoke_preview(sid()?, id("link_id")?).await?;
+            json!({"revoked":true})
+        }
         "environment_create" => {
             let made = client
                 .create_environment(string("environment")?, key()?)

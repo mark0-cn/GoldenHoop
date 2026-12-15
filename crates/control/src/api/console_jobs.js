@@ -1,0 +1,134 @@
+import { element, field, group, select, table, identifier, short, date } from "./ui.js";
+
+const phases = {scheduled:"等待执行",running:"执行中",awaiting_approval:"等待审批",succeeded:"已完成",
+  failed:"执行失败",cancelling:"正在取消",cancelled:"已取消",expired:"工作区已关闭",revoked:"授权已失效"};
+const reasons = {preempted:"为同一提交者的高优先级任务让出资源。请确认之前的操作再重试。",dispatch_rejected:"执行环境拒绝了任务，请检查状态和剩余配额。",sandbox_closed:"原沙箱已到期或被回收。",
+  grant_revoked:"创建任务的密钥已撤销或到期。",execution_failed:"请查看本次执行的输出和退出码。"};
+const time = ms => ms < 1000 ? ms+" ms" : (ms/1000).toFixed(1)+" 秒";
+const path = j => "v1/sandboxes/"+j.sandbox_id+"/jobs/"+j.id;
+function status(j) {
+  return element("span",phases[j.phase] || "状态未知","badge "+(["running","cancelling"].includes(j.phase)?"waiting in-progress":j.phase==="scheduled"?"waiting":
+    ["expired","failed","revoked"].includes(j.phase)?"bad":j.phase==="succeeded"?"good":""));
+}
+
+export function jobBoard({request,post,button,form,panels,complete,confirmAction,streamEvents,notice,refresh,createSandbox,key}) {
+  let filter="all", term="", pageCursor="";
+  async function control(j,action){
+    const title={approve:"批准执行",cancel:"取消任务",retry:"重试任务"}[action];
+    const parent=panels.current();
+    if(!await confirmAction(title+"「"+j.title+"」？",title))return;
+    const result=await post(path(j),{action,expected_revision:j.revision});
+    await complete(j.title+" · "+phases[result.phase],parent);
+  }
+  function inspect(j){
+    const output=async a=>{
+      const pre=element("pre","","terminal");
+      const controller=new AbortController();
+      panels.open("执行输出 · "+short(a.execution_id),pre);
+      panels.onClose(()=>controller.abort());
+      const execution=await request("v1/executions/"+a.execution_id);
+      if(execution.sandbox_id!==j.sandbox_id)throw new Error("执行与工作区不匹配。");
+      await streamEvents(a.execution_id,pre,controller.signal);
+    };
+    const operations=group("actions",button("导出时间轴",()=>{
+      const link=element("a");
+      link.href=URL.createObjectURL(new Blob([JSON.stringify(j,null,2)],{type:"application/json"}));
+      link.download="job-"+j.id+".json";
+      link.click();
+      setTimeout(()=>URL.revokeObjectURL(link.href),10000);
+      notice("已导出执行记录");
+    }),button("查看命令",async()=>{
+      const active=panels.guard();
+      const spec=await request(path(j));
+      if(!active())return;
+      panels.open("核对命令",element("small","以下内容由提交者提供。请核对目标、命令和频率后再批准。"),
+        element("p","目标 "+j.sandbox_id+" · 共 "+j.runs+" 次"),element("pre",JSON.stringify(spec,null,2)),
+        ...(j.phase==="awaiting_approval"?[button("批准执行",()=>control(j,"approve"),"primary")]:[]));
+    }));
+    if(["scheduled","running","awaiting_approval"].includes(j.phase))
+      operations.append(button("取消任务",()=>control(j,"cancel"),"danger"));
+    if(["failed","cancelled"].includes(j.phase))operations.append(button("重试任务",()=>control(j,"retry"),"primary"));
+    panels.open("任务 · "+j.title,group("row",status(j),element("span",j.project+" · "+j.agent)),
+      element("p","工作区 "+j.sandbox_id),element("small","创建于 "+date(j.created_at)+" · "+(j.interval_seconds?"每次完成后间隔 "+j.interval_seconds+" 秒":"单次执行")),
+      ...(j.reason?[element("p",reasons[j.reason]||"任务未完成。","failure-reason")]:[]),
+      operations,element("h3","执行记录"),table(["执行","排队 / 运行","状态","退出码","操作"],[...j.attempts].reverse().map(a=>[
+        group("box-name",identifier(a.execution_id),element("small",date(a.submitted_at))),group("box-name",
+        element("span",a.started_at?time(Math.max(0,Date.parse(a.started_at)-Date.parse(a.submitted_at))):"—"),
+        element("small",a.started_at && a.finished_at?time(Math.max(0,Date.parse(a.finished_at)-Date.parse(a.started_at))):"—")),({pending:"排队中",running:"执行中",succeeded:"已完成",failed:"执行失败",cancelled:"已取消",timed_out:"超时"})[a.state]||"待确认",
+        String(a.exit_code??"—"),button("查看输出",()=>output(a))]),"尚未开始执行。"));
+  }
+
+  async function submit(selected){
+    const active=panels.guard();
+    const boxes=selected?[selected]:(await request("v1/sandbox-overview")).items.filter(b=>b.state==="running");
+    if(!active())return;
+    if(!boxes.length){
+      panels.open("新建任务",element("p","先创建一个沙箱。任务会在所选沙箱中运行，沿用它的文件和网络权限。"),
+        button("创建沙箱",createSandbox,"primary"));return;
+    }
+    const target=select("运行位置",boxes.map(b=>[b.id,short(b.id)+" · "+(b.desktop?"云电脑":b.profile)+" · 到期 "+date(b.expires_at)]));
+    const title=field("任务名称","","text",{placeholder:"例如：运行单元测试",maxLength:50});
+    const project=field("项目","默认项目","text",{maxLength:48});
+    const agent=field("执行者标签","控制台","text",{maxLength:48});
+    const command=field("执行命令","","text",{placeholder:"例如：python -m pytest",maxLength:4096});
+    const when=field("开始时间（本地时间，留空立即执行）","","datetime-local",{required:false});
+    const frequency=select("重复间隔",[["0","只执行一次"],["60","1 分钟"],["300","5 分钟"],["3600","1 小时"],["86400","1 天"]]);
+    const runs=field("总次数","2","number",{min:2,max:100});
+    const priority=select("优先级",[["3","普通"],["8","优先"],["0","后台"]]);
+    const preempt=select("高优先级任务到达时",[["keep","让本任务继续执行"],["yield","允许同一提交者取消本任务"]]);
+    const gate=select("开始条件",[["direct","按计划执行"],["review","等待管理员批准"]]);
+    runs.label.hidden=true;
+    frequency.input.onchange=()=>{runs.label.hidden=frequency.input.value==="0";};
+    const hint=element("small","命令由所选沙箱内的 /bin/sh 执行。重复任务在上一次成功后计时。请勿输入密码或令牌。");
+    let submission=key(), last="";
+    const sheet=form([target,title,group("resource-fields",project.label,agent.label),command,hint,when,
+      group("resource-fields",frequency.label,runs.label),group("resource-fields",priority.label,gate.label),preempt],"提交任务",async()=>{
+        const origin=panels.current();
+        const interval=Number(frequency.input.value);
+        const spec={title:title.input.value.trim(),project:project.input.value.trim(),agent:agent.input.value.trim(),
+          start_at:when.input.value?new Date(when.input.value).toISOString():null,interval_seconds:interval||null,runs:interval?Number(runs.input.value):1,
+          command:{argv:["/bin/sh","-lc",command.input.value],cwd:boxes.find(b=>b.id===target.input.value)?.metadata?.["goldenhoop.project"]?"/workspace/volumes/project":"/workspace"},approval:gate.input.value==="review",priority:Number(priority.input.value),preemptible:preempt.input.value==="yield"};
+        const finish=(spec.start_at?Date.parse(spec.start_at):Date.now())+(spec.runs-1)*interval*1000;
+        if(finish>=Date.parse(boxes.find(b=>b.id===target.input.value).expires_at))throw new Error("计划超过沙箱有效期，请减少执行次数或使用更长有效期的沙箱。");
+        const fingerprint=JSON.stringify([spec,target.input.value]);
+        if(last && last!==fingerprint)submission=key();
+        last=fingerprint;
+        const result=await post("v1/sandboxes/"+target.input.value+"/jobs",spec,submission);
+        if(panels.current()!==origin){notice("任务已提交 · "+short(result.id));return;}
+        await panels.close();
+        filter="all";term="";pageCursor="";
+        if(location.hash!=="#jobs")location.hash="jobs";else await refresh();
+        notice(result.title+" · "+phases[result.phase]);
+      });
+    panels.open("新建任务",sheet);
+  }
+
+  async function view(){
+    const page=await request("v1/jobs?limit=50"+(pageCursor?"&after="+pageCursor:""));
+    const items=page.items.sort((a,b)=>Date.parse(b.updated_at)-Date.parse(a.updated_at));
+    const list=group("job-results");
+    const input=field("搜索本页",term,"search",{required:false,placeholder:"名称、项目、执行者、沙箱 ID"});
+    const state=select("任务状态",[["all","全部状态"],...Object.entries(phases)]);
+    state.input.value=filter;
+    function render(){
+      const found=items.filter(j=>(filter==="all"||j.phase===filter) && [j.title,j.project,j.agent,j.sandbox_id].join(" ").toLowerCase().includes(term.toLowerCase()));
+      list.replaceChildren(table(["任务 / 项目","执行者","状态","完成次数","下次执行","累计运行","操作"],found.map(j=>[
+        group("box-name",element("strong",j.title),element("small",j.project+" · "+short(j.sandbox_id))),
+        j.agent,status(j),j.completed+" / "+j.runs,j.next_at && j.phase==="scheduled"?date(j.next_at):"—",time(j.elapsed_ms),button("查看任务",()=>inspect(j))
+      ]),items.length?"没有匹配的任务。":"还没有任务。新建任务后，即使关闭网页，服务端也会按计划运行。"));
+    }
+    input.input.oninput=()=>{term=input.input.value;render();};
+    state.input.onchange=()=>{filter=state.input.value;render();};
+    render();
+    const totals=group("box job-summary",...[["等待审批",items.filter(j=>j.phase==="awaiting_approval").length],
+      ["执行中",items.filter(j=>j.phase==="running").length],["已完成",items.filter(j=>j.phase==="succeeded").length],
+      ["累计执行时间",time(items.reduce((sum,j)=>sum+j.elapsed_ms,0))]].map(([name,value])=>group("fact",element("small",name),element("strong",String(value)))));
+    totals.dataset.live="true";
+    const actions=group("section-title",element("small","按页统计。关闭页面后任务仍会执行，到期后停止。"),button("＋ 新建任务",()=>submit(),"primary"));
+    const pages=group("actions");
+    if(pageCursor)pages.append(button("返回首页",()=>{pageCursor="";return refresh();}));
+    if(page.next_cursor)pages.append(button("下一页",()=>{pageCursor=page.next_cursor;return refresh();}));
+    return [actions,totals,group("box job-filter",input.label,state.label),list,pages];
+  }
+  return {submit,view};
+}

@@ -183,6 +183,41 @@ export class Client {
     }
   }
   profiles() { return this.request<Profile[]>("v1/profiles"); }
+  projects(after?:Id) {return this.request<Wire.ProjectPage>("v1/projects?limit=50"+(after?"&after="+id(after):""));}
+  async registerProject(volume:Id,spec:Wire.ProjectSpec) {
+    const info=await this.request<Wire.Project>("v1/volumes/"+id(volume)+"/project","POST",spec);
+    check(info.id===volume,"Project volume mismatch");
+    return info;
+  }
+  async openProject(volume:Id,key:string) {
+    const receipt=await this.#submit<Created>("v1/volumes/"+id(volume)+"/open","POST",undefined,key);
+    check(receipt.sandbox.metadata?.["goldenhoop.project"]===volume && receipt.operation.resource_id===receipt.sandbox.id,"Project receipt mismatch");
+    return receipt;
+  }
+  jobs(sandbox?:Id,after?:Id) {
+    const prefix=sandbox?"sandboxes/"+id(sandbox)+"/jobs":"jobs";
+    return this.request<Wire.JobPage>("v1/"+prefix+"?limit=50"+(after?"&after="+id(after):""));
+  }
+  async submitJob(sandbox:Id,spec:Wire.JobSpec,key:string) {
+    const job=await this.#submit<Wire.Job>("v1/sandboxes/"+id(sandbox)+"/jobs","POST",spec,key);
+    check(job.sandbox_id===sandbox,"Job target mismatch");
+    id(job.id);
+    return job;
+  }
+  async controlJob(sandbox:Id,job:Id,change:Wire.JobControl,key:string) {
+    const result=await this.#submit<Wire.Job>("v1/sandboxes/"+id(sandbox)+"/jobs/"+id(job),"POST",change,key);
+    check(result.sandbox_id===sandbox&&result.id===job,"Job target mismatch");
+    return result;
+  }
+  jobCommand(sandbox:Id,job:Id) {
+    return this.request<Wire.CommandSpec>("v1/sandboxes/"+id(sandbox)+"/jobs/"+id(job));
+  }
+  previewLink(sandbox:Id,port:number,ttlSeconds=600) {
+    return this.request<Wire.PreviewLink>("v1/sandboxes/"+id(sandbox)+"/preview-links","POST",{port,ttl_seconds:ttlSeconds});
+  }
+  revokePreview(sandbox:Id,link:Id) {
+    return this.request<void>("v1/sandboxes/"+id(sandbox)+"/preview-links/"+id(link),"DELETE");
+  }
   /** Read the caller's grant and current catalog without allocating anything. */
   async capabilities() {
     const report=await this.request<Wire.AgentCapabilities>("v1/capabilities");

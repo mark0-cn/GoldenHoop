@@ -24,6 +24,41 @@ pub(super) fn tools() -> Vec<Value> {
         ),
         ("sandbox_list", "List recent authorized sandboxes.", ""),
         (
+            "project_list",
+            "Read saved volume-backed projects and their current sandbox IDs.",
+            "",
+        ),
+        (
+            "project_open",
+            "Start a new lease for an existing project. Reuse the key after interrupted admission.",
+            "volume_id key",
+        ),
+        (
+            "job_list",
+            "Inspect the latest task states and their execution IDs for one sandbox.",
+            "sandbox_id",
+        ),
+        (
+            "job_submit",
+            "Schedule a literal command. Supply title, project, agent, command.argv, runs and optionally start_at and interval_seconds in spec.",
+            "sandbox_id spec key",
+        ),
+        (
+            "job_control",
+            "Cancel or retry a job using action and expected_revision in spec. Approval stays with the human administrator.",
+            "sandbox_id job_id spec key",
+        ),
+        (
+            "preview_link",
+            "Issue a read-only HTTP root page link. Share only with the intended recipient.",
+            "sandbox_id port",
+        ),
+        (
+            "preview_revoke",
+            "Revoke one temporary document preview.",
+            "sandbox_id link_id",
+        ),
+        (
             "sandbox_get",
             "Inspect this sandbox, expiration and cleanup.",
             "sandbox_id",
@@ -347,6 +382,7 @@ pub(super) fn tools() -> Vec<Value> {
             for &arg in &required {
                 properties[arg] = match arg {
                     "replicas"=>json!({"type":"integer","minimum":1,"maximum":if name=="environment_pool"{8}else{16}}),
+                    "port"=>json!({"type":"integer","minimum":1024,"maximum":65535}),
                     "sequence" => json!({"type":"integer","minimum":1}),
                     "after" => json!({"type":"integer","minimum":0}),
                     "steps" => json!({"type":"integer","minimum":-100,"maximum":100}),

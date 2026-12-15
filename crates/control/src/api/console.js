@@ -1,4 +1,6 @@
 import { badge, bytes, date, element, field, group, identifier, labels, select, short, table } from "./ui.js";
+import { projectCenter } from "./projects.js";
+import { jobBoard } from "./jobs.js";
 import { evaluation } from "./evaluation.js";
 import { panelNavigation } from "./panels.js";
 import { clusterInventory, snapshotView, overviewMonitor, liveCapacity } from "./inventory.js";
@@ -475,13 +477,14 @@ function sandboxActions(box) {
   const quick = group("actions sandbox-actions");
   const more = group("sandbox-options", detail("详情", box));
   const logs = button("执行日志", () => executionLog(box));
+  if (box.state==="running" && capable(box,"commands")) more.append(button("新建任务",()=>jobs.submit(box)));
   if (box.state === "running") {
     if (box.desktop?.phase === "active") {
       quick.append(button("打开桌面",() => desktopAction(box.desktop,"connect"),"terminal-action"));
       more.append(button("休眠",async () => {await panels.close();return desktopAction(box.desktop,"hibernate");}));
     }
     quick.append(button("终端", () => terminal(box), box.desktop ? "" : "terminal-action"), button("文件", () => files(box)));
-    if (["local-gvisor","local-runc-dev"].includes(box.profile) && capable(box, "commands")) {
+    if (["local-gvisor","local-runc-dev","kubernetes-gvisor","kubernetes-kata"].includes(box.profile) && capable(box, "commands")) {
       more.append(button("服务预览", () => previewServices(box)));
     }
     if (capable(box, "rootfs_snapshot")) more.append(button("拍快照", () => capture(box)));
@@ -503,21 +506,76 @@ function sandboxActions(box) {
 
 async function previewServices(box) {
   const stillHere=panels.guard();
-  const response = await post(boxPath(box.id)+"/preview",{action:"ports"});
+  const url=boxPath(box.id)+"/preview-links";
+  const [response,issued]=await Promise.all([post(boxPath(box.id)+"/preview",{action:"ports"}),request(url)]);
   check(response.kind === "ports" && Array.isArray(response.ports),"当前 Agent 未提供服务预览。");
   const names = {3000:"Web",5173:"Vite",8000:"HTTP",8080:"HTTP",8888:"Jupyter"};
   const rows = response.ports.map(port => {
     check(Number.isInteger(port) && port >= 1024 && port <= 65535, "端口无效。");
     const command = "goldenhoop preview "+uuid(box.id)+" --port "+port+" --seconds 600";
-    return [names[port] || "TCP",String(port),element("code",command),
-      button("复制命令",async () => {await navigator.clipboard.writeText(command);notice("已复制");})];
+    const links=group("actions");
+    const open=button("打开首页",async()=>{
+      const active=panels.guard();
+      const win=window.open("about:blank","_blank");
+      if(win)win.opener=null;
+      const path=boxPath(box.id)+"/preview-links";
+      try {
+        const grant=await post(path,{port,ttl_seconds:600});
+        const url=new URL(grant.relative_url,root);
+        check(url.origin===root.origin && url.pathname===new URL("console/preview.html",root).pathname,"预览地址无效");
+        const revoke=async()=>{await remove(path+"/"+uuid(grant.id));};
+        if(!active()){win?.close();await revoke();return;}
+        const row=group("actions",copyButton("复制临时链接",url.href),button("撤销链接",async()=>{
+          await revoke();row.remove();notice("预览链接已撤销");
+        },"danger"),element("small","有效至 "+date(grant.expires_at)));
+        links.append(row);
+        if(win)win.location.replace(url.href);
+        notice(win?"已打开只读预览":"弹窗被阻止，请复制临时链接。");
+      } catch(e) {win?.close();throw e;}
+    },"primary");
+    return [names[port] || "TCP",String(port),group("",open,links),
+      button("复制本地预览命令",async () => {await navigator.clipboard.writeText(command);notice("已复制");})];
   });
   if (!stillHere()) return;
-  openPanel("工作区服务",element("small","在连接该实例的客户端运行命令，打开返回的本机地址。链接有效期 10 分钟，按 Ctrl+C 撤销。"),
-    table(["常用服务","监听端口","预览命令","操作"],rows,"未发现工作负载用户的监听端口。"));
+  const prior=issued.map(l=>{
+    const item=group("row",element("small","端口 "+l.port+" · 有效至 "+date(l.expires_at)),button("撤销链接",async()=>{await remove(url+"/"+uuid(l.id));item.remove();notice("预览链接已撤销");},"danger"));
+    return item;
+  });
+  openPanel("工作区服务",element("small","可直接打开 HTTP 服务的只读首页。临时链接最长 10 分钟，持有者可查看首页。需要 JavaScript 和 WebSocket 时，在本机运行预览命令。"),
+    table(["常用服务","监听端口","只读预览","交互预览"],rows,"未发现工作负载用户的监听端口。"),...prior);
 }
 
 async function timeline(sandbox, profileId = "local-firecracker") {
+  const stillHere=panels.guard();
+  const data=await request(boxPath(sandbox)+"/timeline");
+  if(!stillHere())return;
+  check(data.sandbox_id===sandbox,"时间轴对应的工作区已变化。");
+  const names={file_written:"写入文件",file_deleted:"删除文件",desktop_hibernate:"请求休眠",desktop_resume:"请求恢复",
+    desktop_discard:"请求删除休眠快照",human_control:"人工接管",agent_control:"交还 Agent"};
+  const events=[...data.activity.map(a=>({at:a.timestamp,title:names[a.kind]||a.kind,content:a.path||"服务已确认"})),
+    ...data.executions.map(e=>({at:e.created_at,title:"执行命令",content:(labels[e.state]||e.state)+(e.exit_code==null?"":" · 退出码 "+e.exit_code),execution:e}))];
+  events.sort((a,b)=>Date.parse(b.at)-Date.parse(a.at));
+  function replay(e){
+    const output=element("pre","","terminal");
+    const controller=new AbortController();
+    openPanel("输出回放 · "+short(e.id),output);
+    panels.onClose(()=>controller.abort());
+    return streamEvents(e.id,output,controller.signal);
+  }
+  const save=button("导出记录",()=>{
+    const link=element("a");
+    link.download="timeline-"+sandbox+".json";
+    link.href=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:"application/json"}));
+    link.click();setTimeout(()=>URL.revokeObjectURL(link.href),15000);
+  });
+  openPanel("任务时间轴 · "+short(sandbox),
+    group("actions",save,button("查看完整审计记录",()=>auditTimeline(sandbox,profileId))),
+    element("small","记录命令、文件接口及桌面控制操作。程序内部修改的文件不在此列。"+(data.omitted?"已省略较早的 "+data.omitted+" 项操作。":"")),
+    table(["时间","操作","结果 / 路径","操作详情"],events.map(e=>[date(e.at),e.title,e.content,
+      e.execution?button("回放输出",()=>replay(e.execution)):"—"]),"还没有操作记录。"));
+}
+
+async function auditTimeline(sandbox, profileId = "local-firecracker") {
   const stillHere=panels.guard();
   const member = ownerFor(profileId);
   const items = [];
@@ -826,7 +884,7 @@ async function files(box, path = ".", replace=false) {
     const tools = group("actions");
     if (entry.kind === "directory") tools.append(button("打开", () => files(box,target)));
     if (entry.kind === "file") {
-      tools.append(button("下载", async () => {
+      tools.append(button("复制到…",()=>center().copyFile(box,target)),button("下载", async () => {
         const result = await request(query);
         const url = URL.createObjectURL(new Blob([decode(result.data_base64)], {type:"application/octet-stream"}));
         const link = element("a");
@@ -1076,6 +1134,21 @@ function desktopHelp() {
     element("code","http://127.0.0.1:17892/desktop/"));
 }
 
+async function handoff(box){
+  const active=panels.guard();
+  const path=boxPath(box.id)+"/handoff";
+  const current=await request(path);
+  if(!active())return;
+  const info=element("p",current.active?"人工接管至 "+date(current.until):"当前允许 Agent 操作。");
+  const note=element("small","接管期间暂停新的自动化命令、终端输入和计划任务，使用成员密钥的桌面连接会断开。已经在运行的程序会继续运行。请使用管理员身份连接桌面。");
+  const minutes=select("接管时长",[["600","10 分钟"],["1800","30 分钟"],["120","2 分钟"]]);
+  const action=button(current.active?"交还 Agent":"开始接管",async()=>{
+    const origin=panels.current();
+    const changed=await post(path,{seconds:current.active?0:Number(minutes.input.value),expected_revision:current.revision});
+    await complete(changed.active?"已接管，暂停新的 Agent 输入":"已交还 Agent",origin);
+  },"primary");
+  openPanel("人工接管 · "+short(box.id),info,note,...(current.active?[]:[minutes.label]),action);
+}
 async function desktops() {
   let items;
   try {
@@ -1099,6 +1172,7 @@ async function desktops() {
         action==="discard"?"danger":primary?"terminal-action":""));
     }
     if (box && d.phase==="active" && box.cleanup!=="complete") {
+      actions.append(button("人工接管",()=>handoff(box)));
       tools.append(button("终止",()=>changeBox(box,"terminate"),"danger"));
     }
     actions.append(button("更多",()=>openPanel("云电脑 · "+short(d.workspace_id),tools)));
@@ -1239,6 +1313,7 @@ async function startEnvironment(name, image, runtime, control, custom) {
   const payload={profile:runtime.id,image,ttl_seconds:Math.min(1200,runtime.max_ttl_seconds),
     resources:{cpu_millis:Math.min(1000,max.cpu_millis),memory_bytes:Math.min(1073741824,max.memory_bytes),
       pids:Math.min(256,max.pids)}};
+  if(custom){payload.resources.cpu_millis=custom.cpu_millis;payload.resources.memory_bytes=custom.memory_bytes;payload.ttl_seconds=custom.ttl_seconds;}
   const replay=sessionStorage.getItem(pending)||key();
   const clear=()=>{ if (sessionStorage.getItem(pending)===replay) sessionStorage.removeItem(pending); };
   sessionStorage.setItem(pending,replay);
@@ -1310,6 +1385,40 @@ function environmentCatalog(sources, available) {
   const intro=group("section-title",element("h2","开发环境"),element("small",ready+" / "+catalog.length+" 已准备"));
   const imageSection=group("catalog-section",element("h2","运行镜像"),images);
   const recipeSection=group("catalog-section",intro,element("small",subtitle),recipes);
+  function exportRecipe(name,image) {
+    const max=local.max_resources;
+    const cpu=quantity("CPU · 毫核",[250,500,1000,2000].map(n=>[n,String(n)]),Math.min(1000,max.cpu_millis));
+    const ram=quantity("内存 · MiB",[256,512,1024,2048].map(n=>[n,String(n)]),Math.min(1024,Math.floor(max.memory_bytes/2**20)));
+    const ttl=quantity("有效期 · 秒",ttlChoices,Math.min(1200,local.max_ttl_seconds));
+    cpu.limits(max.cpu_millis,50);ram.limits(Math.floor(max.memory_bytes/2**20),32);ttl.limits(local.max_ttl_seconds);
+    const label=field("配方名称",environmentNames[name],"text",{maxLength:64});
+    openPanel("分享环境配方",form([label,group("resource-fields",cpu.label,ram.label,ttl.label),element("small","仅包含固定镜像和资源规格。接收方需要先登记相同镜像。")],"下载配方",async()=>{
+      const spec={format:"goldenhoop.environment/v1",title:label.input.value,environment:name,image,
+        resources:{cpu_millis:cpu.value(),memory_bytes:ram.value()*2**20,ttl_seconds:ttl.value()}};
+      const a=element("a");a.download="goldenhoop-"+name+".json";
+      a.href=URL.createObjectURL(new Blob([JSON.stringify(spec,null,2)],{type:"application/json"}));
+      a.click();setTimeout(()=>URL.revokeObjectURL(a.href),10000);notice("已下载环境配方");
+    }));
+  }
+  const importRecipe=button("导入配方",()=>{
+    const file=field("选择 GoldenHoop 环境配方","","file",{accept:".json"});
+    openPanel("导入环境配方",form([file,element("small","导入后请核对配置，再选择是否启动。")],"检查配方",async()=>{
+      const current=panels.guard();
+      const f=file.input.files[0];check(f && f.size<=8192,"请使用不超过 8 KiB 的配方文件。");
+      const spec=JSON.parse(await f.text());if(!current())return;
+      const name=spec?.environment, ref=spec?.image, r=spec?.resources;
+      check(local && spec?.format==="goldenhoop.environment/v1" && typeof spec.title==="string" && spec.title.length<=64 &&
+        typeof name==="string" && catalog.some(([id])=>id===name) && typeof ref==="string" && prepared[name]===ref &&
+        usableImage(local,ref) && Object.keys(spec).sort().join()==="environment,format,image,resources,title",
+        "配方未通过核验。请确认服务已登记相同环境和镜像摘要。");
+      check(r && Object.keys(r).sort().join()==="cpu_millis,memory_bytes,ttl_seconds" &&
+        Object.values(r).every(n=>Number.isSafeInteger(n)&&n>0) && r.cpu_millis<=local.max_resources.cpu_millis &&
+        r.memory_bytes<=local.max_resources.memory_bytes && r.ttl_seconds<=local.max_ttl_seconds,"资源配置超出当前环境限制。");
+      const start=button("启动环境",()=>startEnvironment(name,ref,local,start,r),"primary");
+      openPanel("确认环境配方",element("h3",spec.title),element("p",environmentNames[name]+" · "+r.cpu_millis+" 毫核 · "+bytes(r.memory_bytes)+" · "+r.ttl_seconds+" 秒"),
+        element("code",ref),start);
+    }));
+  });
   const empty=group("box empty","没有找到对应的镜像或开发环境，请更换关键词或清空搜索。");
   function imageDetails(title,ref,description,...extra) {
     openPanel(title,element("small",description),group("reference-block",element("strong","完整镜像引用"),
@@ -1367,7 +1476,7 @@ function environmentCatalog(sources, available) {
       }
       const card=group("box recipe-card",group("section-title",element("h3",title),
         element("span",ref&&local?"已准备":local?"未登记":"未接入","badge "+(ref&&local?"good":""))),
-        element("small",description),group("actions",info,start));
+        element("small",description),group("actions",info,ref&&local?button("分享",()=>exportRecipe(name,ref)):null,start));
       card.dataset.recipe=name;
       return card;
     }));
@@ -1375,7 +1484,7 @@ function environmentCatalog(sources, available) {
   }
   search.input.oninput=render;
   render();
-  return [group("image-search",search.label,reset,count,skillLink()),imageSection,recipeSection,empty];
+  return [group("image-search",search.label,reset,count,importRecipe,skillLink()),imageSection,recipeSection,empty];
 }
 
 async function templates() {
@@ -1822,7 +1931,16 @@ async function sandboxes() {
   return list;
 }
 
+const jobs=jobBoard({request,post,button,form,panels,complete,confirmAction,streamEvents,notice,refresh,createSandbox,key});
+function center(){
+  return projectCenter({request,post,remove,key,button,form,panels,complete,notice,confirmAction,
+    profiles,operation,terminal,files,createSandbox,preview:previewServices,jobs,copyButton,decode,check,
+    images:p=>({boxes:[],pools:[],prepared:ownerFor(p.id)?.catalog||{},
+      approved:health.instances?.flatMap(m=>Object.entries(m.images||{}))||[]})});
+}
 const views = {
+  projects:()=>center().view(),files:()=>center().fileCenter(),
+  jobs:jobs.view,
   overview, sandboxes,
   workspaces:desktops, snapshots, templates, cluster, pools:warmPools,
   skill:()=>skillView({health,profiles,request,copyButton,environmentNames}), evaluation: () => evaluation({button,form,openPanel}), keys, audit, settings
@@ -1831,7 +1949,7 @@ let intervalSeconds = 0;
 let timer;
 function schedule() {
   clearTimeout(timer);
-  if (!token || !["#overview","#cluster","#workspaces","#sandboxes","#snapshots","#pools","#skill",""].includes(location.hash)) return;
+  if (!token || !["#overview","#projects","#files","#jobs","#cluster","#workspaces","#sandboxes","#snapshots","#pools","#skill",""].includes(location.hash)) return;
   const busy=content.querySelector(".in-progress,[data-pending=true]");
   const live=content.querySelector("[data-live=true]");
   const delay=busy?3000:live?10000:intervalSeconds*1000;

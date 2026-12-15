@@ -32,10 +32,13 @@ mod file_stream;
 pub use desktop_viewer::{desktop_asset_routes, desktop_portal_routes, routes as viewer_routes};
 use event_stream::{EventsQuery, events};
 mod isolated;
+mod jobs;
 mod network_policy;
 pub(crate) mod nodes;
 mod observability;
 mod pools;
+mod previews;
+mod projects;
 mod quota;
 mod security;
 mod sessions;
@@ -52,6 +55,7 @@ struct App {
     vault: Option<goldenhoop_credentials::VaultKey>,
     desktop_browser: Option<Arc<crate::desktop_grants::DesktopBrowserAuth>>,
     worker_client: reqwest::Client,
+    previews: previews::Links,
     session_sockets: Arc<tokio::sync::Semaphore>,
     desktop_sockets: Arc<tokio::sync::Semaphore>,
     context_streams: Arc<tokio::sync::Semaphore>,
@@ -125,6 +129,7 @@ pub fn router_with_desktop_mode(
         vault,
         desktop_browser,
         worker_client,
+        previews: previews::Links::default(),
         session_sockets: Arc::new(tokio::sync::Semaphore::new(64)),
         desktop_sockets: Arc::new(tokio::sync::Semaphore::new(16)),
         context_streams: Arc::new(tokio::sync::Semaphore::new(16)),
@@ -186,6 +191,23 @@ pub fn router_with_desktop_mode(
         .route(
             "/v1/templates/{id}/versions/{version}",
             get(templates::version).delete(templates::retire_version),
+        )
+        .route("/v1/projects", get(projects::list))
+        .route("/v1/volumes/{id}/project", post(projects::register))
+        .route("/v1/volumes/{id}/open", post(projects::open))
+        .route(
+            "/v1/sandboxes/{id}/handoff",
+            get(jobs::handoff).post(jobs::change_handoff),
+        )
+        .route("/v1/sandboxes/{id}/timeline", get(jobs::timeline))
+        .route("/v1/jobs", get(jobs::all))
+        .route(
+            "/v1/sandboxes/{id}/jobs",
+            get(jobs::list).post(jobs::submit),
+        )
+        .route(
+            "/v1/sandboxes/{id}/jobs/{job}",
+            get(jobs::review).post(jobs::control),
         )
         .route("/v1/sandboxes", get(list).post(create))
         .route("/v1/sandbox-overview", get(sandbox_overview))
@@ -274,6 +296,14 @@ pub fn router_with_desktop_mode(
             put(file_stream::resumable::part).delete(file_stream::resumable::cancel),
         )
         .route("/v1/sandboxes/{id}/preview", post(preview))
+        .route(
+            "/v1/sandboxes/{id}/preview-links",
+            get(previews::list).post(previews::issue),
+        )
+        .route(
+            "/v1/sandboxes/{id}/preview-links/{link}",
+            axum::routing::delete(previews::revoke),
+        )
         .route("/v1/sandboxes/{id}/artifacts", post(create_artifact))
         .route("/v1/artifacts", get(list_artifacts))
         .route("/v1/artifacts/{id}", get(artifact).delete(delete_artifact))
@@ -326,6 +356,7 @@ pub fn router_with_desktop_mode(
         ))
         // Process liveness must not depend on authorization, worker or store I/O.
         .route("/livez", get(observability::live))
+        .route("/preview/{installation}", post(previews::view))
         .with_state(app)
         .merge(console::routes());
     Ok(if viewer_enabled {
@@ -400,6 +431,17 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
         create,
         list,
         sandbox_overview,
+        projects::list,
+        projects::register,
+        projects::open,
+        jobs::timeline,
+        jobs::all,
+        jobs::list,
+        jobs::submit,
+        jobs::control,
+        jobs::handoff,
+        jobs::change_handoff,
+        jobs::review,
         inspect,
         terminate,
         operation,
@@ -407,6 +449,10 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
         execution,
         event_stream::events,
         preview,
+        previews::issue,
+        previews::list,
+        previews::revoke,
+        previews::view,
         write_file,
         read_file,
         file_stream::upload,
@@ -498,6 +544,10 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
     components.add_security_scheme(
         "bearer",
         SecurityScheme::Http(HttpBuilder::new().scheme(HttpAuthScheme::Bearer).build()),
+    );
+    components.add_security_scheme(
+        "previewGrant",
+        SecurityScheme::ApiKey(OpenApiKey::Header(ApiKeyValue::new("x-goldenhoop-preview"))),
     );
     components.add_security_scheme(
         "desktopCookie",
@@ -1187,13 +1237,16 @@ async fn write_file(
         &app,
         id,
         AgentRequest::WriteFile {
-            path: file.path,
+            path: file.path.clone(),
             data_base64: file.data_base64,
         },
     )
     .await?
     {
-        AgentResponse::Ok => Ok(StatusCode::NO_CONTENT),
+        AgentResponse::Ok => {
+            jobs::ack(&app.store, id, ActivityKind::FileWritten, Some(file.path)).await;
+            Ok(StatusCode::NO_CONTENT)
+        }
         _ => Err(ApiError::new(ErrorCode::Internal, "unexpected file response").into()),
     }
 }
@@ -1245,8 +1298,19 @@ async fn remove_file(
     ApiPath(id): ApiPath<Uuid>,
     ApiQuery(query): ApiQuery<PathQuery>,
 ) -> Result<StatusCode, HttpError> {
-    match file_call(&app, id, AgentRequest::RemoveFile { path: query.path }).await? {
-        AgentResponse::Ok => Ok(StatusCode::NO_CONTENT),
+    match file_call(
+        &app,
+        id,
+        AgentRequest::RemoveFile {
+            path: query.path.clone(),
+        },
+    )
+    .await?
+    {
+        AgentResponse::Ok => {
+            jobs::ack(&app.store, id, ActivityKind::FileDeleted, Some(query.path)).await;
+            Ok(StatusCode::NO_CONTENT)
+        }
         _ => Err(ApiError::new(ErrorCode::Internal, "unexpected file response").into()),
     }
 }

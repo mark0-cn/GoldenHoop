@@ -11,6 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 futures-util.workspace = true
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 goldenhoop-client.workspace = true
 goldenhoop-artifacts.workspace = true
 sqlx.workspace = true

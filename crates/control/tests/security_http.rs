@@ -334,6 +334,16 @@ async fn grants_cover_resource_ownership_collections_mutations_and_key_managemen
         ("GET", "/v1/sandbox-overview".into(), StatusCode::FORBIDDEN),
         (
             "GET",
+            format!("/v1/sandboxes/{left}/timeline"),
+            StatusCode::OK,
+        ),
+        (
+            "GET",
+            format!("/v1/sandboxes/{right}/timeline"),
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            "GET",
             format!("/v1/sessions?sandbox_id={left}"),
             StatusCode::OK,
         ),
@@ -662,4 +672,114 @@ async fn create_body_cannot_bypass_network_permission_on_roots_or_children() {
         StatusCode::SERVICE_UNAVAILABLE
     );
     store.close().await;
+}
+
+#[tokio::test]
+async fn scheduled_jobs_have_separate_review_and_execution_authorities() {
+    let store = Store::memory().await.unwrap();
+    let sid = source(&store, "job-source").await;
+    let other = source(&store, "job-other").await;
+    let profile:RuntimeProfile=serde_json::from_value(json!({"id":"fixture","placement":"local","isolation":"gvisor","availability":"available","capabilities":["commands","files","shell_sessions","network_isolation"],"max_resources":{"cpu_millis":16000,"memory_bytes":17179869184_u64,"pids":4096},"max_ttl_seconds":86400})).unwrap();
+    store
+        .register_worker(&WorkerRegistration {
+            id: Uuid::new_v4(),
+            endpoint: "http://127.0.0.1:17".into(),
+            token: "test-only-worker".into(),
+            heartbeat: Utc::now(),
+            profiles: vec![profile],
+        })
+        .await
+        .unwrap();
+    let agent = issue(
+        &store,
+        KeyResources::Sandboxes([sid].into()),
+        [KeyPermission::Read, KeyPermission::Execute],
+    )
+    .await;
+    let reader = issue(
+        &store,
+        KeyResources::Sandboxes([sid].into()),
+        [KeyPermission::Read],
+    )
+    .await;
+    let app = api::router(store.clone(), ADMIN).unwrap();
+    let path = format!("/v1/sandboxes/{sid}/jobs");
+    let body = json!({"title":"probe","project":"samples","agent":"test","approval":true,"runs":1,
+        "command":{"argv":["echo","literal-test-output"]}});
+    assert_eq!(
+        call(&app, &reader.token, "POST", &path, Some(body.clone()))
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        call(&app, &agent.token, "GET", "/v1/jobs", None)
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        call(&app, &agent.token, "GET", "/v1/projects", None)
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        call(
+            &app,
+            &agent.token,
+            "POST",
+            &format!("/v1/sandboxes/{other}/jobs"),
+            Some(body.clone())
+        )
+        .await
+        .status(),
+        StatusCode::FORBIDDEN
+    );
+    let reply = call(&app, &agent.token, "POST", &path, Some(body)).await;
+    assert_eq!(reply.status(), StatusCode::ACCEPTED);
+    let job: Job =
+        serde_json::from_slice(&to_bytes(reply.into_body(), 65536).await.unwrap()).unwrap();
+    assert_eq!(job.phase, JobPhase::AwaitingApproval);
+    let route = format!("{path}/{}", job.id);
+    assert_eq!(
+        call(&app, &reader.token, "GET", &route, None)
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        call(&app, ADMIN, "GET", &route, None).await.status(),
+        StatusCode::OK
+    );
+    let approve = json!({"action":"approve","expected_revision":job.revision});
+    assert_eq!(
+        call(&app, &agent.token, "POST", &route, Some(approve.clone()))
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        call(&app, ADMIN, "POST", &route, Some(approve))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let hold = format!("/v1/sandboxes/{sid}/handoff");
+    let change = json!({"seconds":600,"expected_revision":0});
+    assert_eq!(
+        call(&app, &agent.token, "POST", &hold, Some(change.clone()))
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        call(&app, ADMIN, "POST", &hold, Some(change))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    store.advance_jobs(false).await.unwrap();
+    let page = store.jobs(Some(sid), None, 1).await.unwrap();
+    assert!(page.items[0].attempts.is_empty());
 }

@@ -85,6 +85,44 @@
         }
       }
     },
+    "/preview/{installation}": {
+      "post": {
+        "tags": [
+          "optional"
+        ],
+        "summary": "Read the root HTTP document using an unexpired preview link only",
+        "operationId": "openPreviewDocument",
+        "parameters": [
+          {
+            "name": "installation",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Read-only UTF-8 document",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "404": {
+            "description": "Link is missing, expired or revoked"
+          }
+        },
+        "security": [
+          {
+            "previewGrant": []
+          }
+        ]
+      }
+    },
     "/readyz": {
       "get": {
         "tags": [
@@ -1094,6 +1132,57 @@
         }
       }
     },
+    "/v1/jobs": {
+      "get": {
+        "tags": [
+          "optional"
+        ],
+        "operationId": "listJobs",
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Visible jobs in this installation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobPage"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/nodes": {
       "get": {
         "tags": [
@@ -1187,6 +1276,57 @@
           },
           "default": {
             "description": "Request rejected or a backend is unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/projects": {
+      "get": {
+        "tags": [
+          "optional"
+        ],
+        "operationId": "listProjects",
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Projects and reserved resource time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectPage"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Unavailable",
             "content": {
               "application/json": {
                 "schema": {
@@ -3037,6 +3177,104 @@
         }
       }
     },
+    "/v1/sandboxes/{id}/handoff": {
+      "get": {
+        "tags": [
+          "optional"
+        ],
+        "operationId": "getHandoff",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current admission hold",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Handoff"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "optional"
+        ],
+        "operationId": "setHandoff",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangeHandoff"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Operator-only control window",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Handoff"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/sandboxes/{id}/isolated-sessions": {
       "get": {
         "tags": [
@@ -3143,6 +3381,239 @@
           },
           "default": {
             "description": "Rejected or unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/sandboxes/{id}/jobs": {
+      "get": {
+        "tags": [
+          "optional"
+        ],
+        "operationId": "listSandboxJobs",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Job history without command arguments",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobPage"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "optional"
+        ],
+        "operationId": "submitJob",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JobSpec"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Accepted schedule, execution is asynchronous",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/sandboxes/{id}/jobs/{job}": {
+      "get": {
+        "tags": [
+          "optional"
+        ],
+        "operationId": "reviewJobCommand",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "job",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Exact command for operator review",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommandSpec"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "optional"
+        ],
+        "operationId": "controlJob",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "job",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JobControl"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Confirmed schedule state. Cancellation may still be pending",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Unavailable",
             "content": {
               "application/json": {
                 "schema": {
@@ -3341,6 +3812,142 @@
           },
           "default": {
             "description": "Rejected or unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/sandboxes/{id}/preview-links": {
+      "get": {
+        "tags": [
+          "optional"
+        ],
+        "operationId": "listPreviewLinks",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Active preview IDs, without bearer tokens",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PreviewAccess"
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "optional"
+        ],
+        "operationId": "issuePreviewLink",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreatePreviewLink"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Revocable root page preview",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreviewLink"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/sandboxes/{id}/preview-links/{link}": {
+      "delete": {
+        "tags": [
+          "optional"
+        ],
+        "operationId": "revokePreviewLink",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "link",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Revoked or already expired"
+          },
+          "default": {
+            "description": "Unavailable",
             "content": {
               "application/json": {
                 "schema": {
@@ -3631,6 +4238,47 @@
           },
           "default": {
             "description": "Rejected or unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/sandboxes/{id}/timeline": {
+      "get": {
+        "tags": [
+          "optional"
+        ],
+        "operationId": "sandboxTimeline",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Command outcomes and recent file and desktop operations",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SandboxTimeline"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Unavailable",
             "content": {
               "application/json": {
                 "schema": {
@@ -4836,6 +5484,106 @@
         }
       }
     },
+    "/v1/volumes/{id}/open": {
+      "post": {
+        "tags": [
+          "optional"
+        ],
+        "operationId": "openProject",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Compute admission, check the operation and sandbox before use",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SandboxCreated"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/volumes/{id}/project": {
+      "post": {
+        "tags": [
+          "optional"
+        ],
+        "operationId": "registerProject",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProjectSpec"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Persistent project definition",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Project"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/workspaces": {
       "get": {
         "tags": [
@@ -5354,6 +6102,41 @@
   },
   "components": {
     "schemas": {
+      "ActivityKind": {
+        "type": "string",
+        "enum": [
+          "file_written",
+          "file_deleted",
+          "desktop_hibernate",
+          "desktop_resume",
+          "desktop_discard",
+          "human_control",
+          "agent_control"
+        ]
+      },
+      "ActivityRecord": {
+        "type": "object",
+        "description": "A lifecycle or file API acknowledgement. No command payload, credential or file body.",
+        "required": [
+          "timestamp",
+          "kind"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/ActivityKind"
+          },
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "timestamp": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
       "AgentAction": {
         "type": "object",
         "required": [
@@ -5995,6 +6778,27 @@
           }
         }
       },
+      "ChangeHandoff": {
+        "type": "object",
+        "required": [
+          "seconds",
+          "expected_revision"
+        ],
+        "properties": {
+          "expected_revision": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "seconds": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Set to zero to release the current human-control window.",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
       "CleanupState": {
         "type": "string",
         "description": "What GoldenHoop knows about collection of the resources owned by an operation or workload.",
@@ -6471,6 +7275,27 @@
             ],
             "format": "int64",
             "description": "Requested lifetime in seconds. The child's expiry cannot exceed the parent's absolute\ndeadline.",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "CreatePreviewLink": {
+        "type": "object",
+        "description": "Delegate read-only access to the root HTTP document of one workload port.",
+        "required": [
+          "port",
+          "ttl_seconds"
+        ],
+        "properties": {
+          "port": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "ttl_seconds": {
+            "type": "integer",
+            "format": "int32",
             "minimum": 0
           }
         },
@@ -6984,6 +7809,35 @@
           "other"
         ]
       },
+      "Handoff": {
+        "type": "object",
+        "required": [
+          "sandbox_id",
+          "revision",
+          "active"
+        ],
+        "properties": {
+          "active": {
+            "type": "boolean"
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "sandbox_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "until": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
       "HealthStatus": {
         "type": "object",
         "required": [
@@ -7224,6 +8078,283 @@
           "kata",
           "firecracker"
         ]
+      },
+      "Job": {
+        "type": "object",
+        "required": [
+          "id",
+          "sandbox_id",
+          "title",
+          "project",
+          "agent",
+          "phase",
+          "priority",
+          "revision",
+          "created_at",
+          "updated_at",
+          "runs",
+          "completed",
+          "attempts",
+          "elapsed_ms",
+          "approval",
+          "command_sha256"
+        ],
+        "properties": {
+          "agent": {
+            "type": "string"
+          },
+          "approval": {
+            "type": "boolean"
+          },
+          "attempts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/JobAttempt"
+            }
+          },
+          "command_sha256": {
+            "type": "string"
+          },
+          "completed": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "elapsed_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Sum of observed execution times. This is not measured CPU usage.",
+            "minimum": 0
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "interval_seconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "next_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "phase": {
+            "$ref": "#/components/schemas/JobPhase"
+          },
+          "preemptible": {
+            "type": "boolean",
+            "description": "Allow higher-priority work from this same principal on the same sandbox to cancel this task."
+          },
+          "priority": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "project": {
+            "type": "string"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "runs": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "sandbox_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "title": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "JobAction": {
+        "type": "string",
+        "enum": [
+          "approve",
+          "cancel",
+          "retry"
+        ]
+      },
+      "JobAttempt": {
+        "type": "object",
+        "required": [
+          "execution_id",
+          "submitted_at",
+          "state"
+        ],
+        "properties": {
+          "execution_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "exit_code": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "finished_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "started_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "state": {
+            "$ref": "#/components/schemas/ExecutionState"
+          },
+          "submitted_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "JobControl": {
+        "type": "object",
+        "required": [
+          "action",
+          "expected_revision"
+        ],
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/JobAction"
+          },
+          "expected_revision": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "JobPage": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Job"
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          }
+        }
+      },
+      "JobPhase": {
+        "type": "string",
+        "enum": [
+          "awaiting_approval",
+          "scheduled",
+          "running",
+          "cancelling",
+          "cancelled",
+          "succeeded",
+          "failed",
+          "expired",
+          "revoked"
+        ]
+      },
+      "JobSpec": {
+        "type": "object",
+        "required": [
+          "title",
+          "project",
+          "agent",
+          "command",
+          "runs"
+        ],
+        "properties": {
+          "agent": {
+            "type": "string"
+          },
+          "approval": {
+            "type": "boolean"
+          },
+          "command": {
+            "$ref": "#/components/schemas/CommandSpec"
+          },
+          "interval_seconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Minimum delay after the previous successful execution. At least 60 seconds.",
+            "minimum": 0
+          },
+          "preemptible": {
+            "type": "boolean",
+            "description": "Allow higher-priority work from this same principal on the same sandbox to cancel this task."
+          },
+          "priority": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Larger values are dispatched first within a maintenance pass.",
+            "minimum": 0
+          },
+          "project": {
+            "type": "string"
+          },
+          "runs": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Total runs. Scheduled executions never overlap or outlive their sandbox.",
+            "minimum": 0
+          },
+          "start_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
       },
       "KeyPermission": {
         "type": "string",
@@ -7684,6 +8815,57 @@
           "kubernetes"
         ]
       },
+      "PreviewAccess": {
+        "type": "object",
+        "description": "Non-secret metadata used to revoke a preview after leaving the original tab.",
+        "required": [
+          "id",
+          "port",
+          "expires_at"
+        ],
+        "properties": {
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "port": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "PreviewLink": {
+        "type": "object",
+        "required": [
+          "id",
+          "installation_id",
+          "expires_at",
+          "relative_url"
+        ],
+        "properties": {
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "installation_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "relative_url": {
+            "type": "string",
+            "description": "Treat this short-lived link as a secret. It is returned once."
+          }
+        }
+      },
       "PreviewRequest": {
         "oneOf": [
           {
@@ -7858,6 +9040,113 @@
             }
           }
         ]
+      },
+      "Project": {
+        "type": "object",
+        "required": [
+          "id",
+          "spec",
+          "volume",
+          "sessions",
+          "cpu_millis_seconds",
+          "memory_mib_seconds"
+        ],
+        "properties": {
+          "active_sandbox": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "cpu_millis_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Cumulative CPU and RAM reservation time across observed sessions, not actual usage.",
+            "minimum": 0
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Stable identity of the managed volume mounted as /workspace/volumes/project."
+          },
+          "memory_mib_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "sessions": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "spec": {
+            "$ref": "#/components/schemas/ProjectSpec"
+          },
+          "volume": {
+            "$ref": "#/components/schemas/Volume"
+          }
+        }
+      },
+      "ProjectPage": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Project"
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          }
+        }
+      },
+      "ProjectSpec": {
+        "type": "object",
+        "description": "A named project keeps one managed data volume. Its compute leases are replaceable.",
+        "required": [
+          "organization",
+          "name",
+          "image",
+          "ttl_seconds",
+          "cpu_millis",
+          "memory_mib"
+        ],
+        "properties": {
+          "cpu_millis": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "image": {
+            "type": "string"
+          },
+          "memory_mib": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string"
+          },
+          "organization": {
+            "type": "string"
+          },
+          "ttl_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
       },
       "PublicCredentialCa": {
         "type": "object",
@@ -8668,6 +9957,38 @@
           "failed",
           "unknown"
         ]
+      },
+      "SandboxTimeline": {
+        "type": "object",
+        "required": [
+          "sandbox_id",
+          "executions",
+          "activity",
+          "omitted"
+        ],
+        "properties": {
+          "activity": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ActivityRecord"
+            }
+          },
+          "executions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Execution"
+            }
+          },
+          "omitted": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "sandbox_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
       },
       "Scheme": {
         "type": "string",
@@ -9856,6 +11177,11 @@
         "type": "apiKey",
         "in": "cookie",
         "name": "goldenhoop_desktop"
+      },
+      "previewGrant": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "x-goldenhoop-preview"
       }
     }
   },

@@ -132,6 +132,7 @@ struct Maintenance {
     next_slow_scan: Instant,
     snapshot_offset: usize,
     template_offset: usize,
+    job_slots: Arc<Semaphore>,
     volume_slots: Arc<Semaphore>,
     pool_slots: Arc<Semaphore>,
     volume_cursor: Option<Uuid>,
@@ -144,6 +145,7 @@ impl Maintenance {
             next_slow_scan: Instant::now(),
             snapshot_offset: 0,
             template_offset: 0,
+            job_slots: Arc::new(Semaphore::new(1)),
             volume_slots: Arc::new(Semaphore::new(1)),
             pool_slots: Arc::new(Semaphore::new(1)),
             volume_cursor: None,
@@ -155,6 +157,15 @@ impl Maintenance {
         self.next_scan = now + MAINTENANCE_PERIOD;
         if now >= self.next_slow_scan {
             self.next_slow_scan = now + Duration::from_secs(1);
+            if let Ok(permit) = self.job_slots.clone().try_acquire_owned() {
+                let worker = worker.clone();
+                tasks.spawn(async move {
+                    let _permit = permit;
+                    if let Err(error) = worker.store.advance_jobs(pressure).await {
+                        report("job_reconciliation_failed", &error);
+                    }
+                });
+            }
             if !pressure && let Ok(permit) = self.pool_slots.clone().try_acquire_owned() {
                 let worker = worker.clone();
                 tasks.spawn(async move {

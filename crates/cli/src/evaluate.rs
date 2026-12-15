@@ -17,6 +17,12 @@ pub(super) struct Options {
     output: PathBuf,
     #[arg(long,default_value_t=1,value_parser=clap::value_parser!(u8).range(1..=50))]
     repeat: u8,
+    /// Maximum number of concurrent isolated trials. Set according to runtime quota.
+    #[arg(long,default_value_t=1,value_parser=clap::value_parser!(u8).range(1..=16))]
+    parallel: u8,
+    /// Request the installed server's named environment (including Kubernetes) instead of a local image.
+    #[arg(long)]
+    scheduled: bool,
 }
 
 #[derive(Deserialize)]
@@ -223,14 +229,34 @@ async fn trial(
     agent: &std::path::Path,
     variant: &Variant,
     path: PathBuf,
+    scheduled: bool,
 ) -> CliResult<Value> {
     std::fs::create_dir(&path)?;
     let key = key(None);
     std::fs::write(path.join("request-key"), &key)?;
     let mut lease = match task.spec()? {
+        Some(_) if scheduled => Some(
+            client
+                .lease_environment(
+                    task.template
+                        .as_deref()
+                        .ok_or("scheduled trials require a named environment")?,
+                    &key,
+                )
+                .await?,
+        ),
         Some(spec) => Some(client.lease_with_key(&spec, &key).await?),
         None => None,
     };
+    if let Some(handle) = &lease
+        && !handle.is_owned()
+    {
+        return Err(format!(
+            "unconfirmed lease ownership for {}, trial was not started",
+            handle.id()
+        )
+        .into());
+    }
     let sandbox = match &lease {
         Some(l) => l.id(),
         None => client.create_workspace_desktop(&key).await?.sandbox_id,
@@ -289,20 +315,43 @@ pub(super) async fn run(client: &Client, options: Options) -> CliResult<u8> {
         return Err("suite exceeds 256 trials".into());
     }
     std::fs::create_dir(&options.output)?;
-    let mut rows = Vec::new();
+    let mut work = Vec::with_capacity(count);
     for agent in &options.agent {
         for (index, variant) in task.variants.iter().enumerate() {
             for _ in 0..options.repeat {
-                let folder = format!("trial-{:04}", rows.len() + 1);
-                let mut row=trial(client,&task,agent,variant,options.output.join(&folder)).await
-                    .unwrap_or_else(|e|json!({"success":false,"setup_error":e.to_string(),"cleanup_complete":false}));
-                row["agent"] = json!(agent.file_name().unwrap_or_default().to_string_lossy());
-                row["variant"] = json!(index);
-                row["directory"] = json!(folder);
-                rows.push(row);
+                work.push((work.len() + 1, agent, index, variant));
             }
         }
     }
+    let mut rows=futures_util::stream::iter(work)
+        .map(|(sequence,agent,index,variant)|{
+            let folder=format!("trial-{sequence:04}");
+            let path=options.output.join(&folder);
+            let task=&task;
+            let scheduled=options.scheduled;
+            async move{
+                let mut row=trial(client,task,agent,variant,path,scheduled).await
+                    .unwrap_or_else(|e|json!({"success":false,"setup_error":e.to_string(),"cleanup_complete":false}));
+                row["agent"]=json!(agent.file_name().unwrap_or_default().to_string_lossy());
+                row["variant"]=json!(index);
+                row["directory"]=json!(folder);
+                row["model"]=json!(variant.model);
+                row["reward"]=json!(u8::from(row["success"]==true && row["cleanup_complete"]==true));
+                row
+            }
+        }).buffer_unordered(usize::from(options.parallel)).collect::<Vec<_>>().await;
+    rows.sort_by(|a, b| a["directory"].as_str().cmp(&b["directory"].as_str()));
+    let mut export = std::fs::File::create_new(options.output.join("training.jsonl"))?;
+    for row in &rows {
+        let index = row["variant"].as_u64().ok_or("missing trial variant")? as usize;
+        let record = json!({"version":1,"task":task.name,"agent":row["agent"],"model":row["model"],
+             "variant":index,"prompt_sha256":format!("{:x}",Sha256::digest(task.variants[index].prompt.as_bytes())),
+             "reward":row["reward"],"success":row["success"],"cleanup_complete":row["cleanup_complete"],
+             "elapsed_ms":row["elapsed_ms"],"steps":row["steps"],"result_sha256":row["sha256"]});
+        serde_json::to_writer(&mut export, &record)?;
+        writeln!(export)?;
+    }
+    export.sync_all()?;
     let passed = rows.iter().filter(|r| r["success"] == true).count();
     let report = json!({"task":task.name,"trials":rows,"passed":passed,"total":count,
         "success_rate":passed as f64/count as f64});
