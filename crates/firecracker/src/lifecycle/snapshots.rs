@@ -111,6 +111,8 @@ struct Status {
     refusal: Option<RefusalReceipt>,
     #[serde(default, rename = "restoration")]
     _restoration: Option<serde_json::Value>,
+    #[serde(default, rename = "fork_count")]
+    _fork_count: usize,
 }
 
 pub(super) fn project(

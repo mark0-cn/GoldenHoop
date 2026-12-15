@@ -38,6 +38,7 @@ impl CheckpointStore {
             if record.phase != Phase::Ready
                 || record.outcome != Outcome::Ready
                 || record.restoration.is_some()
+                || record.forks.iter().any(|f| !f.closed())
                 || !record.producer_settled
                 || !journals.iter().any(|j| {
                     j.phase == "collected"

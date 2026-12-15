@@ -212,6 +212,21 @@ export class Client {
   jobCommand(sandbox:Id,job:Id) {
     return this.request<Wire.CommandSpec>("v1/sandboxes/"+id(sandbox)+"/jobs/"+id(job));
   }
+  openInteractivePreview(sandbox:Id,port:number,ttlSeconds=600) {
+    return this.request<Wire.InteractivePreview>("v1/sandboxes/"+id(sandbox)+"/interactive-previews","POST",{port,ttl_seconds:ttlSeconds});
+  }
+  interactivePreviews(sandbox:Id) {
+    return this.request<Wire.PreviewAccess[]>("v1/sandboxes/"+id(sandbox)+"/interactive-previews");
+  }
+  closeInteractivePreview(sandbox:Id,link:Id) {
+    return this.request<void>("v1/sandboxes/"+id(sandbox)+"/interactive-previews/"+id(link),"DELETE");
+  }
+  async forkMemory(snapshot:Id,key:string,options:Wire.ForkMemorySnapshot) {
+    check(options.acknowledge_private_state===true,"Memory copies inherit private application state");
+    const result=await this.#submit<Wire.SnapshotRestored>("v1/snapshots/"+id(snapshot)+"/fork","POST",options,key);
+    check(result.snapshot_id===snapshot && id(result.sandbox.id)===result.operation.resource_id,"Memory fork identity mismatch");
+    return result;
+  }
   previewLink(sandbox:Id,port:number,ttlSeconds=600) {
     return this.request<Wire.PreviewLink>("v1/sandboxes/"+id(sandbox)+"/preview-links","POST",{port,ttl_seconds:ttlSeconds});
   }

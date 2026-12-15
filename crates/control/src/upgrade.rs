@@ -226,7 +226,8 @@ fn publish(temporary: &Path, output: &Path) -> io::Result<()> {
     // SAFETY: both names are valid C strings for the duration of the call.
     // The kernel must reject collisions, including an empty output directory.
     let result = unsafe {
-        libc::renameat2(
+        libc::syscall(
+            libc::SYS_renameat2,
             libc::AT_FDCWD,
             temporary.as_ptr(),
             libc::AT_FDCWD,

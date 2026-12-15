@@ -22,6 +22,66 @@ pub(super) async fn restore(
     headers: HeaderMap,
     ApiJson(request): ApiJson<RestoreSnapshot>,
 ) -> Result<(StatusCode, Json<SnapshotRestored>), HttpError> {
+    if request.target.metadata.contains_key(MEMORY_FORK_METADATA) {
+        return Err(ApiError::new(
+            ErrorCode::InvalidRequest,
+            "use the explicit memory fork API",
+        )
+        .into());
+    }
+    admit(app, id, headers, request).await
+}
+
+#[utoipa::path(
+    post,path="/v1/snapshots/{id}/fork",operation_id="forkMemorySnapshot",tag="optional",
+    request_body=ForkMemorySnapshot,params(("id"=Uuid,Path),("idempotency-key"=String,Header)),
+    responses((status=202,description="Independent memory branch accepted. Wait for the returned operation and verify the target.",body=SnapshotRestored),
+    (status="default",description="Rejected or unavailable",body=ApiError))
+)]
+pub(super) async fn fork_memory(
+    State(app): State<AppState>,
+    ApiPath(id): ApiPath<Uuid>,
+    axum::Extension(principal): axum::Extension<crate::security::Principal>,
+    mut headers: HeaderMap,
+    ApiJson(options): ApiJson<ForkMemorySnapshot>,
+) -> Result<(StatusCode, Json<SnapshotRestored>), HttpError> {
+    if principal.key.is_some() || !options.acknowledge_private_state {
+        return Err(ApiError::new(
+            ErrorCode::Forbidden,
+            "administrator confirmation of a reusable offline guest is required",
+        )
+        .into());
+    }
+    let snap = app.store.snapshot(id).await?.snapshot;
+    if snap.kind != SnapshotKind::MemoryAndDisk {
+        return Err(ApiError::new(
+            ErrorCode::InvalidRequest,
+            "a memory and disk checkpoint is required",
+        )
+        .into());
+    }
+    let mut target = app.store.sandbox(snap.source_sandbox_id).await?.request;
+    target
+        .metadata
+        .insert(MEMORY_FORK_METADATA.into(), MEMORY_FORK_VERSION.into());
+    if let Some(ttl) = options.ttl_seconds {
+        target.ttl_seconds = ttl;
+    }
+    let key = fingerprint(&("fork-memory-v1", id, idempotency_key(&headers)?))?;
+    headers.insert(
+        "idempotency-key",
+        HeaderValue::from_str(&key)
+            .map_err(|_| ApiError::new(ErrorCode::Internal, "invalid fork key"))?,
+    );
+    admit(app, id, headers, RestoreSnapshot { target }).await
+}
+
+async fn admit(
+    app: AppState,
+    id: Uuid,
+    headers: HeaderMap,
+    request: RestoreSnapshot,
+) -> Result<(StatusCode, Json<SnapshotRestored>), HttpError> {
     let key = idempotency_key(&headers)?;
     if let Some(previous) = app.store.prior_restoration(id, &request, key).await? {
         return Ok((

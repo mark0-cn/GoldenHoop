@@ -56,6 +56,7 @@ struct App {
     desktop_browser: Option<Arc<crate::desktop_grants::DesktopBrowserAuth>>,
     worker_client: reqwest::Client,
     previews: previews::Links,
+    live: crate::interactive::Hub,
     session_sockets: Arc<tokio::sync::Semaphore>,
     desktop_sockets: Arc<tokio::sync::Semaphore>,
     context_streams: Arc<tokio::sync::Semaphore>,
@@ -130,6 +131,7 @@ pub fn router_with_desktop_mode(
         desktop_browser,
         worker_client,
         previews: previews::Links::default(),
+        live: crate::interactive::Hub::loopback(),
         session_sockets: Arc::new(tokio::sync::Semaphore::new(64)),
         desktop_sockets: Arc::new(tokio::sync::Semaphore::new(16)),
         context_streams: Arc::new(tokio::sync::Semaphore::new(16)),
@@ -266,6 +268,7 @@ pub fn router_with_desktop_mode(
             post(snapshots::create).layer(DefaultBodyLimit::max(8192)),
         )
         .route("/v1/snapshots", get(snapshots::list))
+        .route("/v1/snapshots/{id}/fork", post(snapshots::fork_memory))
         .route(
             "/v1/snapshots/{id}/restore",
             post(snapshots::restore).layer(DefaultBodyLimit::max(64 * 1024)),
@@ -296,6 +299,14 @@ pub fn router_with_desktop_mode(
             put(file_stream::resumable::part).delete(file_stream::resumable::cancel),
         )
         .route("/v1/sandboxes/{id}/preview", post(preview))
+        .route(
+            "/v1/sandboxes/{id}/interactive-previews",
+            get(previews::apps).post(previews::open_app),
+        )
+        .route(
+            "/v1/sandboxes/{id}/interactive-previews/{link}",
+            axum::routing::delete(previews::close_app),
+        )
         .route(
             "/v1/sandboxes/{id}/preview-links",
             get(previews::list).post(previews::issue),
@@ -453,6 +464,9 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
         previews::list,
         previews::revoke,
         previews::view,
+        previews::open_app,
+        previews::apps,
+        previews::close_app,
         write_file,
         read_file,
         file_stream::upload,
@@ -502,6 +516,7 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
         snapshots::create,
         snapshots::list,
         snapshots::restore,
+        snapshots::fork_memory,
         snapshots::restoration,
         snapshots::inspect,
         snapshots::delete,

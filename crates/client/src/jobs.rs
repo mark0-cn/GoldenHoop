@@ -121,6 +121,46 @@ impl Client {
         Ok(j)
     }
 
+    /// Open a live app in a new browser origin. Treat the URL as a secret.
+    pub async fn open_interactive_preview(
+        &self,
+        sandbox: Uuid,
+        port: u16,
+        ttl_seconds: u32,
+    ) -> Result<InteractivePreview> {
+        Self::json(
+            self.send(
+                Method::POST,
+                &format!("v1/sandboxes/{sandbox}/interactive-previews"),
+                Some(serde_json::json!({"port":port,"ttl_seconds":ttl_seconds})),
+                None,
+            )
+            .await?,
+        )
+        .await
+    }
+    pub async fn interactive_previews(&self, sandbox: Uuid) -> Result<Vec<PreviewAccess>> {
+        Self::json(
+            self.send(
+                Method::GET,
+                &format!("v1/sandboxes/{sandbox}/interactive-previews"),
+                None,
+                None,
+            )
+            .await?,
+        )
+        .await
+    }
+    pub async fn close_interactive_preview(&self, sandbox: Uuid, id: Uuid) -> Result<()> {
+        self.send(
+            Method::DELETE,
+            &format!("v1/sandboxes/{sandbox}/interactive-previews/{id}"),
+            None,
+            None,
+        )
+        .await?;
+        Ok(())
+    }
     /// Return a temporary URL relative to the service root. Keep it private.
     pub async fn preview_link(
         &self,

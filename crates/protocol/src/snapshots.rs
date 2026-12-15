@@ -82,3 +82,24 @@ pub struct SnapshotRestored {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub volumes: Vec<VolumeMount>,
 }
+
+/// Explicit privileged request for another independent continuation of a retired, isolated guest.
+pub const MEMORY_FORK_METADATA: &str = "goldenhoop.memory_fork";
+pub const MEMORY_FORK_VERSION: &str = "private-v1";
+
+/// Only an explicit fork may share immutable RAM pages. The default restore remains single-use.
+pub fn memory_fork(request: &crate::CreateSandbox) -> bool {
+    request
+        .metadata
+        .get(MEMORY_FORK_METADATA)
+        .is_some_and(|v| v == MEMORY_FORK_VERSION)
+}
+
+/// A privileged copy of a retired, offline guest. Application secrets and in-memory
+/// application state are duplicated. Confirm that this source is suitable for reuse.
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ForkMemorySnapshot {
+    pub acknowledge_private_state: bool,
+    pub ttl_seconds: Option<u64>,
+}

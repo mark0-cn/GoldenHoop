@@ -294,10 +294,12 @@ impl Store {
                 "workspace has no ready memory snapshot with confirmed source collection",
             ));
         }
+        let mut target = c.request;
+        target.metadata.remove(MEMORY_FORK_METADATA);
         Ok(Some(DesktopResumePlan {
             source_id: c.state.sandbox_id,
             snapshot_id: c.snapshot.ok_or_else(internal)?,
-            request: RestoreSnapshot { target: c.request },
+            request: RestoreSnapshot { target },
             idempotency_key: format!("{RESUME}{}", c.nonce),
         }))
     }
@@ -419,6 +421,15 @@ pub(crate) async fn admitted_restore(
             Ok(())
         };
     };
+    if memory_fork(&request.target) {
+        let DbFlag(active)=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM desktop_workspace_generations g WHERE g.hibernate_snapshot_id=$1 AND g.resume_sandbox_id IS NULL AND g.discard_operation_id IS NULL AND NOT EXISTS(SELECT 1 FROM desktop_workspace_generations n WHERE n.workspace_id=g.workspace_id AND n.generation>g.generation))")
+            .bind(snapshot.to_string()).fetch_one(&mut **tx).await.map_err(db)?;
+        if !active || key.starts_with(PRIVATE_PREFIX) {
+            return Err(stale());
+        }
+        // A branch does not advance the original desktop's generation or steal its resume nonce.
+        return Ok(());
+    }
     let nonce: &str = r.try_get("lifecycle_nonce").map_err(db)?;
     if key.strip_prefix(RESUME) != Some(nonce) {
         return Err(ApiError::new(
@@ -426,7 +437,8 @@ pub(crate) async fn admitted_restore(
             "restore a hibernated desktop through its workspace",
         ));
     }
-    let source = isolated::source(tx, uuid(r.try_get("sandbox_id").map_err(db)?)?).await?;
+    let mut source = isolated::source(tx, uuid(r.try_get("sandbox_id").map_err(db)?)?).await?;
+    source.request.metadata.remove(MEMORY_FORK_METADATA);
     if encode(&request.target)? != encode(&source.request)?
         || source.sandbox.state != SandboxState::Terminated
         || source.sandbox.cleanup != CleanupState::Complete
@@ -492,6 +504,21 @@ pub(crate) async fn restore_active(
     tx: &mut MetadataTx<'_>,
     r: &StoredRestoration,
 ) -> Result<(), ApiError> {
+    if r.target
+        .metadata
+        .get(MEMORY_FORK_METADATA)
+        .is_some_and(|s| s == MEMORY_FORK_VERSION)
+    {
+        // Only a previously enrolled desktop can confer desktop identity on a new branch.
+        sqlx::query("INSERT INTO desktop_workspace_generations(workspace_id,generation,sandbox_id,lifecycle_nonce)
+            SELECT $1,1,$1,$2 WHERE EXISTS (SELECT 1 FROM desktop_workspace_generations g
+              JOIN snapshot_restorations r ON r.snapshot_id=g.hibernate_snapshot_id
+              WHERE g.hibernate_snapshot_id=$3 AND r.target_id=$1 AND r.forked=1 AND r.active=1 AND r.collected=0)
+            ON CONFLICT(workspace_id,generation) DO NOTHING")
+            .bind(r.target.id.to_string()).bind(Uuid::new_v4().to_string()).bind(r.snapshot_id.to_string())
+            .execute(&mut **tx).await.map_err(db)?;
+        return Ok(());
+    }
     let generation_row = sqlx::query(
         "SELECT workspace_id,generation,sandbox_id FROM desktop_workspace_generations WHERE hibernate_snapshot_id=$1 AND resume_sandbox_id=$2",
     )

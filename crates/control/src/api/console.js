@@ -273,7 +273,7 @@ async function collection(path) {
   return items;
 }
 
-async function operation(op) {
+async function operation(op, timeoutMs) {
   const id = uuid(op.id);
   return until(async () => {
     const current = await request("v1/operations/" + id);
@@ -282,7 +282,7 @@ async function operation(op) {
     if (current.error?.message?.includes("capacity is reserved")) throw new Error("运行环境容量已占用。请检查运行中的沙箱、云电脑和预热池。");
     check(["pending","running"].includes(current.state), current.error?.message || "操作失败 · " + id);
     return null;
-  });
+  },timeoutMs);
 }
 
 async function complete(message, origin) {
@@ -507,7 +507,14 @@ function sandboxActions(box) {
 async function previewServices(box) {
   const stillHere=panels.guard();
   const url=boxPath(box.id)+"/preview-links";
-  const [response,issued]=await Promise.all([post(boxPath(box.id)+"/preview",{action:"ports"}),request(url)]);
+  const apps=boxPath(box.id)+"/interactive-previews";
+  const [response,issued,sessions]=await Promise.all([post(boxPath(box.id)+"/preview",{action:"ports"}),request(url),
+    request(apps).catch(e=>{if([403,404,405].includes(e.status))return null;throw e;})]);
+  const appRow=l=>{
+    const item=group("row",element("small","交互应用 · 端口 "+l.port+" · 有效至 "+date(l.expires_at)),
+      button("关闭预览",async()=>{await remove(apps+"/"+uuid(l.id));item.remove();notice("已关闭交互预览，沙箱里的应用仍在运行。");},"danger"));
+    return item;
+  };
   check(response.kind === "ports" && Array.isArray(response.ports),"当前 Agent 未提供服务预览。");
   const names = {3000:"Web",5173:"Vite",8000:"HTTP",8080:"HTTP",8888:"Jupyter"};
   const rows = response.ports.map(port => {
@@ -532,8 +539,31 @@ async function previewServices(box) {
         if(win)win.location.replace(url.href);
         notice(win?"已打开只读预览":"弹窗被阻止，请复制临时链接。");
       } catch(e) {win?.close();throw e;}
+    });
+    const launch=button("打开应用",async()=>{
+      const active=panels.guard();
+      const win=window.open("about:blank","_blank");
+      check(win,"浏览器拦截了新标签页，请允许弹窗后重试。");
+      win.opener=null;
+      let grant;
+      try {
+        grant=await post(apps,{port,ttl_seconds:600});
+        const address=new URL(grant.url);
+        const loopback=["localhost","127.0.0.1"].includes(root.hostname)&&address.hostname==="127.0.0.1";
+        check(address.protocol===root.protocol && (address.hostname===root.hostname||loopback) &&
+          address.origin!==root.origin && Number(address.port)>=1024 && !address.username && !address.password &&
+          address.pathname==="/_goldenhoop/open" && /^#[a-f0-9]{64}$/.test(address.hash),"预览地址无效。");
+        if(!active()||win.closed){win.close();await remove(apps+"/"+uuid(grant.id));return;}
+        win.location.replace(address.href);
+        links.append(appRow(grant));
+        notice("应用已在新标签页打开，10 分钟内可随时关闭。");
+      } catch(e) {
+        win.close();
+        if(grant)await remove(apps+"/"+uuid(grant.id)).catch(()=>{});
+        throw e;
+      }
     },"primary");
-    return [names[port] || "TCP",String(port),group("",open,links),
+    return [names[port] || "TCP",String(port),group("actions",...(sessions?[launch]:[]),open,links),
       button("复制本地预览命令",async () => {await navigator.clipboard.writeText(command);notice("已复制");})];
   });
   if (!stillHere()) return;
@@ -541,8 +571,8 @@ async function previewServices(box) {
     const item=group("row",element("small","端口 "+l.port+" · 有效至 "+date(l.expires_at)),button("撤销链接",async()=>{await remove(url+"/"+uuid(l.id));item.remove();notice("预览链接已撤销");},"danger"));
     return item;
   });
-  openPanel("工作区服务",element("small","可直接打开 HTTP 服务的只读首页。临时链接最长 10 分钟，持有者可查看首页。需要 JavaScript 和 WebSocket 时，在本机运行预览命令。"),
-    table(["常用服务","监听端口","只读预览","交互预览"],rows,"未发现工作负载用户的监听端口。"),...prior);
+  openPanel("工作区服务",element("small","打开应用可操作网页、提交表单和使用 WebSocket。只读首页不执行脚本。授权最长 10 分钟，关闭预览会断开连接。"),
+    table(["常用服务","监听端口","浏览器预览","本地命令"],rows,"未发现工作负载用户的监听端口。"),...(sessions||[]).map(appRow),...prior);
 }
 
 async function timeline(sandbox, profileId = "local-firecracker") {
@@ -1242,6 +1272,33 @@ async function clone(snapshot, count=1, replay=key()) {
   await complete("独立根磁盘沙箱已启动 · " + ids.join(", "),origin);
 }
 
+function memoryCopies(snapshot) {
+  const count=field("副本数量","2","number",{min:1,max:16,step:1});
+  const replay=key(), ids=[];
+  const progress=element("small");
+  progress.setAttribute("role","status");
+  openPanel("从内存快照创建副本",form([count,
+    element("p","副本会从休眠时的程序状态继续运行。每台有独立的可写磁盘和 10 分钟有效期，原云电脑仍可恢复。"),
+    element("small","副本也会继承内存里的登录状态、密钥和待执行任务。请只复制可信且允许重复执行的工作。"),progress],
+    "确认并创建副本",async()=>{
+      const total=count.input.valueAsNumber, origin=panels.current();
+      check(Number.isInteger(total)&&total>=1&&total<=16,"请填写 1 到 16 的整数。");
+      count.input.readOnly=true;
+      while(ids.length < total && origin===panels.current()) {
+        const index=ids.length;
+        progress.textContent="正在启动第 "+(index+1)+" 台，共 "+total+" 台。"+(index?"已启动 "+ids.map(short).join("、"):"");
+        const result=await post("v1/snapshots/"+uuid(snapshot.id)+"/fork",
+          {acknowledge_private_state:true,ttl_seconds:600},replay+"-"+index);
+        const sid=uuid(result.sandbox.id);
+        check(result.operation.resource_id===sid,"副本启动记录不匹配。");
+        await operation(result.operation,desktopTransitionMs);
+        check((await request(boxPath(sid))).state==="running","副本尚未运行，请在沙箱列表中查看。");
+        ids.push(sid);
+      }
+      await complete("已启动 "+ids.length+" 个内存副本 · "+ids.map(short).join("、"),origin);
+    }));
+}
+
 function branches(snapshot) {
   const count = field("独立分支数","2","number",{min:1,max:16});
   const replay = key();
@@ -1278,7 +1335,7 @@ async function snapshots() {
     }):[]
   ]);
   return snapshotView(items,workspaces,{button,openPanel,copyButton,request,desktopAction,clone,
-    branches,removeSnapshot,capture,sources:{desktop,roots:boxes.filter(b=>b.state==="running" && capable(b,"rootfs_snapshot"))}});
+    branches,memoryCopies,removeSnapshot,capture,sources:{desktop,roots:boxes.filter(b=>b.state==="running" && capable(b,"rootfs_snapshot"))}});
 }
 
 const environmentNames = {

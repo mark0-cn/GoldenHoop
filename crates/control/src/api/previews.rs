@@ -358,3 +358,76 @@ mod tests {
         );
     }
 }
+
+struct LiveApp {
+    app: std::sync::Weak<App>,
+    sandbox: Uuid,
+    owner: Principal,
+}
+#[async_trait::async_trait]
+impl crate::interactive::Backend for LiveApp {
+    async fn valid(&self) -> bool {
+        let Some(app) = self.app.upgrade() else {
+            return false;
+        };
+        self.owner.check(&app.store).await.is_ok()
+            && app
+                .store
+                .authorize_work(self.sandbox, Capability::Commands)
+                .await
+                .is_ok()
+    }
+    async fn rpc(&self, req: PreviewRequest) -> Result<PreviewResponse, ApiError> {
+        let app = self.app.upgrade().ok_or_else(unavailable)?;
+        rpc(&app, self.sandbox, req).await
+    }
+}
+#[utoipa::path(post,path="/v1/sandboxes/{id}/interactive-previews",operation_id="openInteractivePreview",tag="optional",
+ params(("id"=Uuid,Path)),request_body=CreatePreviewLink,
+ responses((status=201,description="Single-use browser entry point, returned once",body=InteractivePreview),
+ (status="default",description="Unavailable",body=ApiError)))]
+pub(super) async fn open_app(
+    State(app): State<AppState>,
+    Extension(owner): Extension<Principal>,
+    ApiPath(sandbox): ApiPath<Uuid>,
+    ApiJson(spec): ApiJson<CreatePreviewLink>,
+) -> Result<(StatusCode, Json<InteractivePreview>), HttpError> {
+    owner.require(KeyPermission::Execute)?;
+    let mut end = app.store.sandbox(sandbox).await?.sandbox.expires_at;
+    if let Some(key) = &owner.key {
+        end = end.min(key.expires_at)
+    }
+    let key = owner.key.as_ref().map(|k| k.id);
+    let backend = Arc::new(LiveApp {
+        app: Arc::downgrade(&app),
+        sandbox,
+        owner,
+    });
+    Ok((
+        StatusCode::CREATED,
+        Json(app.live.issue(sandbox, key, end, spec, backend).await?),
+    ))
+}
+#[utoipa::path(get,path="/v1/sandboxes/{id}/interactive-previews",operation_id="listInteractivePreviews",tag="optional",
+ params(("id"=Uuid,Path)),responses((status=200,description="Open apps, excluding browser secrets",body=[PreviewAccess]),
+ (status="default",description="Unavailable",body=ApiError)))]
+pub(super) async fn apps(
+    State(app): State<AppState>,
+    Extension(owner): Extension<Principal>,
+    ApiPath(sid): ApiPath<Uuid>,
+) -> Result<Json<Vec<PreviewAccess>>, HttpError> {
+    owner.require(KeyPermission::Execute)?;
+    Ok(Json(app.live.list(sid, owner.key.map(|k| k.id))?))
+}
+#[utoipa::path(delete,path="/v1/sandboxes/{id}/interactive-previews/{link}",operation_id="closeInteractivePreview",tag="optional",
+ params(("id"=Uuid,Path),("link"=Uuid,Path)),responses((status=204,description="Listener and streams closed"),
+ (status="default",description="Unavailable",body=ApiError)))]
+pub(super) async fn close_app(
+    State(app): State<AppState>,
+    Extension(owner): Extension<Principal>,
+    ApiPath((sid, id)): ApiPath<(Uuid, Uuid)>,
+) -> Result<StatusCode, HttpError> {
+    owner.require(KeyPermission::Execute)?;
+    app.live.revoke(sid, owner.key.map(|k| k.id), id)?;
+    Ok(StatusCode::NO_CONTENT)
+}

@@ -285,7 +285,7 @@ async fn reserve(
 }
 
 /// Latest SQLite metadata format written by this build.
-pub const SQLITE_SCHEMA_VERSION: u32 = 33;
+pub const SQLITE_SCHEMA_VERSION: u32 = 34;
 
 impl Store {
     pub async fn open(path: &Path) -> Result<Self, ApiError> {
@@ -621,6 +621,7 @@ impl Store {
             (31, include_str!("schema-v31.sql")),
             (32, include_str!("schema-v32.sql")),
             (33, include_str!("schema-v33.sql")),
+            (34, include_str!("schema-v34.sql")),
         ];
         for (target, migration) in migrations {
             if version < target {

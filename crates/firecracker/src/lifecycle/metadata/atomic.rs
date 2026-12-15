@@ -4,7 +4,7 @@ use super::super::*;
 use std::{ffi::CString, sync::OnceLock, time::Duration};
 
 const ATTRIBUTE: &[u8] = b"user.goldenhoop.metadata.v1\0";
-const LIMIT: usize = 65536;
+const LIMIT: usize = super::CAPTURE_RECORD_LIMIT;
 const RECEIPT_LIMIT: usize = 4096;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -566,7 +566,13 @@ pub(super) fn write_observed(
     replace: bool,
     observe: impl Fn(&str),
 ) -> Result<()> {
-    if bytes.len() > LIMIT {
+    if bytes.len()
+        > super::json_limit(
+            path.file_name()
+                .and_then(|v| v.to_str())
+                .unwrap_or_default(),
+        )
+    {
         return Err(invalid("private metadata exceeds limit").into());
     }
     let parent = Parent::open(

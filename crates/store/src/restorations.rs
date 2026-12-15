@@ -273,8 +273,32 @@ impl Store {
                 "memory restoration requires Ready content and positive original source collection",
             ));
         }
+        let fork = memory_fork(&request.target);
+        if fork {
+            let crate::DbFlag(credentials) = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM credential_bindings WHERE sandbox_id=$1)",
+            )
+            .bind(source.sandbox.id.to_string())
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db)?;
+            if credentials
+                || source.request.network != NetworkPolicy::default()
+                || !source.request.volumes.is_empty()
+                || source.request.gpu_count.is_some()
+                || source.request.child_budget.is_some()
+                || !request.target.volumes.is_empty()
+                || request.target.gpu_count.is_some()
+                || profile.id != "local-firecracker"
+            {
+                return Err(ApiError::new(
+                    ErrorCode::UnsupportedCapability,
+                    "forking requires an offline native guest without credentials, volumes, child reservations or GPUs",
+                ));
+            }
+        }
         let crate::DbFlag(exists) = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM snapshot_restorations WHERE snapshot_id=$1)",
+            "SELECT EXISTS(SELECT 1 FROM snapshot_restorations WHERE snapshot_id=$1 AND forked=0)",
         )
         .bind(snapshot.to_string())
         .fetch_one(&mut *tx)
@@ -329,7 +353,7 @@ impl Store {
             .execute(&mut *tx)
             .await
             .map_err(db)?;
-        sqlx::query("INSERT INTO snapshot_restorations(snapshot_id,target_id,operation_id,target_payload) VALUES($1,$2,$3,$4)").bind(snapshot.to_string()).bind(target.to_string()).bind(created.operation.id.to_string()).bind(encode(&created.sandbox)?).execute(&mut *tx).await.map_err(db)?;
+        sqlx::query("INSERT INTO snapshot_restorations(snapshot_id,target_id,operation_id,target_payload,forked) VALUES($1,$2,$3,$4,$5)").bind(snapshot.to_string()).bind(target.to_string()).bind(created.operation.id.to_string()).bind(encode(&created.sandbox)?).bind(i64::from(fork)).execute(&mut *tx).await.map_err(db)?;
         let candidates=sqlx::query("SELECT c.*,b.agent_id,b.agent_sandbox_id,b.event_offset FROM snapshot_execution_candidates c LEFT JOIN restored_execution_bindings b ON b.execution_id=c.source_execution_id WHERE c.snapshot_id=$1 ORDER BY c.source_execution_id").bind(snapshot.to_string()).fetch_all(&mut *tx).await.map_err(db)?;
         for value in candidates {
             let previous: Execution = decode(value.try_get("payload").map_err(db)?)?;

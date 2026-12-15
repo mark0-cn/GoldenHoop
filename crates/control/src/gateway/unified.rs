@@ -3,6 +3,7 @@
 //! owner. A missing or ambiguous lookup must never trigger a second write.
 mod activity;
 mod keys;
+mod live;
 mod scheduling;
 use super::*;
 use goldenhoop_control::http::BearerAuth;
@@ -611,6 +612,11 @@ impl Unified {
                 .ok_or(FORBIDDEN)
         };
         let desktop = || instance(Kind::Desktop);
+        if let ["v1", "sandboxes", id, "interactive-previews", rest @ ..] = parts.as_slice() {
+            return self
+                .preview_app(config.live.as_ref().ok_or(UNAVAILABLE)?, req, id, rest)
+                .await;
+        }
         if get && path == "/healthz" {
             return Ok(Json(self.inventory(config).await?).into_response());
         }

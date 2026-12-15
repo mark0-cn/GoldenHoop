@@ -47,6 +47,8 @@ struct Config {
     instances: Vec<Instance>,
     #[serde(default)]
     unified: Option<unified::Unified>,
+    #[serde(skip)]
+    live: Option<goldenhoop_control::interactive::Hub>,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
@@ -157,6 +159,23 @@ impl Config {
         limit: Arc<Semaphore>,
     ) -> Result<Response, StatusCode> {
         self.check(&req)?;
+        // Cookies are shared across ports. Strip only preview credentials.
+        if req.headers().contains_key(header::COOKIE) {
+            let mut values = Vec::new();
+            for v in req.headers().get_all(header::COOKIE) {
+                for part in v.to_str().map_err(|_| FORBIDDEN)?.split(';').map(str::trim) {
+                    if !part.starts_with("__Host-ghlive-") {
+                        values.push(part)
+                    }
+                }
+            }
+            let rest = values.join("; ");
+            req.headers_mut().remove(header::COOKIE);
+            if !rest.is_empty() {
+                req.headers_mut()
+                    .insert(header::COOKIE, rest.parse().map_err(|_| FORBIDDEN)?);
+            }
+        }
         let path = req.uri().path().to_owned();
         if let Some(group) = &self.unified
             && !path.starts_with("/i/")
@@ -490,6 +509,12 @@ pub(super) async fn run(
         .map_err(|_| "invalid protected gateway configuration")?;
     config.validate()?;
     let acceptor = tls(cert, key)?;
+    let clients = config.clients.clone();
+    config.live = Some(goldenhoop_control::interactive::Hub::new(
+        *config.bind.ip(),
+        Some(acceptor.clone()),
+        move |ip| clients.iter().any(|net| net.contains(&ip)),
+    ));
     if check {
         return Ok(());
     }
@@ -568,6 +593,7 @@ mod tests {
             bind: "192.168.3.2:443".parse().unwrap(),
             clients: vec!["10.2.3.4/32".parse().unwrap()],
             unified: None,
+            live: None,
             instances: vec![Instance {
                 port: 17892,
                 kind: Kind::Desktop,

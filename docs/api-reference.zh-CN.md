@@ -79,6 +79,9 @@
 | DELETE | /v1/sandboxes/{id}/files/upload | cancelFileUpload | — | — | 204 — |
 | GET | /v1/sandboxes/{id}/handoff | getHandoff | — | — | 200 Handoff |
 | POST | /v1/sandboxes/{id}/handoff | setHandoff | ChangeHandoff | 必填 | 200 Handoff |
+| GET | /v1/sandboxes/{id}/interactive-previews | listInteractivePreviews | — | — | 200 PreviewAccess[] |
+| POST | /v1/sandboxes/{id}/interactive-previews | openInteractivePreview | CreatePreviewLink | — | 201 InteractivePreview |
+| DELETE | /v1/sandboxes/{id}/interactive-previews/{link} | closeInteractivePreview | — | — | 204 — |
 | GET | /v1/sandboxes/{id}/isolated-sessions | isolatedList | — | — | 200 SandboxPage |
 | POST | /v1/sandboxes/{id}/isolated-sessions | isolatedCreate | CreateIsolatedSession | 必填 | 202 IsolatedSessionCreated |
 | GET | /v1/sandboxes/{id}/jobs | listSandboxJobs | — | — | 200 JobPage |
@@ -108,6 +111,7 @@
 | GET | /v1/snapshots | snapshotsList | — | — | 200 SnapshotPage |
 | GET | /v1/snapshots/{id} | snapshotsInspect | — | — | 200 Snapshot |
 | DELETE | /v1/snapshots/{id} | snapshotsDelete | — | 必填 | 202 Operation |
+| POST | /v1/snapshots/{id}/fork | forkMemorySnapshot | ForkMemorySnapshot | 必填 | 202 SnapshotRestored |
 | POST | /v1/snapshots/{id}/restore | snapshotsRestore | RestoreSnapshot | 必填 | 202 SnapshotRestored |
 | GET | /v1/templates | templatesList | — | — | 200 TemplatePage |
 | POST | /v1/templates | templatesCreate | CreateTemplate | 必填 | 201 TemplateCreated |

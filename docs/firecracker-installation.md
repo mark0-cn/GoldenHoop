@@ -109,7 +109,7 @@ record and retained data stay in place.
 
 For large artifacts on one filesystem supporting `FICLONE`, image preparation, snapshot storage and recovery can clone data extents into independent files. Writes allocate private changed blocks. Across filesystems or without reflink support, the verified streaming copy preserves zero ranges as sparse holes. Both paths check length and SHA-256.
 
-Firecracker uses a private file mapping to fault in guest RAM on demand. Verification still runs before resuming the guest. Original source collection and single-use restoration remain mandatory. Budgets use logical sizes, so allow space for later writes even when the initial physical footprint is small.
+Firecracker uses a private file mapping to fault in guest RAM on demand. Verification still runs before resuming the guest. Collect the source before restoring. The original continuation remains single-use. Administrators may first [create independent copies](public-snapshot-restoration.md#create-independent-memory-copies). Budgets use logical sizes, so allow space for later writes even when the initial physical footprint is small.
 
 ## Plan a dedicated desktop restart or handoff
 

@@ -165,6 +165,7 @@ impl NativeEngine {
             },
             expected_source: request.expected_source.clone(),
             intent: RestoreIntent {
+                fork: goldenhoop_protocol::memory_fork(&request.request),
                 reference: request.reference.clone(),
                 runtime: manifest.runtime,
                 rootfs_origin: manifest.rootfs_origin,

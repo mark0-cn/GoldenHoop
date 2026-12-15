@@ -627,6 +627,7 @@ fn unmarked_store_and_replaced_quota_inode_never_gain_ownership() {
 fn continuation(f: &Fixture) -> RestoreIntent {
     let generation = Uuid::new_v4();
     RestoreIntent {
+        fork: false,
         reference: f.manifest.reference().unwrap(),
         runtime: f.manifest.runtime.clone(),
         rootfs_origin: f.manifest.rootfs_origin.clone(),
@@ -1161,4 +1162,44 @@ fn real_continuation_owner_sigkill_never_mints_a_second_target_and_releases_only
     store.collect(f.cfg.capture).unwrap();
     assert_eq!(store.reserved_bytes().unwrap(), 0);
     f.close();
+}
+
+#[test]
+fn two_forks_protect_content_and_reserve_capacity_separately() {
+    // SAFETY: geteuid takes no arguments and only reads the process identity.
+    if unsafe { libc::geteuid() } != 0 {
+        return;
+    }
+    let mut f = Fixture::new();
+    let mut store = f.store();
+    f.publish(&store);
+    let mut a = continuation(&f);
+    let mut b = continuation(&f);
+    a.fork = true;
+    b.fork = true;
+    b.destination = Destination::observe(&f.directory.path().join("other"), b.generation).unwrap();
+    f.writer.stop();
+    f.collect_source();
+    let base = store.reserved_bytes().unwrap();
+    let extra = f.intent.disk_bytes + f.intent.resources.memory_bytes + MAX_CHECKPOINT_STATE_BYTES;
+    store.policy.max_bytes = base + extra;
+    let RestoreAdmission::Granted(mut first) = store.claim_restore(a.clone()).unwrap() else {
+        panic!()
+    };
+    assert!(store.claim_restore(b.clone()).is_err());
+    assert_eq!(store.reserved_bytes().unwrap(), base + extra);
+    store.policy.max_bytes += extra;
+    let RestoreAdmission::Granted(second) = store.claim_restore(b.clone()).unwrap() else {
+        panic!()
+    };
+    assert_eq!(store.reserved_bytes().unwrap(), base + 2 * extra);
+    assert!(matches!(
+        store.claim_restore(a.clone()).unwrap(),
+        RestoreAdmission::Existing(_)
+    ));
+    assert!(store.require_fresh_native_target(&a.reference).is_ok());
+    while_reader_holds(&store, || first.fail("test terminal receipt"));
+    drop((first, second));
+    assert!(store.collect(f.cfg.capture).is_err());
+    assert_eq!(store.inspect(f.cfg.capture).unwrap()["fork_count"], 2);
 }

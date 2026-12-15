@@ -100,6 +100,7 @@ fn binding(
         )),
         prepared_boot: Some(cfg.memory_prepared_boot().unwrap()),
         intent: RestoreIntent {
+            fork: false,
             reference: manifest.reference().unwrap(),
             runtime: manifest.runtime.clone(),
             rootfs_origin: manifest.rootfs_origin.clone(),

@@ -166,6 +166,11 @@ class FileData(TypedDict):
 FileKind: TypeAlias = Literal["file", "directory", "symlink", "other"]
 
 
+class ForkMemorySnapshot(TypedDict):
+    acknowledge_private_state: bool
+    ttl_seconds: NotRequired[int | None]
+
+
 class Handoff(TypedDict):
     active: bool
     revision: int
@@ -199,6 +204,12 @@ class QuotaResources(TypedDict):
     memory_bytes: int
     pids: int
     sandboxes: int
+
+
+class InteractivePreview(TypedDict):
+    expires_at: str
+    id: str
+    url: str
 
 Isolation: TypeAlias = Literal["oci", "gvisor", "kata", "firecracker"]
 

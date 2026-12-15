@@ -165,7 +165,7 @@ Rust 的 `desktop.browser()` 和 TypeScript 的 `desktop.browser()` 提供相同
 
 ## 在自己的电脑上预览沙箱里的网页
 
-在本机容器或支持预览的 Kubernetes gVisor、Kata 沙箱里启动 HTTP 服务。可以直接在「服务预览」里打开只读首页或复制最长十分钟的临时链接。链接仅加载根路径的 UTF-8 文本或 HTML，上限 2 MiB，禁用页面脚本与外部资源。不要公开链接，用完后撤销。需要交互时使用下方命令。打开控制台的 **更多 → 服务预览**，或在自己的电脑上运行 `goldenhoop preview "$SANDBOX"`。将 `SANDBOX` 设为对应的沙箱 ID，命令会列出沙箱用户正在监听的端口。
+在本机容器或支持预览的 Kubernetes gVisor、Kata 沙箱里启动 HTTP 服务。可以直接在「服务预览」里打开只读首页或复制最长十分钟的临时链接。链接仅加载根路径的 UTF-8 文本或 HTML，上限 2 MiB，禁用页面脚本与外部资源。不要公开链接，用完后撤销。要操作网页，点击 **更多 → 服务预览 → 打开应用**。浏览器会在独立地址加载脚本和样式，支持表单、应用会话和 WebSocket。点击 **关闭预览** 可以断开连接，应用继续运行。一次性入口请勿外发。HTTPS 网关会在同一 IP 上临时分配一个端口，沿用控制台的访问白名单。直接调用回环 API 时，浏览器须位于 API 主机。网络只开放控制台端口时，可用下面的本地命令。打开控制台的 **更多 → 服务预览**，或在自己的电脑上运行 `goldenhoop preview "$SANDBOX"`。将 `SANDBOX` 设为对应的沙箱 ID，命令会列出沙箱用户正在监听的端口。
 
 假设服务在 5173 端口运行，执行 `goldenhoop preview "$SANDBOX" --port 5173 --seconds 600`。在同一台电脑上，用 Edge 或 Chrome 打开命令返回的临时地址。预览支持 HTTP 和 WebSocket。按 Ctrl+C 可提前结束。沙箱终止、权限失效或链接到期时，预览也会结束。
 
@@ -177,7 +177,7 @@ Rust 的 `desktop.browser()` 和 TypeScript 的 `desktop.browser()` 提供相同
 
 把 `SNAPSHOT` 设为[已就绪的根磁盘快照](public-snapshot-api.zh-CN.md) ID，执行 `goldenhoop fork "$SNAPSHOT" --count 3 --key experiment-17`。这会启动三个独立沙箱，每个有效期 600 秒。为每组新试验换一个请求键。同一组中途断线时，沿用原来的键重试。
 
-逐个检查返回的沙箱 ID 和错误信息。试验完成后，用 `goldenhoop delete ID` 逐个释放沙箱。Python、Rust 和 TypeScript 都可以用 `client.fork(snapshot, target, key)` 每次启动一个副本。要保留正在运行的进程，请改用[只能恢复一次的内存快照](public-snapshot-restoration.zh-CN.md)。
+逐个检查返回的沙箱 ID 和错误信息。试验完成后，用 `goldenhoop delete ID` 逐个释放沙箱。Python、Rust 和 TypeScript 都可以用 `client.fork(snapshot, target, key)` 每次启动一个副本。要保留正在运行的进程，请改用[支持创建独立副本的内存快照](public-snapshot-restoration.zh-CN.md)。
 
 ## TypeScript
 

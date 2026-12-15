@@ -768,3 +768,79 @@ pub(super) async fn resume_races_discard(store: &Store) {
         }
     );
 }
+
+#[tokio::test]
+async fn simultaneous_memory_copies_leave_one_original_resume() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("copies.db")).await.unwrap();
+    let (id, snap, handle) = managed_capture(&store).await;
+    fully_hibernate(&store, id, snap, &handle).await;
+    let p = RuntimeProfile {
+        id: "local-firecracker".into(),
+        ..profile()
+    };
+    let plan = store
+        .desktop_resume_plan(id, NonZeroU64::MIN, &KeyResources::All)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut copy = plan.request.clone();
+    copy.target
+        .metadata
+        .insert(MEMORY_FORK_METADATA.into(), MEMORY_FORK_VERSION.into());
+    let (left, right) = tokio::join!(
+        store.create_restoration(&p, snap, &copy, "fork-a"),
+        store.create_restoration(&p, snap, &copy, "fork-b")
+    );
+    let a = left.unwrap().sandbox.id;
+    let b = right.unwrap().sandbox.id;
+    assert_ne!(a, b);
+    assert_eq!(
+        store
+            .create_restoration(&p, snap, &copy, "fork-b")
+            .await
+            .unwrap()
+            .sandbox
+            .id,
+        b
+    );
+    for sandbox_id in [a, b] {
+        let h = RuntimeHandle {
+            sandbox_id,
+            profile: p.id.clone(),
+            backend_ref: Uuid::new_v4().to_string(),
+        };
+        store.begin_restoration(sandbox_id).await.unwrap();
+        store.bind_restoration_handle(sandbox_id, &h).await.unwrap();
+        store.activate_restoration(sandbox_id, &h).await.unwrap();
+        let child = store
+            .scoped_desktop_state(sandbox_id, &KeyResources::All)
+            .await
+            .unwrap();
+        assert_eq!(child.phase, DesktopPhase::Active);
+        assert_eq!(child.workspace_id, sandbox_id);
+        assert_eq!(child.generation, NonZeroU64::MIN);
+    }
+    assert_eq!(
+        store
+            .scoped_desktop_state(id, &KeyResources::All)
+            .await
+            .unwrap()
+            .phase,
+        DesktopPhase::Hibernated
+    );
+    assert!(store.delete_snapshot(snap, "not-yet").await.is_err());
+    let parent = store
+        .create_restoration(&p, snap, &plan.request, &plan.idempotency_key)
+        .await
+        .unwrap()
+        .sandbox
+        .id;
+    assert!(![a, b, id].contains(&parent));
+    assert!(
+        store
+            .create_restoration(&p, snap, &copy, "fork-after-resume")
+            .await
+            .is_err()
+    );
+}

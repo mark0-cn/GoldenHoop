@@ -8,3 +8,6 @@
 - PUT v1/sandboxes/{id}/files 写入 {"path":"input.txt","data_base64":"aGk="}。GET v1/sandboxes/{id}/files?path=input.txt&max_bytes=1048576 下载。大文件使用 SDK 校验分块。
 - DELETE v1/sandboxes/{id} 后等待操作成功和 cleanup=complete。GET v1/workspaces/{id}/desktop-state 可确认桌面代次。
 - 各类结构化输入见 技能包中的 `openapi.json`。网关专用环境名、概览和审计入口需先查能力，不能把单实例路由当成无条件可用。
+
+交互应用使用 POST v1/sandboxes/{id}/interactive-previews，传入 port 和 ttl_seconds（1 到 600）。GET 同一路径列出授权，DELETE 同一路径加 /{link} 撤销授权并关闭连接。
+管理员确认后可在原机恢复之前 POST v1/snapshots/{id}/fork。请求体包含 acknowledge_private_state=true 和 ttl_seconds。原请求超时后使用相同幂等键查询，新增副本才换键。逐一轮询 operation.id 并核对 sandbox.id。
