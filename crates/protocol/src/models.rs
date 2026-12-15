@@ -692,3 +692,21 @@ impl SandboxOverview {
         Ok(())
     }
 }
+
+/// Use an empty request to observe the live mount. A target only changes the
+/// developer tmpfs ceiling, never the sandbox memory reservation or identity.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceResize {
+    #[serde(default)]
+    pub workspace_mib: Option<u32>,
+}
+
+/// The node measures the mounted filesystem independently of Kubernetes intent.
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct WorkspaceCapacity {
+    pub sandbox_id: Uuid,
+    pub workspace_mib: u32,
+    pub requested_mib: u32,
+    pub maximum_mib: u32,
+}

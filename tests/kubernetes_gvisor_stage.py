@@ -20,7 +20,7 @@ from kubernetes_postgres_contract import Contract, PUBLIC, SOURCE
 from kubernetes_bundle import Bundle
 
 
-NODE_IMAGE = "kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed"
+NODE_IMAGE = "kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5"
 GVISOR_SHA512 = "bd0c27a0ad9489d5df82bce740512311db01755e2bc5be66564bbdf8febddf8eec46881a1d02fc79f7b2d167b6a320dc7596259df4d20f2e8dcf36db2273e967"
 GVISOR_RELEASE = "release-20261123.2"
 RUNTIME_CONFIG = """
@@ -130,6 +130,8 @@ class KindFixture:
         cfg = self.root / "kind.yaml"
         cfg.write_text(f"""kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
+featureGates:
+  InPlacePodVerticalScalingMemoryBackedVolumes: true
 nodes:
   - role: control-plane
     extraPortMappings:

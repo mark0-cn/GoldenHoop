@@ -327,6 +327,57 @@ impl KubernetesDriver {
         })
     }
 
+    /// Request a monotonic size increase on the current released Pod. A pending
+    /// response must be polled with an empty request until the mount catches up.
+    pub async fn workspace_capacity(
+        &self,
+        handle: &RuntimeHandle,
+        desired: Option<u32>,
+    ) -> Result<goldenhoop_protocol::WorkspaceCapacity, ApiError> {
+        let row = self.require_handle(handle).await?;
+        if self.isolation != AllocationIsolation::Gvisor
+            || row.phase != DurablePhase::Bound
+            || row.stop_requested
+            || row.expires_at() <= Utc::now()
+        {
+            return Err(unavailable());
+        }
+        let live = self.journal.observe(row.key).await.map_err(journal_error)?;
+        let (uid, binding) = active(&live).ok_or_else(unavailable)?;
+        let observed = self
+            .router
+            .workspace_mib(&live.receipt, uid, binding)
+            .await
+            .map_err(|_| {
+                ApiError::new(
+                    ErrorCode::UnsupportedCapability,
+                    "original node workspace mount is unverified",
+                )
+            })?;
+        let observed = u32::try_from(observed).map_err(|_| unavailable())?;
+        let plan = self
+            .journal
+            .workspace_request(&row, binding, observed, desired)
+            .await;
+        let (requested_mib, maximum_mib) = plan.map_err(|err| match err {
+            JournalError::Control(ControlError::Intent) => ApiError::new(
+                ErrorCode::UnsupportedCapability,
+                "in-place growth requires Kubernetes 1.37 and an approved workspace within its memory budget",
+            ),
+            JournalError::Control(ControlError::ConcurrentChange) => ApiError::new(
+                ErrorCode::Conflict,
+                "another resize is pending; refresh the observed mount first",
+            ),
+            other => journal_error(other),
+        })?;
+        Ok(goldenhoop_protocol::WorkspaceCapacity {
+            sandbox_id: handle.sandbox_id,
+            workspace_mib: observed,
+            requested_mib,
+            maximum_mib,
+        })
+    }
+
     async fn require_handle(&self, handle: &RuntimeHandle) -> Result<DurableReservation, ApiError> {
         let row = self
             .journal

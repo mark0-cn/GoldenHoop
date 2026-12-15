@@ -101,6 +101,7 @@
 | POST | /v1/sandboxes/{id}/snapshots | snapshotsCreate | CreateSnapshot | 必填 | 202 SnapshotCreated |
 | GET | /v1/sandboxes/{id}/template-allocation | templateAllocationsInspect | — | — | 200 TemplateAllocation |
 | GET | /v1/sandboxes/{id}/timeline | sandboxTimeline | — | — | 200 SandboxTimeline |
+| POST | /v1/sandboxes/{id}/workspace-capacity | workspaceCapacity | WorkspaceResize | — | 200 WorkspaceCapacity |
 | GET | /v1/sessions | sessionsList | — | — | 200 SessionPage |
 | GET | /v1/sessions/{id} | sessionsGetSession | — | — | 200 Session |
 | POST | /v1/sessions/{id}/cancel | sessionsCancelSession | — | — | 202 Execution |

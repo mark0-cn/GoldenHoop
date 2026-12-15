@@ -7,7 +7,7 @@ description: Use an existing GoldenHoop service for isolated code, files, spread
 
 ## 远程开发模式
 
-如果用户指定开发工作区，先检查 dev_workspace。优先使用按工作区绑定的 MCP，传入用户指定的 workspace_id。使用 dev_open、dev_read、dev_write、dev_run、dev_save、dev_close。文件路径相对 /workspace/project。没有 MCP 时按 [HTTP 工作区接口](references/http.md) 访问同一服务。运行编译器、测试、包管理器、项目脚本或容器构建任务只能使用远端执行接口。服务不可用、工作区不匹配、配额不足或权限不足时停止并报告。不得尝试本机执行或更换工作区。
+如果用户指定开发工作区，先检查 dev_workspace。优先使用按工作区绑定的 MCP，传入用户指定的 workspace_id。使用 dev_open、dev_read、dev_write、dev_run、dev_save、dev_close。目录不足时用 dev_capacity 查询，得到授权后用 dev_resize 在线增大目录。文件路径相对 /workspace/project。没有 MCP 时按 [HTTP 工作区接口](references/http.md) 访问同一服务。运行编译器、测试、包管理器、项目脚本或容器构建任务只能使用远端执行接口。服务不可用、工作区不匹配、配额不足或权限不足时停止并报告。不得尝试本机执行或更换工作区。
 
 只同步用户确认的项目文件，不读取本地密钥、环境文件、凭据或依赖目录。保留未提交文件及冲突记录，经用户审阅后才能将改动写回本机或提交到远程仓库。网络策略由项目管理者指定。软件源被拦截时报告所需域名，由用户在「联网管理」决定是否放行。未经确认不得添加域名、放宽策略、删除项目或扩容。保存后核对版本和沙箱 ID，再报告执行结果。不要关闭其他会话或终止用户已有应用。
 

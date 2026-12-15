@@ -461,6 +461,7 @@ impl Worker {
             )
             .route("/internal/execution-updates", post(notifications::stream))
             .route("/internal/preview", post(preview))
+            .route("/internal/workspace-capacity", post(workspace_capacity))
             .route(
                 "/internal/snapshots",
                 post(snapshots::create).layer(DefaultBodyLimit::max(8192)),
@@ -730,4 +731,26 @@ async fn workload_io(
         )
     })?;
     Ok(Json(worker.rpc(driver, &handle, &call.request).await?))
+}
+
+async fn workspace_capacity(
+    State(worker): State<Arc<Worker>>,
+    ApiJson(call): ApiJson<crate::InternalWorkspaceCall>,
+) -> Result<Json<WorkspaceCapacity>, HttpError> {
+    let id = call.sandbox_id;
+    let _guard = worker.lock(id).await.lock_owned().await;
+    worker.store.authorize_work(id, Capability::Files).await?;
+    let row = worker.store.sandbox(id).await?;
+    let handle = row
+        .handle
+        .as_ref()
+        .filter(|h| h.sandbox_id == id && h.profile == row.sandbox.profile)
+        .ok_or_else(|| ApiError::new(ErrorCode::InvalidState, "no active workspace"))?;
+    let driver = worker.drivers.get(&row.sandbox.profile).ok_or_else(|| {
+        ApiError::new(
+            ErrorCode::BackendUnavailable,
+            "worker has no matching runtime",
+        )
+    })?;
+    Ok(Json(driver.resize_workspace(handle, call.request).await?))
 }

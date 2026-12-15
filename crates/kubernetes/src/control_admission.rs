@@ -153,10 +153,47 @@ pub fn control_admission(scope: &Scope) -> Result<Value, ReconcileError> {
         unchanged("annotations"),
         unchanged("ownerReferences")
     );
-    let update = format!(
-        "request.operation != 'UPDATE' ||
-         ((!({is_writer}) && ({old_hold}) == ({new_hold})) || ({acknowledge}))"
+    use crate::reservation::growth::{PREVIOUS, TARGET};
+    let no_request = |who: &str| {
+        format!(
+            "(!has({who}.metadata.annotations) || (!('{PREVIOUS}' in {who}.metadata.annotations) && !('{TARGET}' in {who}.metadata.annotations)))"
+        )
+    };
+    let mut growth = "false".to_owned();
+    if scope.gvisor_loopback.is_some() && !scope.environments.is_empty() {
+        let images = json!(scope.environments.values().collect::<Vec<_>>());
+        growth=format!(
+            "({is_writer}) && ({old_managed}) && ({old_hold}) && ({new_hold}) &&
+             !has(oldObject.metadata.deletionTimestamp) &&
+             has(oldObject.status) && oldObject.status.phase == 'released' &&
+             has(oldObject.status.nativeBinding) && oldObject.spec.isolation == 'gvisor' &&
+             oldObject.spec.image in {images} && object.spec == oldObject.spec &&
+             {} && {} && {} &&
+             has(object.metadata.annotations) &&
+             object.metadata.annotations['{PREVIOUS}'].matches('^[1-9][0-9]{{0,3}}$') &&
+             object.metadata.annotations['{TARGET}'].matches('^[1-9][0-9]{{0,3}}$') &&
+             int(object.metadata.annotations['{TARGET}']) > int(object.metadata.annotations['{PREVIOUS}']) &&
+             int(object.metadata.annotations['{TARGET}']) <= object.spec.memoryMib &&
+             int(object.metadata.annotations['{TARGET}']) <= 4096 &&
+             (({} && int(object.metadata.annotations['{PREVIOUS}']) == (object.spec.memoryMib < 128 ? 64 : object.spec.memoryMib / 2)) ||
+              (has(oldObject.metadata.annotations) && '{TARGET}' in oldObject.metadata.annotations &&
+               oldObject.metadata.annotations['{TARGET}'] == object.metadata.annotations['{PREVIOUS}'])) &&
+             object.metadata.annotations.all(k,k in ['{PREVIOUS}','{TARGET}'] ||
+                 (has(oldObject.metadata.annotations) && k in oldObject.metadata.annotations && object.metadata.annotations[k]==oldObject.metadata.annotations[k])) &&
+             (!has(oldObject.metadata.annotations) || oldObject.metadata.annotations.all(k,k in object.metadata.annotations))",
+              unchanged("labels"),unchanged("ownerReferences"),unchanged("finalizers"),no_request("oldObject"));
+    }
+    let create = format!(
+        "({create}) && (request.operation != 'CREATE' || ({}))",
+        no_request("object")
     );
+    let update=format!(
+        "request.operation != 'UPDATE' ||
+        ((!({is_writer}) && ({old_hold}) == ({new_hold}) &&
+          ((({}) && ({})) || (has(oldObject.metadata.annotations) && has(object.metadata.annotations) &&
+            '{TARGET}' in oldObject.metadata.annotations && object.metadata.annotations['{TARGET}']==oldObject.metadata.annotations['{TARGET}'] &&
+            object.metadata.annotations['{PREVIOUS}']==oldObject.metadata.annotations['{PREVIOUS}']))) ||
+        ({acknowledge}) || ({growth}))",no_request("object"),no_request("oldObject"));
     let delete = format!(
         "request.operation != 'DELETE' || !({is_writer}) ||
          (request.namespace == {namespace} && ({old_managed}) && ({old_hold}))"

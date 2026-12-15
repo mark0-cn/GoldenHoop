@@ -63,6 +63,35 @@ impl Client {
             settings: w["settings"].clone(),
         })
     }
+    /// Observe a live tmpfs or request a larger capacity without replacing
+    /// the sandbox. When the two sizes differ, poll again with `None`.
+    pub async fn dev_workspace_capacity(
+        &self,
+        id: Uuid,
+        sid: Uuid,
+        target: Option<u32>,
+    ) -> Result<WorkspaceCapacity> {
+        let state: WorkspaceCapacity = Self::json(
+            self.send(
+                Method::POST,
+                &format!("v1/dev-workspaces/{id}/resize"),
+                Some(json!({"sandbox_id":sid,"workspace_mib":target})),
+                None,
+            )
+            .await?,
+        )
+        .await?;
+        if state.sandbox_id != sid
+            || state.workspace_mib == 0
+            || state.workspace_mib > state.requested_mib
+            || state.requested_mib > state.maximum_mib
+            || state.maximum_mib > 4096
+            || target.is_some_and(|wanted| wanted != state.requested_mib)
+        {
+            return Err(Error::Protocol("workspace capacity receipt mismatch"));
+        }
+        Ok(state)
+    }
     /// Commit the named session only. A close waits for actual compute collection.
     pub async fn save_dev_workspace(&self, id: Uuid, sid: Uuid, close: bool) -> Result<Value> {
         let action = if close { "close" } else { "save" };

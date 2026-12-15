@@ -20,3 +20,4 @@
 2. 使用上方文件和命令接口。文件 API 路径写 project/相对路径。命令 cwd 为 /workspace/project，普通命令也会自动切换到该目录。所有下载依照项目联网策略，禁止改用本机安装。
 3. POST P/save 带 {"sandbox_id":"当前沙箱的 UUID"}，确认返回 version 大于零。用户明确结束工作后再 POST P/close，使用同一请求体，并检查原沙箱 cleanup 为 complete。保存失败时保留原环境。
 4. GET P/allowlist 返回当前授权列表和最近拦截的域名。告知用户打开「开发工作区 → 联网管理」即可增加所需域名。不要替用户自动放行。
+5. POST P/resize，传入 sandbox_id 可查询工作目录容量。用户明确同意在线扩容后，再传 workspace_mib 指定目标 MiB。不得超过 maximum_mib。轮询时只传原 sandbox_id，确认返回相同 ID 且 workspace_mib 和 requested_mib 都等于目标值。超时请报告未确认，不要擅自重开。

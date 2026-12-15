@@ -61,6 +61,19 @@ class K3sReadiness(unittest.TestCase):
                 "status": {"conditions": [{"type": "Ready", "status": ready}]}}
         return subprocess.CompletedProcess([], 0, json.dumps(data).encode(), b"")
 
+    def test_managed_server_and_worker_resize_flags_and_release(self):
+        boot = self.bootstrap
+        self.assertEqual(boot.K3S_RELEASE, "v1.37.3+k3s1")
+        self.assertTrue(boot.K3S_DOWNLOAD.endswith("/v1.37.3%2Bk3s1/"))
+        gate = "feature-gates=InPlacePodVerticalScalingMemoryBackedVolumes=true"
+        server = boot.resize_args(server=True)
+        worker = boot.resize_args(server=False)
+        self.assertEqual(worker, {"kubelet-arg": ["pod-max-pids=256", gate]})
+        self.assertEqual(server["kubelet-arg"], worker["kubelet-arg"])
+        for role in ("apiserver", "controller-manager", "scheduler"):
+            self.assertEqual(server["kube-" + role + "-arg"], [gate])
+        self.assertEqual(len(set((boot.K3S_IMAGES_SHA256, boot.K3S_SHA256, boot.K3S_PAYLOAD_SHA256))), 3)
+
     def test_completed_cluster_or_different_target_cannot_be_migrated(self):
         c = self.bootstrap
         with tempfile.TemporaryDirectory() as directory:

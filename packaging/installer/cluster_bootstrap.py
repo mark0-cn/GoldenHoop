@@ -33,13 +33,20 @@ import cluster_storage as storage
 import cluster_recovery as recovery
 
 
-K3S_RELEASE = "v1.36.7+k3s1"
-K3S_SHA256 = "4fb5ac92de0e3a374e84120d2b4b593aa70e2b48a15a5f75fe5b609bf056122f"
+K3S_RELEASE = "v1.37.3+k3s1"
+K3S_SHA256 = "08ff1663d3e1aa392785c3d8928a33b296ccb6753037e00b490ce35a9810ec3c"
 # Extracted bin/k3s from the verified amd64 launcher above. Linux uses exec
 # to replace the launcher with this payload while retaining systemd's MainPID.
-K3S_PAYLOAD_SHA256 = "84bd34b0c17c40b64e8a86c19db1e074ee7219c1f74be5b6db28ae606789d6ef"
-K3S_IMAGES_SHA256 = "c7b8304be598b57acfe2a992b84e0e51c683ce17f0a609d694405d202689d4a0"
-K3S_DOWNLOAD = "https://github.com/k3s-io/k3s/releases/download/v1.36.7%2Bk3s1/"
+K3S_PAYLOAD_SHA256 = "b18143f16b8fee54fa391de3204e9c522193517a4593715bc02c6aa9a6113e83"
+K3S_IMAGES_SHA256 = "0dc2fb9892e27f19c72ef640310afa20ee418b653a0049b44dce21bafbd8a308"
+K3S_DOWNLOAD = "https://github.com/k3s-io/k3s/releases/download/" + K3S_RELEASE.replace("+", "%2B") + "/"
+MEMORY_VOLUME_GATE = "feature-gates=InPlacePodVerticalScalingMemoryBackedVolumes=true"
+# A beta.4 repair must retain the already-running cluster, including its PID.
+# These old pins are never candidates for a download or a new installation.
+RECOVERY_RELEASE = "v1.36.7+k3s1"
+RECOVERY_BINARY = "4fb5ac92de0e3a374e84120d2b4b593aa70e2b48a15a5f75fe5b609bf056122f"
+RECOVERY_IMAGES = "c7b8304be598b57acfe2a992b84e0e51c683ce17f0a609d694405d202689d4a0"
+RECOVERY_PAYLOAD = "84bd34b0c17c40b64e8a86c19db1e074ee7219c1f74be5b6db28ae606789d6ef"
 K3S_UNIT = "goldenhoop-k3s.service"
 K3S_AGENT_UNIT = "goldenhoop-k3s-agent.service"
 K3S_AGENT_HOME = ROOT / "k3s-agent"
@@ -209,12 +216,32 @@ def private_address():
     return str(address)
 
 
+def resize_args(*, server):
+    """Pass the same 1.37 memory volume feature gate to server and joining kubelets."""
+    args = {"kubelet-arg": [f"pod-max-pids={PID_LIMIT}", MEMORY_VOLUME_GATE]}
+    if server:
+        for component in ("kube-apiserver", "kube-controller-manager", "kube-scheduler"):
+            args[component + "-arg"] = [MEMORY_VOLUME_GATE]
+    return args
+
+
 def k3s_preflight():
     if os.path.lexists(K3S_HOME):
         private_root(K3S_HOME)
         require((K3S_HOME / "owner.json").is_file(), "发现没有安装记录的 K3s 目录。")
+        protected(K3S_HOME / "owner.json")
         spec = read(K3S_HOME / "owner.json")
-        require(spec["release"] == K3S_RELEASE and private_address() == spec["address"],
+        if spec.get("release") == RECOVERY_RELEASE:
+            # Never reconstruct missing files from an older package.
+            for item, expected in ((K3S_HOME / "k3s", RECOVERY_BINARY),
+                    (K3S_HOME / "data/agent/images/k3s-airgap-images-amd64.tar.zst", RECOVERY_IMAGES)):
+                protected(item)
+                require(digest_file(item) == expected, "专用 K3s 程序摘要不符。")
+            service = unit(K3S_UNIT)
+            require(service["ActiveState"] == "active" and int(service["MainPID"]) > 1
+                    and digest_file(Path("/proc") / str(service["MainPID"]) / "exe") == RECOVERY_PAYLOAD,
+                    "专用 K3s 服务未运行。")
+        require(spec["release"] in (K3S_RELEASE, RECOVERY_RELEASE) and private_address() == spec["address"],
                 "原 K3s 安装的版本或私网 IP 不同。")
         return spec
     require(not shutil.which("k3s") and not any(os.path.lexists(Path(p)) for p in
@@ -263,11 +290,12 @@ def managed_k3s_admin():
     require(os.geteuid() == 0, "专用 K3s 管理需要 root。")
     private_root(K3S_HOME)
     protected(K3S_HOME / "owner.json")
-    k3s_preflight()
+    host = k3s_preflight()
     binary, config = K3S_HOME / "k3s", K3S_HOME / "admin.yaml"
     protected(binary)
     protected(config)
-    require(digest_file(binary) == K3S_SHA256, "专用 K3s 程序摘要不符。")
+    expected = RECOVERY_BINARY if host.get("release") == RECOVERY_RELEASE else K3S_SHA256
+    require(digest_file(binary) == expected, "专用 K3s 程序摘要不符。")
     require(unit(K3S_UNIT)["ActiveState"] == "active", "专用 K3s 服务未运行。")
     kube = Kube(K3S_HOME / "kubectl", config, "default")
     return binary, config, kube, kube.identity()["cluster_uid"]
@@ -420,6 +448,7 @@ def bind_join_target(request, name, machine, address):
                 "加入凭据已过期。")
         require(kube.get("node", name, optional=True) is None, "目标节点名已存在，不能接管。")
         host = k3s_preflight()
+        require(host.get("release", K3S_RELEASE) == K3S_RELEASE, "原 K3s 安装的版本或私网 IP 不同。")
         require(address != host["address"] and name != host["node"], "目标不能是本机控制节点。")
         require(machine != Path("/etc/machine-id").read_text().strip(), "目标 machine-id 与本机相同。")
         token = token_file.read_text("ascii").strip()
@@ -1066,7 +1095,7 @@ def join_k3s_agent(bundle_path, binary_path, images_path, *, dependency_dir=None
         keep(config, serial({"server": bundle["server"], "token-file": str(token_file), "data-dir": str(data),
                              "node-name": bundle["node"], "node-ip": bundle["node_ip"],
                              "flannel-iface": host["interface"],
-                             "kubelet-arg": [f"pod-max-pids={PID_LIMIT}"]}) + b"\n")
+                             **resize_args(server=False)}) + b"\n")
         require(datetime.fromisoformat(bundle["expires"].replace("Z", "+00:00")) > datetime.now(timezone.utc),
                 "暂存完成后凭据已过期；未启动 agent。")
         systemd_start(K3S_AGENT_UNIT, [binary, "agent", "--data-dir", data, "--config", config],
@@ -1088,6 +1117,15 @@ def join_k3s_agent_online(bundle_path):
 def bootstrap_k3s(spec, dependencies=None):
     require(k3s_preflight() == spec, "K3s 主机或网络计划已变化。")
     owned_directory(K3S_HOME, spec)
+    if spec["release"] == RECOVERY_RELEASE:
+        existing = K3S_HOME / "installation-kubeconfig.json"
+        protected(existing)
+        verify_gvisor(GVISOR_DIR)
+        client = Kube(K3S_HOME / "kubectl", existing, "default")
+        wait_for_k3s_node(client, spec["node"])
+        require(client.get("node", spec["node"])["status"]["nodeInfo"]["kubeletVersion"] == RECOVERY_RELEASE,
+                "原 K3s 安装的版本或私网 IP 不同。")
+        return client, existing
     install_gvisor(dependencies)
     data = K3S_HOME / "data"
     agent = data / "agent"
@@ -1126,7 +1164,7 @@ def bootstrap_k3s(spec, dependencies=None):
                          "cluster-cidr": POD_NETWORK, "service-cidr": SERVICE_NETWORK,
                          "flannel-backend": "host-gw", "secrets-encryption": True,
                          "disable": ["traefik", "servicelb", "metrics-server"],
-                         "kubelet-arg": [f"pod-max-pids={PID_LIMIT}"]}) + b"\n")
+                         **resize_args(server=True)}) + b"\n")
     systemd_start(K3S_UNIT, [binary, "server", "--data-dir", data, "--config", config], path=GVISOR_DIR, delegate=True)
     wait(kubeconfig.is_file, 120, "K3s 未生成 kubeconfig，请检查 goldenhoop-k3s.service。")
     protected(kubeconfig)
@@ -1613,6 +1651,7 @@ def state_path(info):
 
 
 def prepare_downloads(assets):
+    retained = os.path.lexists(K3S_HOME / "owner.json") and k3s_preflight()["release"] == RECOVERY_RELEASE
     # Resolve all upstream downloads before apt, service activation or cluster writes.
     for name, installed, url, digest, algorithm in (
         ("gvisor.tar.bz2", GVISOR_DIR, GVISOR_URL, GVISOR_SHA512, "sha512"),
@@ -1625,6 +1664,8 @@ def prepare_downloads(assets):
                 verify_gvisor(installed)
             else:
                 protected(installed)
+                if retained:
+                    digest = RECOVERY_BINARY if name == "k3s" else RECOVERY_IMAGES
                 require(digest_file(installed, algorithm) == digest, f"本机 {name} 与固定版本不同。")
             continue
         try:
@@ -1723,7 +1764,7 @@ def apply_plan(args, plan):
         install_packages(plan["packages"], args.dependency_dir, args.version, scope="k3s")
         recovery.checkpoint(c, state, 1)
         if args.mode == "k3s":
-            print(f"启动专用 K3s {K3S_RELEASE}，等待 Kubernetes Node 就绪。", flush=True)
+            print(f"启动专用 K3s {plan['host']['release']}，等待 Kubernetes Node 就绪。", flush=True)
             kube, config = bootstrap_k3s(plan["host"], args.dependency_dir or args.assets)
             os.environ["PATH"] = str(K3S_HOME) + ":" + os.environ["PATH"]
         else:
@@ -1960,7 +2001,7 @@ def main():
         print("核对了原版程序和集群归属。确认后备份 beta.4 安装记录及程序，沿用原命名空间、端口和运行时。")
     if args.mode == "k3s":
         action = "继续" if plan["owner"] else "新建"
-        print(f"{action}专用 K3s {K3S_RELEASE}：{plan['host']['address']}:6443，节点 {plan['node']}。")
+        print(f"{action}专用 K3s {plan['host']['release']}：{plan['host']['address']}:6443，节点 {plan['node']}。")
         print(f"Pod 网络 {POD_NETWORK}，服务网络 {SERVICE_NETWORK}；使用专用 containerd 和 runsc-loopback。")
     else:
         target = plan["identity"]

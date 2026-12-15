@@ -334,6 +334,17 @@ export type UploadProgress = {
 
 export type VolumeState = "pending" | "provisioning" | "ready" | "unknown" | "deleting" | "collected";
 
+export type WorkspaceCapacity = {
+  maximum_mib: number;
+  requested_mib: number;
+  sandbox_id: string;
+  workspace_mib: number;
+};
+
+export type WorkspaceResize = {
+  workspace_mib?: number | null;
+};
+
 export type WriteFile = {
   data_base64: string;
   path: string;

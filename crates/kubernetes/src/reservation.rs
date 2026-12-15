@@ -37,6 +37,7 @@ mod execution;
 mod kata_lifecycle;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub(crate) use kata_lifecycle::KataNodeKey;
+pub(crate) mod growth;
 pub(crate) mod nvidia_admission;
 mod termination;
 #[cfg(test)]
@@ -865,6 +866,9 @@ impl Reconciler {
                             ))
                             .await;
                         }
+                        if intent.growth.is_some() {
+                            Box::pin(intent.apply_capacity(&pods, &allocation, &pod)).await?;
+                        }
                         Ok(Outcome::Released)
                     }
                     AllocationPhase::Recorded => Ok(Outcome::Gated),
@@ -1019,6 +1023,7 @@ struct Intent {
     confirm_native_exit: bool,
     supervised_agent: bool,
     development_mib: Option<u32>,
+    growth: Option<growth::Growth>,
     nvidia_pool: bool,
 }
 
@@ -1100,6 +1105,7 @@ impl Intent {
             }),
             confirm_native_exit: spec.confirm_native_exit,
             supervised_agent: spec.supervised_agent,
+            growth: growth::Growth::read(allocation, scope)?,
             development_mib: (spec.isolation == Isolation::Gvisor
                 && spec.supervised_agent
                 && scope.agent_image.as_ref() != Some(&spec.image)
@@ -1361,8 +1367,11 @@ impl Intent {
                 && actual.share_process_namespace != Some(true)
                 && actual.resource_claims.as_ref().is_none_or(Vec::is_empty)
                 && actual.resources.is_none()
-                && actual.volumes.as_deref().unwrap_or_default()
-                    == requires.volumes.as_deref().unwrap_or_default()
+                && growth::matches(
+                    requires.volumes.as_deref().unwrap_or_default(),
+                    actual.volumes.as_deref().unwrap_or_default(),
+                    self.growth,
+                )
                 && actual.init_containers.as_deref().unwrap_or_default()
                     == requires.init_containers.as_deref().unwrap_or_default()
                 && actual

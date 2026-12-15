@@ -300,6 +300,10 @@ pub fn router_with_desktop_mode(
         )
         .route("/v1/sandboxes/{id}/preview", post(preview))
         .route(
+            "/v1/sandboxes/{id}/workspace-capacity",
+            post(workspace_capacity),
+        )
+        .route(
             "/v1/sandboxes/{id}/interactive-previews",
             get(previews::apps).post(previews::open_app),
         )
@@ -460,6 +464,7 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
         execution,
         event_stream::events,
         preview,
+        workspace_capacity,
         previews::issue,
         previews::list,
         previews::revoke,
@@ -1344,4 +1349,37 @@ async fn list_files(
         AgentResponse::Files(files) => Ok(Json(files)),
         _ => Err(ApiError::new(ErrorCode::Internal, "unexpected file response").into()),
     }
+}
+
+#[utoipa::path(post,path="/v1/sandboxes/{id}/workspace-capacity",operation_id="workspaceCapacity",tag="optional",
+ summary="Observe or increase a live Kubernetes developer workspace within its current memory budget",
+ params(("id"=Uuid,Path)),request_body=WorkspaceResize,
+ responses((status=200,description="Observed and requested sizes in MiB. Poll with an empty object until equal.",body=WorkspaceCapacity),
+ (status="default",description="Unsupported, not running or concurrent change",body=ApiError)))]
+async fn workspace_capacity(
+    State(app): State<AppState>,
+    ApiPath(sandbox_id): ApiPath<Uuid>,
+    ApiJson(request): ApiJson<WorkspaceResize>,
+) -> Result<Json<WorkspaceCapacity>, HttpError> {
+    let value: WorkspaceCapacity = worker_call(
+        &app,
+        "internal/workspace-capacity",
+        &crate::InternalWorkspaceCall {
+            sandbox_id,
+            request,
+        },
+    )
+    .await?;
+    if value.sandbox_id != sandbox_id
+        || value.workspace_mib == 0
+        || value.workspace_mib > value.requested_mib
+        || value.requested_mib > value.maximum_mib
+    {
+        return Err(ApiError::new(
+            ErrorCode::BackendUnavailable,
+            "workspace measurement is inconsistent",
+        )
+        .into());
+    }
+    Ok(Json(value))
 }

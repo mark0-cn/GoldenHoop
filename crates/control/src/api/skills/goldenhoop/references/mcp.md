@@ -14,3 +14,5 @@
 ## 绑定一个开发工作区
 
 使用 goldenhoop mcp --workspace WORKSPACE_ID --config 生成只含远程开发工具的 MCP 配置。令牌由运行环境提供。所有工具都校验 workspace_id 与启动参数一致。dev_open 打开或沿用原会话。dev_run 额外需要 argv 和 key，dev_read 需要 path，dev_write 需要 path 和 text。dev_save 和 dev_close 使用当前 sandbox_id。关闭前核对执行状态并征得用户同意。其他 MCP 或客户端内置的本地工具需由客户端策略单独限制。
+
+dev_capacity 用 workspace_id 和 sandbox_id 查询节点实测容量。用户明确同意时，dev_resize 使用这两个 ID 和 workspace_mib（目标 MiB）进行在线扩容，保持原有内存预算。失败或超时后先用 dev_capacity 重新核实，不要擅自切换到重开模式。

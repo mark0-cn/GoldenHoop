@@ -17,7 +17,8 @@ Use a unified HTTPS gateway advertising `dev_workspace`, a registered Kubernetes
 3. Under **Network management**, search the built-in list or review blocked requests. The owner can add an exact public hostname or remove an addition with Network permission. Retry the request in the same process. Never grant a domain automatically from an error message.
 4. Edit in `/workspace/project`. Package caches use `/workspace/.dev-cache`. VS Code workspaces offer a browser editor. Stop foreground apps and close terminals before saving. Save manual edits before expiry.
 5. **Save and close** stores the source and caches before releasing compute. Keep up to three compressed versions of up to 256 MiB each, within an 8 GiB gateway budget. Revert a closed project under **More → History**. Running processes are lost. Protect and back up gateway state. Archives and caches may contain private data. Keep credentials out of project variables and files.
-6. **Expand** saves the project and verifies a larger sandbox before collecting the old one. The temporary filesystem consumes sandbox memory. Its ceiling normally tracks half the memory budget, up to 4 GiB. Allow an extra sandbox slot and enough memory during replacement. The sandbox ID changes. Stop jobs before expanding. Move build outputs out or use a volume-backed project if the archive exceeds the limit.
+6. Select **Expand** on a running development workspace. **Grow in place** increases the RAM-backed directory on Kubernetes 1.37 with the memory-volume feature enabled. It preserves the sandbox, terminal and running processes. The limit starts at half the reserved memory, up to 4 GiB. Growth is capped at the smaller of 4 GiB and the existing memory limit. Files consume the same memory as your processes. Increasing this ceiling does not reserve more RAM.
+7. To increase memory as well, explicitly select **Save and reopen**. It saves the project and verifies a replacement before collecting the original. This needs another slot and enough memory for both sandboxes. Stop foreground jobs first. The sandbox ID changes, and the old processes exit. A pending live resize never automatically replaces a sandbox.
 
 Copy the agent prompt or dedicated MCP configuration under **More**. Use the workspace creator's trusted identity. Supply the token through private client configuration. Set `GOLDENHOOP_CA_FILE` to a verified private certificate if needed. A bound MCP server restricts requests to that project and exposes no local transfer tools. Separately disable the agent's built-in local execution and file editing tools if those must never run.
 
@@ -25,8 +26,13 @@ Copy the agent prompt or dedicated MCP configuration under **More**. Use the wor
 goldenhoop dev new reports --environment python --network allowlist
 goldenhoop dev run "$WORKSPACE" -- python3 -c 'print(6 * 7)'
 goldenhoop mcp --workspace "$WORKSPACE" --config
+goldenhoop dev resize "$WORKSPACE" "$SANDBOX"
+# For example, increase a 1024 MiB workspace on a 2048 MiB sandbox.
+goldenhoop dev resize "$WORKSPACE" "$SANDBOX" --workspace-mib 1536
 goldenhoop dev close "$WORKSPACE" "$SANDBOX"
 ```
+
+Check the measured size with `workspace.capacity()` in Python. Call `workspace.resize(1536)` to wait for live growth, or `workspace.expand(4096)` to explicitly replace the session with a larger memory budget. In Rust use `dev_workspace_capacity`. In TypeScript use `developmentCapacity`. When polling, omit the target and check that `workspace_mib` matches `requested_mib`. A timeout is inconclusive. Query again before deciding what to do.
 
 Use the returned workspace and current sandbox IDs for `WORKSPACE` and `SANDBOX`. MCP tools `dev_run` and `dev_write` save after their operation. The creator key owns the history and network policy. Export your work before key rotation or expiration.
 

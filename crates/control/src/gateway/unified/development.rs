@@ -10,6 +10,7 @@ mod catalog;
 mod checkpoint;
 mod network;
 mod policy;
+mod resize;
 pub(in crate::gateway) use catalog::Hub;
 use catalog::MAX_ARCHIVE;
 const CONFLICT: StatusCode = StatusCode::CONFLICT;
@@ -142,6 +143,8 @@ struct Workspace {
     #[serde(default)]
     workspace_mib: Option<u64>,
     #[serde(default)]
+    retained_workspace_mib: Option<u32>,
+    #[serde(default)]
     retiring: Option<Uuid>,
     expires_at: Option<String>,
 }
@@ -159,6 +162,7 @@ impl Workspace {
             lease: Uuid::new_v4(),
             ready: false,
             workspace_mib: None,
+            retained_workspace_mib: None,
             retiring: None,
             expires_at: None,
         }
@@ -299,6 +303,9 @@ impl Unified {
                 self.dev_permit(true, w.settings.network)?;
                 self.open_dev(config, limit, hub, &mut w, true).await?;
             }
+            (Method::POST, ["resize"]) => {
+                return resize::change(member, hub, &mut w, body).await;
+            }
             (Method::POST, ["expand"]) => {
                 self.dev_permit(true, w.settings.network)?;
                 let old = w.sandbox.filter(|_| w.ready).ok_or_else(invalid)?;
@@ -352,6 +359,13 @@ impl Unified {
                 self.dev_permit(true, settings.network)?;
                 if w.settings.name != settings.name || w.sandbox.is_some() {
                     return Err(Fault::conflict("Save and close before changing settings"));
+                }
+                if w.retained_workspace_mib
+                    .is_some_and(|size| u64::from(size) > settings.memory_mib)
+                {
+                    return Err(Fault::conflict(
+                        "The memory budget must cover the retained workspace capacity",
+                    ));
                 }
                 w.settings = settings;
                 hub.update(&w).await?;
@@ -469,6 +483,7 @@ impl Unified {
             made.sandbox.id
         };
         checkpoint::running(member, sid).await?;
+        w.provision_workspace(member, sid).await?;
         let archive = if w.version == 0 {
             None
         } else {

@@ -374,6 +374,17 @@ class UploadProgress(TypedDict):
 VolumeState: TypeAlias = Literal["pending", "provisioning", "ready", "unknown", "deleting", "collected"]
 
 
+class WorkspaceCapacity(TypedDict):
+    maximum_mib: int
+    requested_mib: int
+    sandbox_id: str
+    workspace_mib: int
+
+
+class WorkspaceResize(TypedDict):
+    workspace_mib: NotRequired[int | None]
+
+
 class WriteFile(TypedDict):
     data_base64: str
     path: str

@@ -26,6 +26,13 @@ pub(super) enum Action {
     },
     /// Checkpoint project files and caches.
     Save { id: Uuid, sandbox: Uuid },
+    /// Inspect the live workspace or enlarge it in place. Values are in MiB.
+    Resize {
+        id: Uuid,
+        sandbox: Uuid,
+        #[arg(long,value_parser=clap::value_parser!(u32).range(1..=4096))]
+        workspace_mib: Option<u32>,
+    },
     /// Checkpoint the active sandbox then release it.
     Close { id: Uuid, sandbox: Uuid },
 }
@@ -33,6 +40,11 @@ pub(super) enum Action {
 pub(super) async fn run(client: &Client, action: Action) -> CliResult<u8> {
     let out = match action {
         Action::List => client.dev_workspaces().await?,
+        Action::Resize {
+            id,
+            sandbox,
+            workspace_mib,
+        } => json!(capacity(client, id, sandbox, workspace_mib).await?),
         Action::New {
             name,
             environment,
@@ -112,4 +124,30 @@ pub(super) fn relative(path: &str) -> CliResult<String> {
         return Err("use a project-relative workspace path".into());
     }
     Ok(format!("project/{path}"))
+}
+
+pub(super) async fn capacity(
+    client: &Client,
+    workspace: Uuid,
+    sandbox: Uuid,
+    target: Option<u32>,
+) -> CliResult<WorkspaceCapacity> {
+    let mut current = client
+        .dev_workspace_capacity(workspace, sandbox, target)
+        .await?;
+    if let Some(goal) = target {
+        let until = tokio::time::Instant::now() + Duration::from_secs(50);
+        while current.workspace_mib != goal {
+            if current.requested_mib != goal || tokio::time::Instant::now() >= until {
+                return Err(
+                    "resize has not been confirmed by the node. Inspect capacity again".into(),
+                );
+            }
+            tokio::time::sleep(Duration::from_millis(750)).await;
+            current = client
+                .dev_workspace_capacity(workspace, sandbox, None)
+                .await?;
+        }
+    }
+    Ok(current)
 }

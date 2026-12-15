@@ -52,3 +52,23 @@ class RemoteDevelopment(unittest.TestCase):
         with self.assertRaises(ProtocolError):
             workspace.open()
         client.run.assert_not_called()
+
+    def test_resize_confirms_node_measurement_and_never_replaces_compute(self):
+        client = Mock()
+        project = Development(client, "ab60fbb4-1171-422a-aab6-ec4250d74325")
+        sid = project.sandbox_id = "33db5100-0b26-4c11-929b-d7fea8317968"
+        pending = dict(sandbox_id=sid, workspace_mib=1024, requested_mib=1536, maximum_mib=2048)
+        client._request.side_effect = [pending, dict(pending, workspace_mib=1536)]
+        with patch("goldenhoop.development.time.sleep"):
+            self.assertEqual(project.resize(1536)["workspace_mib"], 1536)
+        self.assertEqual(client._request.call_count, 2)
+        for request in client._request.call_args_list:
+            self.assertEqual(request.args[1], project.path + "/resize")
+            self.assertEqual(request.args[2]["sandbox_id"], sid)
+        self.assertIsNone(client._request.call_args.args[2]["workspace_mib"])
+        self.assertEqual(project.sandbox_id, sid)
+        client._request.side_effect = [pending, dict(pending, sandbox_id="other")]
+        with self.assertRaises(ProtocolError):
+            project.resize(1536, timeout=0)
+        with self.assertRaises(ProtocolError):
+            project.capacity()

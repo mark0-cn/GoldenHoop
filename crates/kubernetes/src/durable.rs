@@ -471,6 +471,20 @@ impl DurableReservations {
         Ok(Box::pin(self.control.observe(&row.intent, receipt)).await?)
     }
 
+    #[cfg(all(target_os = "linux", feature = "runtime"))]
+    pub(crate) async fn workspace_request(
+        &self,
+        row: &DurableReservation,
+        binding: &crate::NativePodBinding,
+        observed: u32,
+        desired: Option<u32>,
+    ) -> Result<(u32, u32), JournalError> {
+        let receipt = row.receipt.as_ref().ok_or(JournalError::Missing)?;
+        Ok(self
+            .control
+            .workspace_request(&row.intent, receipt, binding, observed, desired)
+            .await?)
+    }
     /// Advance one persisted decision. A later driver can call this using
     /// the same sandbox key after restart, even with a new Kubernetes client.
     pub async fn reconcile(&self, key: ReservationKey) -> Result<DurableReservation, JournalError> {

@@ -26,12 +26,29 @@ def panel_navigation(page, server_url, token):
     saved = []
     created_jobs = []
     job_sandbox = str(uuid4())
+    developer_id = str(uuid4())
+    dev_enabled = False
+    sizes = [1024]
+    requests = []
+
     def serve(route):
         req = route.request
         path = urlsplit(req.url).path
         if path.startswith("/console/") or path == "/favicon.ico":
             return route.fallback()
         assert req.url.startswith(server_url) and req.headers.get("authorization")=="Bearer "+token
+        if path=="/v1/dev-workspaces":
+            w=dict(id=developer_id,ready=True,sandbox=job_sandbox,workspace_mib=sizes[-1],version=0,
+                   settings=dict(name="live test",network="offline",environment="python",cpu_millis=1000,memory_mib=2048))
+            return route.fulfill(json=dict(items=[w],environments=["python"],can_network=True,can_edit=True))
+        if path==f"/v1/dev-workspaces/{developer_id}/resize" and req.method=="POST":
+            value=req.post_data_json
+            assert value["sandbox_id"]==job_sandbox and "confirm_restart" not in value
+            requests.append(value.get("workspace_mib"))
+            if requests[-1] is None and len(requests)>1:
+                sizes.append(1536)
+            return route.fulfill(json=dict(sandbox_id=job_sandbox,maximum_mib=2048,workspace_mib=sizes[-1],
+                requested_mib=1536 if len(requests)>1 else 1024))
         if path==f"/v1/sandboxes/{job_sandbox}/jobs" and req.method=="POST":
             spec=req.post_data_json
             assert spec["command"]["argv"]==["/bin/sh","-lc","printf ready"]
@@ -59,7 +76,7 @@ def panel_navigation(page, server_url, token):
         assert req.method=="GET"
         if path=="/healthz":
             return route.fulfill(json={"version":"test","installation_id":deployment,
-                "worker_ready":True,"kubernetes_only":True,
+                "worker_ready":True,"kubernetes_only":True,"dev_workspaces":dev_enabled,
                 "instances":[dict(kind="cluster",installation_id=member,port=17893,
                                   profiles=["kubernetes-gvisor"],catalog={"python":image},
                                   images={"kubernetes-gvisor":"registry.test/base@sha256:"+"a"*64})]})
@@ -162,6 +179,14 @@ def panel_navigation(page, server_url, token):
     expect(page.locator("#content")).to_contain_text("持久卷环境")
     navigate("files")
     expect(page.locator("#content")).to_contain_text("浏览文件")
+    dev_enabled=True
+    navigate("projects")
+    page.get_by_role("button",name="扩容",exact=True).click()
+    page.get_by_label("扩容后的工作目录").select_option("1536")
+    page.get_by_role("button",name="立即扩容",exact=True).click()
+    expect(page.locator("#panel")).to_be_hidden()
+    expect(page.locator(".dev-card")).to_contain_text("1.5 GiB")
+    assert requests == [None,1536,None]
     assert len(created_jobs)==1
 
 

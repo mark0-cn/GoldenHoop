@@ -212,6 +212,16 @@ export class Client {
   jobCommand(sandbox:Id,job:Id) {
     return this.request<Wire.CommandSpec>("v1/sandboxes/"+id(sandbox)+"/jobs/"+id(job));
   }
+  /** Observe the current tmpfs or request growth in MiB. Poll without a target until the node confirms it. */
+  async developmentCapacity(workspace:Id,sandbox:Id,workspaceMiB?:number) {
+    if(workspaceMiB!==undefined)check(Number.isInteger(workspaceMiB)&&workspaceMiB>=1&&workspaceMiB<=4096,"Invalid workspace capacity");
+    const state=await this.request<Wire.WorkspaceCapacity>("v1/dev-workspaces/"+id(workspace)+"/resize","POST",
+      {sandbox_id:id(sandbox),workspace_mib:workspaceMiB});
+    check(state.sandbox_id===sandbox && state.workspace_mib>0 && state.workspace_mib<=state.requested_mib &&
+      state.requested_mib<=state.maximum_mib && state.maximum_mib<=4096 &&
+      (workspaceMiB===undefined||workspaceMiB===state.requested_mib),"Workspace measurement mismatch");
+    return state;
+  }
   openInteractivePreview(sandbox:Id,port:number,ttlSeconds=600) {
     return this.request<Wire.InteractivePreview>("v1/sandboxes/"+id(sandbox)+"/interactive-previews","POST",{port,ttl_seconds:ttlSeconds});
   }
