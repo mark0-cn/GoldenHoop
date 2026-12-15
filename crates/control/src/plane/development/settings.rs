@@ -35,6 +35,7 @@ impl Settings {
 #[serde(deny_unknown_fields)]
 struct VariableChange {
     expected_revision: u64,
+    connections: Option<BTreeMap<String, Uuid>>,
     sandbox_id: Option<Uuid>,
     variables: BTreeMap<String, String>,
 }
@@ -57,8 +58,14 @@ impl Hub {
                 "Check variable names and remove credentials or proxy settings",
             )
         })?;
-        if w.settings.variables != change.variables {
-            w.settings.variables = change.variables;
+        let mut candidate = w.settings.clone();
+        candidate.variables = change.variables;
+        if let Some(connections) = change.connections {
+            candidate.connections = connections;
+        }
+        self.check_connections(w.owner, &candidate).await?;
+        if w.settings != candidate {
+            w.settings = candidate;
             w.settings_revision = w.settings_revision.checked_add(1).ok_or_else(invalid)?;
             self.update(w).await?;
         }
@@ -76,6 +83,7 @@ impl Unified {
         sid: Uuid,
     ) -> Result<Uuid, Fault> {
         let mut spec = CommandSpec::new(["/bin/sh", "-c", &w.settings.startup]);
+        spec.timeout_seconds = w.settings.ttl_seconds.saturating_sub(60).max(1);
         self.configure_command(hub, w, sid, &mut spec, "commands")?;
         let execution: goldenhoop_protocol::Execution = self
             .dev_member()?

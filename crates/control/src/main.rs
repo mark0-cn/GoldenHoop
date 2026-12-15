@@ -350,7 +350,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let mut router = api::router_with_desktop_mode(
                 store.clone(),
                 &token,
-                vault,
+                vault.clone(),
                 desktop_origin.as_deref(),
                 !disable_desktop,
             )?;
@@ -374,6 +374,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     &token,
                     &path,
                     listener.local_addr()?.port(),
+                    vault,
                 )
                 .await?;
             }

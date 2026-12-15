@@ -10,6 +10,21 @@ use tokio::time::{Instant, sleep};
 pub(super) const DISPLAY_PORT: u16 = 5900;
 const MEMORY: &str = "local-firecracker";
 const HELPER: &str = "/usr/local/bin/goldenhoop-desktop";
+// This pinned image starts a pristine probe editor. Touch it only during
+// first enrollment, before an untrusted command or viewer has access.
+const PROBE_IMAGE: &str = "sha256:8b08ed14c67b290f2dc83d4c1a24affa61feb9815cf3bb6269874cbb468cb6b3";
+const FIRST_VIEW: &str = r#"export DISPLAY=:1 XAUTHORITY=/tmp/goldenhoop-desktop/Xauthority
+for n in $(seq 1 250); do
+  if test -S /tmp/goldenhoop-desktop/applications.sock; then
+    windows=$(xdotool search --onlyvisible --class '^Mousepad$' || true)
+    if [ "$(printf '%s' "$windows"|wc -w)" -eq 1 ] && [ "$(xdotool getwindowname "$windows")" = "Untitled 1 - Mousepad" ]; then
+      xdotool windowminimize --sync "$windows"
+    fi
+    exit 0
+  fi
+  sleep 0.1
+done
+exit 1"#;
 
 impl Unified {
     pub(super) fn check_display(&self, config: &Config, s: &Settings) -> Result<(), Fault> {
@@ -115,7 +130,11 @@ impl Unified {
         } else {
             let key = format!("display-{}-{}", w.id, w.lease);
             let mut spec = CommandSpec::new([HELPER, "serve", "--size", resolution]);
-            spec.timeout_seconds = w.settings.ttl_seconds.saturating_sub(30).max(1);
+            spec.timeout_seconds = w
+                .settings
+                .ttl_seconds
+                .saturating_sub(if memory { 60 } else { 30 })
+                .max(1);
             self.configure_command(hub, w, sid, &mut spec, "commands")?;
             let exec: Execution = if memory {
                 member
@@ -138,6 +157,7 @@ impl Unified {
             exec.id
         };
         let deadline = Instant::now() + Duration::from_secs(90);
+        let mut first_view = memory && member.images.get(MEMORY).is_some_and(|v| v == PROBE_IMAGE);
         loop {
             let execution: Execution = member
                 .exchange(Method::GET, &format!("/v1/executions/{id}"), None)
@@ -148,8 +168,12 @@ impl Unified {
                 ));
             }
             if execution.state == ExecutionState::Running {
+                if first_view {
+                    checkpoint::execute(member, sid, FIRST_VIEW, &[]).await?;
+                    first_view = false;
+                }
                 if !memory {
-                    let ports: PreviewResponse = member
+                    let ports: Result<PreviewResponse, _> = member
                         .exchange(
                             Method::POST,
                             &format!("/v1/sandboxes/{sid}/preview"),
@@ -158,8 +182,13 @@ impl Unified {
                                     .map_err(|_| invalid())?,
                             ),
                         )
-                        .await?;
-                    if !matches!(ports,PreviewResponse::Ports{ports} if ports.contains(&DISPLAY_PORT))
+                        .await;
+                    if let Err(status) = ports.as_ref()
+                        && !matches!(*status, UNAVAILABLE | CONFLICT)
+                    {
+                        return Err((*status).into());
+                    }
+                    if !matches!(ports,Ok(PreviewResponse::Ports{ports}) if ports.contains(&DISPLAY_PORT))
                     {
                         if Instant::now() >= deadline {
                             return Err(Fault::conflict(
@@ -195,7 +224,7 @@ impl Unified {
                             return Ok(());
                         }
                         Ok(_) => return Err(internal()),
-                        Err(status) if status == UNAVAILABLE => (),
+                        Err(UNAVAILABLE | CONFLICT) => (),
                         Err(s) => return Err(s.into()),
                     }
                 }

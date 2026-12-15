@@ -395,7 +395,10 @@ where
 {
     // SQLite requires private file modes. A checkout on a Windows mount
     // cannot enforce those bits when the same source is tested under WSL.
-    let dir = tempfile::Builder::new().prefix("gh-startup-worker-").tempdir().unwrap();
+    let dir = tempfile::Builder::new()
+        .prefix("gh-startup-worker-")
+        .tempdir()
+        .unwrap();
     let root = dir.path().to_owned();
     let path = root.join("state.db");
     std::fs::write(root.join("task-owner.json"),serde_json::to_vec(&serde_json::json!({"owner":"82c81233-1892-4f44-a148-40ee9160e340","scope":"startup-worker-test","path":root})).unwrap()).unwrap();

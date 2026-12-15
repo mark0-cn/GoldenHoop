@@ -6,7 +6,10 @@ use std::{
     io,
     os::unix::fs::MetadataExt,
     path::Path,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU32, Ordering},
+    },
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
@@ -17,11 +20,13 @@ const MARKER: &str = "/etc/goldenhoop/interactive-users";
 pub(super) struct SessionUsers {
     available: Arc<Semaphore>,
     users: Mutex<Vec<u32>>,
+    active: AtomicU32,
 }
 impl SessionUsers {
     fn new() -> Self {
         Self {
             available: Arc::new(Semaphore::new(SLOTS)),
+            active: AtomicU32::new(0),
             users: Mutex::new((FIRST..FIRST + SLOTS as u32).rev().collect()),
         }
     }
@@ -48,6 +53,12 @@ impl SessionUsers {
         }
         Ok(Some(Self::new()))
     }
+    /// Only identities leased by this agent may own additional listeners.
+    /// Quarantined identities stay unavailable even when a process survives.
+    pub(super) fn is_active(&self, uid: u32) -> bool {
+        (FIRST..FIRST + SLOTS as u32).contains(&uid)
+            && self.active.load(Ordering::Acquire) & (1 << (uid - FIRST)) != 0
+    }
     pub(super) async fn take(&self) -> User<'_> {
         let permit = self
             .available
@@ -61,6 +72,7 @@ impl SessionUsers {
             .expect("session users")
             .pop()
             .expect("reserved session user");
+        self.active.fetch_or(1 << (uid - FIRST), Ordering::Release);
         User {
             pool: self,
             uid,
@@ -79,6 +91,9 @@ pub(super) struct User<'a> {
 
 impl Drop for User<'_> {
     fn drop(&mut self) {
+        self.pool
+            .active
+            .fetch_and(!(1 << (self.uid - FIRST)), Ordering::Release);
         if self.busy {
             // An aborted task or uncertain descendant cleanup quarantines
             // this identity until the entire sandbox has been collected.
@@ -107,8 +122,11 @@ mod tests {
         let next = slots.take().await;
         let b = next.uid;
         assert_ne!(a, b);
+        assert!(slots.is_active(a) && slots.is_active(b));
         drop(first);
+        assert!(!slots.is_active(a) && slots.is_active(b));
         drop(next);
+        assert!(!slots.is_active(b));
         assert_eq!(slots.available.available_permits(), SLOTS - 1);
         let reopened = slots.take().await;
         assert_eq!(reopened.uid, b);

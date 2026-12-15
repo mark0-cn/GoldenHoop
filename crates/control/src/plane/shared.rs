@@ -22,6 +22,7 @@ pub(crate) async fn router(
     token: &str,
     path: &Path,
     port: u16,
+    vault: Option<goldenhoop_credentials::VaultKey>,
 ) -> Result<Router, Error> {
     let settings: Settings = serde_json::from_slice(&std::fs::read(path)?)
         .map_err(|_| "invalid control plane settings")?;
@@ -67,6 +68,8 @@ pub(crate) async fn router(
     }
     let mut hub = development::Hub::shared(&store, settings.public_ip)?;
     hub.displays = settings.desktop_environments;
+    hub.vault = vault;
+    hub.registry = Some(store.clone());
     let group = Unified {
         id,
         auth: BearerAuth::new(token)?,
@@ -147,9 +150,13 @@ impl Unified {
             parts.as_slice(),
             ["v1", "sandboxes", "launch" | "catalog"]
                 | ["v1", "sandbox-inventory"]
-                | ["v1", "sandboxes", _, "binding" | "lifecycle"]
+                | ["v1", "sandbox-presets", ..]
+                | ["v1", "sandbox-connections", ..]
+                | ["v1", "sandboxes", _, "binding" | "lifecycle" | "variables"]
         );
-        let extension = workbench
+        let preview = post && matches!(parts.as_slice(), ["v1", "sandboxes", _, "preview"]);
+        let extension = preview
+            || workbench
             || (get
                 && matches!(
                     path.as_str(),
@@ -204,6 +211,43 @@ impl Unified {
             .clone();
         auth.set_sensitive(true);
         self.members[0].authorization = auth;
+        if preview {
+            // Server-side display and egress adapters call the inner router
+            // directly. An external preview grant must never open their ports.
+            let (head, body) = req.into_parts();
+            let bytes = axum::body::to_bytes(body, 128 * 1024)
+                .await
+                .map_err(|_| StatusCode::PAYLOAD_TOO_LARGE)?;
+            let input: goldenhoop_protocol::PreviewRequest =
+                serde_json::from_slice(&bytes).map_err(|_| StatusCode::BAD_REQUEST)?;
+            if matches!(
+                input,
+                goldenhoop_protocol::PreviewRequest::Open {
+                    port: 5900 | 31808 | 31809
+                }
+            ) {
+                return Err(FORBIDDEN);
+            }
+            let response = api
+                .oneshot(Request::from_parts(head, Body::from(bytes)))
+                .await
+                .unwrap_or_else(|never| match never {});
+            if !matches!(input, goldenhoop_protocol::PreviewRequest::Ports)
+                || !response.status().is_success()
+            {
+                return Ok(response);
+            }
+            let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+                .await
+                .map_err(|_| UNAVAILABLE)?;
+            let mut result: goldenhoop_protocol::PreviewResponse =
+                serde_json::from_slice(&bytes).map_err(|_| UNAVAILABLE)?;
+            if let goldenhoop_protocol::PreviewResponse::Ports { ports } = &mut result {
+                ports.retain(|p| !matches!(p, 5900 | 31808 | 31809));
+                return Ok(Json(result).into_response());
+            }
+            return Err(UNAVAILABLE);
+        }
         if workbench {
             let mut out = self
                 .workbench(config, req, limit, &parts)
@@ -372,6 +416,140 @@ mod tests {
         )
     }
 
+    async fn personal_config(api: &Router, store: &Store, admin: &str, reader: &str) {
+        let id = Uuid::new_v4();
+        let path = format!("/v1/sandbox-presets/{id}");
+        let mut definition = json!({"name":"dev","expected_version":0,"definition":{"environment":"python",
+            "name":"do not reuse","variables":{"MODE":"debug"}}});
+        assert_eq!(
+            call(api, reader, Method::PUT, &path, definition.clone())
+                .await
+                .0,
+            StatusCode::FORBIDDEN
+        );
+        let (status, first) = call(api, admin, Method::PUT, &path, definition.clone()).await;
+        assert_eq!(status, StatusCode::CREATED, "{first}");
+        assert_eq!(first["definition"]["name"], "");
+        assert_eq!(first["definition"]["template_variables"]["MODE"], "debug");
+        assert_eq!(first["definition"]["variables"], json!({}));
+        assert_eq!(
+            call(api, reader, Method::GET, &path, Value::Null).await.0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            call(api, admin, Method::PUT, &path, definition.clone())
+                .await
+                .0,
+            StatusCode::CONFLICT
+        );
+        definition["expected_version"] = json!(1);
+        definition["definition"]["variables"]["MODE"] = json!("info");
+        assert_eq!(
+            call(api, admin, Method::PUT, &path, definition.clone())
+                .await
+                .0,
+            StatusCode::CREATED
+        );
+        let (_, history) = call(api, admin, Method::GET, &path, Value::Null).await;
+        assert_eq!(history["items"][0]["version"], 2);
+        assert_eq!(
+            history["items"][1]["definition"]["template_variables"]["MODE"],
+            "debug"
+        );
+        assert_eq!(
+            call(
+                api,
+                admin,
+                Method::DELETE,
+                &format!("{path}/1"),
+                Value::Null
+            )
+            .await
+            .0,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            call(
+                api,
+                admin,
+                Method::DELETE,
+                &format!("{path}/2"),
+                Value::Null
+            )
+            .await
+            .0,
+            StatusCode::NO_CONTENT
+        );
+        let team = format!("/v1/sandbox-presets/{}", Uuid::new_v4());
+        definition["expected_version"] = json!(0);
+        definition["team"] = json!(true);
+        assert_eq!(
+            call(api, admin, Method::PUT, &team, definition.clone())
+                .await
+                .0,
+            StatusCode::CREATED
+        );
+        assert_eq!(
+            call(api, reader, Method::GET, &team, Value::Null).await.0,
+            StatusCode::OK
+        );
+        let path = "/v1/sandbox-connections";
+        let key = "example-synthetic-test-value";
+        let payload = json!({"host":"api.example.org","name":"read","prefix":"/v1/projects","methods":["GET"],"secret":key});
+        assert_eq!(
+            call(api, reader, Method::POST, path, payload.clone())
+                .await
+                .0,
+            StatusCode::FORBIDDEN
+        );
+        let (s, record) = call(api, admin, Method::POST, path, payload).await;
+        assert_eq!(s, StatusCode::CREATED, "{record}");
+        let target: Uuid = serde_json::from_value(record["id"].clone()).unwrap();
+        assert!(!record.to_string().contains(key));
+        let catalog = call(api, admin, Method::GET, path, Value::Null).await.1;
+        assert_eq!(catalog["items"], json!([record]));
+        assert!(!catalog.to_string().contains(key));
+        let db = store.development_catalog().unwrap();
+        let data: String = sqlx::query_scalar("SELECT sealed FROM sandbox_connections")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert!(!data.contains(key));
+        definition["definition"]["connections"] = json!({"DATA_URL":target});
+        assert!(
+            call(
+                api,
+                admin,
+                Method::PUT,
+                &format!("/v1/sandbox-presets/{}", Uuid::new_v4()),
+                definition
+            )
+            .await
+            .0
+            .is_client_error()
+        );
+        let unauthorized = store
+            .sandbox_connection_target(store.installation_id(), Uuid::new_v4(), target)
+            .await;
+        assert!(unauthorized.is_err());
+        assert_eq!(
+            call(
+                api,
+                admin,
+                Method::DELETE,
+                &format!("{path}/{target}"),
+                Value::Null
+            )
+            .await
+            .0,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(
+            call(api, admin, Method::GET, path, Value::Null).await.1["items"],
+            json!([])
+        );
+    }
+
     #[tokio::test]
     #[ignore = "requires a disposable PostgreSQL database"]
     async fn single_authority_roundtrip() {
@@ -390,6 +568,7 @@ mod tests {
             &admin,
             &path,
             17893,
+            Some(goldenhoop_credentials::VaultKey::from_bytes([37; 32])),
         )
         .await
         .unwrap();
@@ -443,6 +622,8 @@ mod tests {
             "/v1/dev-workspaces",
             "/v1/sandboxes/catalog",
             "/v1/sandbox-inventory",
+            "/v1/sandbox-presets",
+            "/v1/sandbox-connections",
         ] {
             assert_eq!(
                 call(&api, &admin, Method::GET, path, Value::Null).await.0,
@@ -476,6 +657,21 @@ mod tests {
             )
             .await
             .unwrap();
+        personal_config(&api, &store, &admin, &user.token).await;
+        for port in [5900, 31808, 31809] {
+            assert_eq!(
+                call(
+                    &api,
+                    &admin,
+                    Method::POST,
+                    &format!("/v1/sandboxes/{}/preview", Uuid::new_v4()),
+                    json!({"action":"open","port":port})
+                )
+                .await
+                .0,
+                StatusCode::FORBIDDEN
+            );
+        }
         assert_eq!(
             call(
                 &api,
@@ -569,6 +765,7 @@ mod tests {
             &admin,
             &path,
             17893,
+            Some(goldenhoop_credentials::VaultKey::from_bytes([37; 32])),
         )
         .await
         .unwrap();

@@ -266,13 +266,21 @@ def shared_control(c, spec, plan):
               and cfg["images"]["local-firecracker"] == vm["image"]
               and vm["image"] == "sha256:" + vm["desktop_rootfs_sha256"],
               "Desktop image or Kubernetes node identity differs from the control inventory")
+    if "credentialKeyFile" in spec:
+        vault = Path(c.protected_file(spec["credentialKeyFile"], private=True))
+        c.require(vault.stat().st_size == 32 and all(vault != p for p in paths.values())
+                  and all(spec["credentialKeyFile"] != spec.get(k) for k in FIELDS),
+                  "Service connection vault requires its own private 32-byte key")
+        paths["credentialKeyFile"] = vault
     return {"control_plane": "shared", "control_files": {
         name: c.file_digest(path) for name, path in paths.items()}}
 
 
 def inspect(c, path, scope, plan, *, port_check=True):
     spec = json.loads(Path(c.protected_file(str(path),private=True)).read_bytes())
-    c.require(isinstance(spec,dict) and set(spec) in (FIELDS,FIELDS | {"nodeObserverDir","clusterUid"},FIELDS | SHARED_FILES,FIELDS | SHARED_FILES | {"nodeObserverDir","clusterUid"}) and all(isinstance(s,str) and s.isprintable() for s in spec.values()),
+    choices = [FIELDS, FIELDS | SHARED_FILES, FIELDS | SHARED_FILES | {"credentialKeyFile"}]
+    c.require(isinstance(spec,dict) and any(set(spec) in (base,base | {"nodeObserverDir","clusterUid"}) for base in choices)
+              and all(isinstance(s,str) and s.isprintable() for s in spec.values()),
               "Service JSON requires precisely: " + ", ".join(sorted(FIELDS)))
     observer_environment(c, spec, plan)
     addr = address(c,spec["bind"],local=True)
@@ -327,6 +335,8 @@ def commands(binary,spec):
         control=json.loads(Path(spec["controlConfig"]).read_bytes())
         api+=["--control-config",spec["controlConfig"],"--desktop-assets",spec["desktopAssets"],
               "--desktop-origin","http://"+spec["bind"],"--desktop-image",control["images"]["local-firecracker"]]
+        if "credentialKeyFile" in spec:
+            api += ["--credential-key-file", spec["credentialKeyFile"]]
         worker.append("--shared-worker")
     return api,worker
 

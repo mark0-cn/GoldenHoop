@@ -480,6 +480,46 @@ impl KubernetesDriver {
         }
     }
 
+    // A busy node returned before dispatch, so only a read-only ping can be
+    // retried here. Check the same lease and native identity again each time.
+    async fn responsive(
+        &self,
+        row: &DurableReservation,
+        active: &ActiveAgent,
+        receipt: &AllocationReceipt,
+    ) -> Result<bool, ApiError> {
+        for attempt in 0..3 {
+            if attempt > 0 {
+                sleep(Duration::from_millis(75 * attempt)).await;
+                let current = self
+                    .journal
+                    .get(row.key)
+                    .await
+                    .map_err(journal_error)?
+                    .ok_or_else(unavailable)?;
+                if current.stop_requested
+                    || current.expires_at() <= Utc::now()
+                    || current.phase != DurablePhase::Bound
+                    || current.receipt.as_ref() != Some(receipt)
+                {
+                    return Ok(false);
+                }
+                let now = self.journal.observe(row.key).await.map_err(journal_error)?;
+                if self.active_agent(&current, &now).as_ref() != Some(active) {
+                    return Ok(false);
+                }
+            }
+            match active.rpc(&self.router, receipt, &AgentRequest::Ping).await {
+                Ok(AgentReply::Success(AgentResponse::Pong { version })) => {
+                    return Ok(version == goldenhoop_protocol::AGENT_WIRE_ID);
+                }
+                Err(RouteError::Busy) => continue,
+                _ => return Ok(false),
+            }
+        }
+        Ok(false)
+    }
+
     async fn observe_row(&self, row: &DurableReservation) -> Result<RuntimeObservation, ApiError> {
         let mut exit_code = None;
         let state = if matches!(
@@ -510,12 +550,7 @@ impl KubernetesDriver {
                     .is_some_and(|(identity, at)| {
                         identity == &agent && at.elapsed() < HEALTH_FRESHNESS
                     });
-                let responding = cached
-                    || matches!(
-                        agent.rpc(&self.router, &live.receipt, &AgentRequest::Ping).await,
-                        Ok(AgentReply::Success(AgentResponse::Pong { version }))
-                            if version == goldenhoop_protocol::AGENT_WIRE_ID
-                    );
+                let responding = cached || self.responsive(row, &agent, &live.receipt).await?;
                 if responding {
                     if !cached {
                         self.ready

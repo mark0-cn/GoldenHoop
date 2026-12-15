@@ -28,6 +28,7 @@ impl Hub {
         member: super::super::live::LiveMember,
         mode: Network,
         policy: Arc<Policy>,
+        owner: Uuid,
     ) -> Result<(), Fault> {
         let mut active = self.relays.lock().map_err(|_| internal())?;
         active.retain(|_, c| !c.is_closed());
@@ -41,6 +42,7 @@ impl Hub {
         active.insert(sid, cancel);
         let bridge = Arc::new(Relay {
             backend: Arc::new(member),
+            adapter: self.adapter(owner, sid),
             mode,
             policy,
             connections: self.connections.clone(),
@@ -154,7 +156,19 @@ impl Unified {
                 registry: self.routing.clone(),
                 key: self.caller.clone(),
             };
-            hub.start_relay(id, backend, w.settings.network, policy)?;
+            for (name, connection) in &w.settings.connections {
+                if spec
+                    .env
+                    .insert(name.clone(), connections::local_url(connection))
+                    .is_some()
+                {
+                    return Err(Fault(
+                        StatusCode::BAD_REQUEST,
+                        "Cannot override a service connection in a task",
+                    ));
+                }
+            }
+            hub.start_relay(id, backend, w.settings.network, policy, w.owner)?;
             // Proxy variables are installed by the guest launcher. They must
             // never be accepted as caller-supplied scheduled environment data.
             spec.argv.splice(
@@ -167,6 +181,7 @@ impl Unified {
     }
 }
 struct Relay {
+    adapter: Option<connections::Adapter>,
     backend: Arc<dyn Backend>,
     mode: Network,
     policy: Arc<Policy>,
@@ -256,6 +271,37 @@ impl Relay {
         let method = first.next().ok_or_else(denied)?;
         let uri = first.next().ok_or_else(denied)?;
         let secure = method == "CONNECT";
+        let service = uri.parse::<axum::http::Uri>().ok().is_some_and(|u| {
+            u.host()
+                .is_some_and(|h| h.to_ascii_lowercase().ends_with(connections::SUFFIX))
+        });
+        if service {
+            let result = if let Some(adapter) = &self.adapter {
+                timeout(
+                    Duration::from_secs(65),
+                    adapter.forward(
+                        &mut io,
+                        text,
+                        self.backend.clone(),
+                        self.policy.clone(),
+                        self.mode,
+                        &self.floor,
+                    ),
+                )
+                .await
+                .ok()
+                .and_then(Result::ok)
+            } else {
+                None
+            };
+            if result.is_none() {
+                io.write_all(
+                    b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await?;
+            }
+            return Ok(());
+        }
         let target = if secure {
             uri.strip_suffix(":443")
                 .filter(|h| self.policy.allowed(self.mode, h))
@@ -341,7 +387,7 @@ pub(super) fn valid_name(name: &str) -> bool {
                 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
         })
 }
-fn public(floor: &ProtectedDestinations, addr: SocketAddr) -> bool {
+pub(super) fn public(floor: &ProtectedDestinations, addr: SocketAddr) -> bool {
     let IpAddr::V4(ip) = addr.ip() else {
         return false;
     };

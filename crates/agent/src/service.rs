@@ -157,7 +157,7 @@ impl Agent {
         match request {
             AgentRequest::Preview { request } => self
                 .preview
-                .handle(request)
+                .handle(request, self.session_users.as_ref())
                 .await
                 .map(AgentResponse::Preview),
             AgentRequest::Ping => Ok(AgentResponse::Pong {

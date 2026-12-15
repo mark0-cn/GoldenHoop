@@ -1,5 +1,6 @@
 // One configuration form drives the four presets. Inputs are always literal.
 import {element,group,field,select,bytes} from "./ui.js";
+import {connectionFields} from "./configs.js";
 import {icon} from "./navigation.js";
 import {catalog as recipes} from "./choices.js";
 
@@ -231,6 +232,9 @@ export async function launchForm(ctx,preset="develop",initial={}){
   const size=select("屏幕分辨率",[["1280x720","1280 × 720"],["1600x900","1600 × 900"],["1024x768","1024 × 768"]]);
   const displayHelp=element("small");
   const variable=variableFields(ctx,initial.variables);
+  const services=await connectionFields(ctx,initial.connections,catalog.service_connections===true);
+  if(!current())return;
+  const inherited=Object.entries(initial.template_variables||{});
   const cpu=field("CPU 核数","2","number",{min:0.25,max:8,step:0.25});
   const memory=field("内存（GiB）","2","number",{min:0.25,max:16,step:0.25});
   const space=select("工作目录容量",[["auto","自动分配"],["1024","1 GiB"],["2048","2 GiB"],["3072","3 GiB"],["4096","4 GiB"]]);
@@ -256,8 +260,9 @@ export async function launchForm(ctx,preset="develop",initial={}){
   const source=fold("项目来源",project.node);
   const resourceHint=element("small");
   const compute=fold("资源与有效期",group("wb-fields",cpu.label,memory.label,space.label,ttl.label,idle.label,retention.label),resourceHint);
-  const variables=fold("环境变量与凭据",variable.node,envHelp,
-    element("small","外部服务凭据只通过已授权的绑定使用，普通变量中请勿粘贴密钥。"));
+  const variables=fold("环境变量与凭据",inherited.length?group("wb-stack",element("strong","继承的普通变量 · 同名沙箱变量优先"),
+    element("pre",inherited.map(([k,v])=>k+"="+v).join("\n"))):null,variable.node,envHelp,
+    element("small",services.node?"联网后可以引用 HTTPS 服务凭据。请勿把令牌粘贴到普通变量。":"普通变量在配置和任务记录中可见。请勿填写令牌或密码。"),services.node);
   const advanced=fold("启动与标签",cwd.label,startup.label,element("small","仅填写你信任的命令。每次全新启动执行一次，唤醒不会重复执行。"),metadata.node);
   const details=group("wb-stack launch-options",source,
     groupFields("环境",name.label,env.label),environmentNote,
@@ -321,6 +326,7 @@ export async function launchForm(ctx,preset="develop",initial={}){
       net==="offline"?"只在沙箱内运行。安装依赖可选默认白名单。":net==="allowlist"?
       "已包含 "+catalog.allowlist.length+" 个软件源域名，运行中可增删自定义域名。":"允许通过代理访问公网 HTTPS 及部分 HTTP 请求。内网、主机和元数据地址仍被隔离。";
     domainsText.label.hidden=net!=="allowlist";
+    services.update(!native&&net!=="offline");
     for(const field of [memory,ttl,cwd])field.input.disabled=native;
     for(const field of [idle,retention])field.label.hidden=!native;
     cpu.input.step=native?"1":"0.25";cpu.input.min=cpu.input.step;
@@ -328,7 +334,10 @@ export async function launchForm(ctx,preset="develop",initial={}){
     space.label.hidden=native||!item?.online_resize;
     for(const opt of space.input.options)opt.disabled=opt.value!=="auto"&&Number(opt.value)>Number(memory.input.value)*1024;
     if(space.input.selectedOptions[0]?.disabled)space.input.value="auto";
-    resourceHint.textContent=native?"释放计算资源请先休眠。":"目录数据占用沙箱内存，可用容量受内存上限约束。";
+    const caps=native?catalog.desktop_limits:catalog.command_limits;
+    if(!native)memory.input.max=String(Math.min(16,(caps?.memory_bytes||16*2**30)/2**30));
+    resourceHint.textContent=(native?"释放计算资源请先休眠。":"目录数据占用沙箱内存，可用容量受内存上限约束。")+
+      (caps?.pids?"此环境固定最多 "+(native?Math.min(256,caps.pids):caps.pids)+" 个进程。":"");
     const mode=persistence.input.value;
     const available=quota?.available;
     const message=native?"到期前请主动休眠，或设置空闲休眠。":mode==="files"?
@@ -356,7 +365,18 @@ export async function launchForm(ctx,preset="develop",initial={}){
     if(initial.cpu_millis)cpu.input.value=String(initial.cpu_millis/1000);
     if(initial.ttl_seconds&&[...ttl.input.options].some(o=>o.value===String(initial.ttl_seconds)))ttl.input.value=String(initial.ttl_seconds);
     if(initial.network&&catalog.can_network)network.input.value=initial.network;
-    if(initial.variables)variables.open=true;
+    if(initial.resolution)size.input.value=initial.resolution;
+    if(initial.working_directory)cwd.input.value=initial.working_directory;
+    if(initial.workspace_mib&&[...space.input.options].some(o=>o.value===String(initial.workspace_mib)))space.input.value=String(initial.workspace_mib);
+    if(initial.idle_seconds)idle.input.value=String(initial.idle_seconds);
+    if(initial.retention_seconds)retention.input.value=String(initial.retention_seconds);
+    if(initial.allow_hosts?.length)domainsText.input.value=initial.allow_hosts.join(", ");
+    if(inherited.length||Object.keys(initial.variables||{}).length)variables.open=true;
+    if(initial.presetName){
+      details.prepend(group("inline-note",element("strong","来自模板 · "+initial.presetName),
+        element("p",initial.startup?"请先检查启动命令。确认创建后才会执行。":"请核对该模板的环境变量与联网方式。")));
+      if(initial.startup){advanced.open=true;startup.input.value=initial.startup}
+    }
     update();
   }
   env.input.addEventListener("change",()=>{
@@ -383,7 +403,8 @@ export async function launchForm(ctx,preset="develop",initial={}){
       const spec={name:name.input.value.trim(),environment:env.input.value,desktop:desktop.input.checked,
         network:network.input.value,persistence:persistence.input.value,cpu_millis:cpu.input.valueAsNumber*1000,
         memory_mib:memory.input.valueAsNumber*1024,ttl_seconds:Number(ttl.input.value),working_directory:cwd.input.value,
-        variables:variable.value(),template_variables:initial.template_variables||{},labels:metadata.value(),startup:startup.input.value};
+        variables:variable.value(),connections:services.value(),template_variables:initial.template_variables||{},labels:metadata.value(),startup:startup.input.value};
+      for(const key of Object.keys(spec.connections))check(!Object.hasOwn(spec.variables,key)&&!Object.hasOwn(spec.template_variables,key),"凭据引用不能覆盖已有的普通变量。");
       if(spec.network==="allowlist")spec.allow_hosts=domains(domainsText.input.value);
       if(spec.desktop)spec.resolution=size.input.value;
       if(native){spec.idle_seconds=Number(idle.input.value);spec.retention_seconds=Number(retention.input.value)}

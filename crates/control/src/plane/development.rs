@@ -8,10 +8,12 @@ use goldenhoop_protocol::{
 use sha2::{Digest, Sha256};
 mod catalog;
 mod checkpoint;
+mod connections;
 mod display;
 mod launch;
 mod network;
 mod policy;
+mod presets;
 mod resize;
 mod settings;
 pub(crate) use catalog::Hub;
@@ -82,6 +84,8 @@ struct Settings {
     memory_mib: u64,
     #[serde(default)]
     variables: BTreeMap<String, String>,
+    #[serde(default)]
+    connections: BTreeMap<String, Uuid>,
     #[serde(default)]
     template_variables: BTreeMap<String, String>,
     #[serde(default = "settings::project_dir")]
@@ -281,6 +285,7 @@ impl Unified {
                     }
                     self.check_display(config, &settings)?;
                     self.dev_permit(true, settings.network)?;
+                    hub.check_connections(owner, &settings).await?;
                     Ok((
                         StatusCode::CREATED,
                         Json(hub.insert(&Workspace::new(owner, settings)).await?),
@@ -402,6 +407,7 @@ impl Unified {
                 settings.check(&envs)?;
                 self.check_display(config, &settings)?;
                 self.dev_permit(true, settings.network)?;
+                hub.check_connections(owner, &settings).await?;
                 if w.settings.name != settings.name || w.sandbox.is_some() {
                     return Err(Fault::conflict("Save and close before changing settings"));
                 }
@@ -524,11 +530,18 @@ impl Unified {
         w: &mut Workspace,
         publish: bool,
     ) -> Result<(), Fault> {
-        if w.ready && w.sandbox.is_some() {
+        if let Some(sid) = w.sandbox.filter(|_| w.ready) {
+            if !w.settings.startup.is_empty() && w.startup_execution.is_none() {
+                w.startup_execution = Some(self.start_user_command(hub, w, sid).await?);
+                if publish {
+                    hub.update(w).await?;
+                }
+            }
             return Ok(());
         }
         let member = self.dev_member()?;
         self.check_display(config, &w.settings)?;
+        hub.check_connections(w.owner, &w.settings).await?;
         let _permit = timeout(Duration::from_secs(25), hub.copies.acquire())
             .await
             .map_err(|_| Fault::conflict("Archive transfer busy"))?
@@ -576,6 +589,11 @@ impl Unified {
             self.ensure_display(hub, w, sid).await?;
         }
         if !w.settings.startup.is_empty() {
+            // Make this incarnation visible to the credential broker before
+            // starting a command which may use a protected service immediately.
+            if publish && !w.settings.connections.is_empty() {
+                hub.update(w).await?;
+            }
             w.startup_execution = Some(self.start_user_command(hub, w, sid).await?);
         }
         if publish {

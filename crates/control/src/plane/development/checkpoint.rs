@@ -39,7 +39,12 @@ pub(super) async fn close(member: &Member, sid: Uuid) -> Result<(), Fault> {
     }
     Err(unavailable())
 }
-async fn execute(m: &Member, id: Uuid, script: &str, params: &[&str]) -> Result<(), Fault> {
+pub(super) async fn execute(
+    m: &Member,
+    id: Uuid,
+    script: &str,
+    params: &[&str],
+) -> Result<(), Fault> {
     let mut spec = CommandSpec::new(
         ["/bin/sh", "-ceu", script, "development"]
             .into_iter()
@@ -47,13 +52,21 @@ async fn execute(m: &Member, id: Uuid, script: &str, params: &[&str]) -> Result<
     );
     spec.timeout_seconds = 250;
     spec.max_output_bytes = 65536;
-    let job: Value = m
-        .exchange(
-            Method::POST,
-            &format!("/v1/sandboxes/{id}/commands"),
-            Some(serde_json::to_vec(&spec).map_err(|_| invalid())?),
-        )
-        .await?;
+    // A probe can overlap the first reconciler observation. Keep one
+    // idempotency key across transient rejections. Never replay a command
+    // after it was accepted, or fall back to a different runtime.
+    let key = Uuid::new_v4().to_string();
+    let path = format!("/v1/sandboxes/{id}/commands");
+    let admission = Instant::now() + Duration::from_secs(10);
+    let job: Value = loop {
+        match m.submit(&path, &key, &spec).await {
+            Ok(job) => break job,
+            Err(Fault(CONFLICT | UNAVAILABLE, _)) if Instant::now() < admission => {
+                sleep(Duration::from_millis(450)).await
+            }
+            Err(err) => return Err(err),
+        }
+    };
     if job["sandbox_id"] != id.to_string() {
         return Err(unavailable());
     }
@@ -84,7 +97,10 @@ async fn execute(m: &Member, id: Uuid, script: &str, params: &[&str]) -> Result<
                 ));
             }
         }
-        if !matches!(v["state"].as_str(), Some("running" | "pending" | "queued"))
+        let awaiting_cleanup =
+            v["state"] == "succeeded" && v["exit_code"] == 0 && v["cleanup"] == "pending";
+        if (!awaiting_cleanup
+            && !matches!(v["state"].as_str(), Some("running" | "pending" | "queued")))
             || Instant::now() >= deadline
         {
             return Err(unavailable());
@@ -93,11 +109,17 @@ async fn execute(m: &Member, id: Uuid, script: &str, params: &[&str]) -> Result<
     }
 }
 async fn read(m: &Member, sid: Uuid, name: &str) -> Result<Vec<u8>, Fault> {
-    let v: Value = m
-        .get(&format!(
-            "/v1/sandboxes/{sid}/files?path={name}&max_bytes={CHUNK}"
-        ))
-        .await?;
+    let path = format!("/v1/sandboxes/{sid}/files?path={name}&max_bytes={CHUNK}");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let v = loop {
+        match m.get(&path).await {
+            Ok(row) => break row,
+            Err(CONFLICT | UNAVAILABLE) if Instant::now() < deadline => {
+                sleep(Duration::from_millis(450)).await
+            }
+            Err(s) => return Err(s.into()),
+        }
+    };
     STANDARD
         .decode(v["data_base64"].as_str().ok_or_else(unavailable)?)
         .map_err(|_| unavailable())

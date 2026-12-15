@@ -64,6 +64,7 @@ def workbench_flows(browser, assets, origin, token):
             "/v1/profiles":[dict(id="kubernetes-gvisor",availability="available",capabilities=["commands","files","artifacts"],max_resources=res)],
             "/v1/quota":dict(used=dict(res,sandboxes=1),limits=dict(max_sandboxes=10,cpu_cores=10,memory_gib=19),
                              available=dict(sandboxes=9,cpu_millis=9000,memory_bytes=17*2**30)),
+            "/v1/sandbox-presets":{"items":[],"can_publish":admin,"can_publish_team":admin},
             "/v1/sandbox-inventory":{"items":[item]},
             "/v1/sandboxes":{"items":[box] if live else []},
             "/v1/workspaces":{"items":[]},
@@ -75,12 +76,13 @@ def workbench_flows(browser, assets, origin, token):
             "/v1/jobs":{"items":[]},
             "/v1/artifacts":{"items":[]}
         }
-        if req.method=="PUT" and path=="/v1/dev-workspaces/"+logical+"/variables":
+        if req.method=="PUT" and path=="/v1/sandboxes/"+logical+"/variables":
             change=req.post_data_json
             assert change["sandbox_id"]==physical and change["expected_revision"]==0
             flags["version"]=1
             settings["variables"]=change["variables"]
-            return route.fulfill(json=dict(settings_revision=1,settings=settings))
+            assert change["generation"]==1
+            return route.fulfill(json=dict(settings_revision=1,id=logical,generation=1,sandbox_id=physical,variables=change["variables"],connections={}))
         if req.method=="PUT" and path=="/v1/sandboxes/"+physical+"/files":
             assert req.post_data_json["path"]=="project/app.py"
             encoded=req.post_data_json["data_base64"]

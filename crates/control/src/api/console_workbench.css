@@ -244,3 +244,7 @@ button:disabled:not([aria-busy=true]){cursor:not-allowed}
  .wb-empty .launch-preset .preset-icon{display:flex}
  .wb-empty .launch-preset{align-items:center}
 }
+
+.config-preview, .wb-fold pre, .wb-stack pre {white-space:pre-wrap;overflow-wrap:anywhere;max-width:100%}
+.inline-note {border-inline-start:3px solid #dcad3c;background:#fff9e9;border-radius:4px;padding:10px 14px;color:#654821;font-size:13px}
+.inline-note p {margin:4px 0 0}

@@ -1602,6 +1602,14 @@ def install_service(kube, config, plan, state, source, assets, owner, dependenci
     private = {k: v for k, v in spec.items() if k != "journalUrlFile"}
     if plan.get("shared_control"):
         private.update(install_desktop_manager(plan, state, assets, instance, agent))
+        # First install only. Recovery must never replace the key protecting
+        # previously written service connections with an unrelated new one.
+        key = state / "service-connections.key"
+        if not os.path.lexists(key):
+            require(not service.exists(), "Service credential key missing from the existing installation")
+            run([daemon, "vault-init", key])
+        require(installed_private_file(key).stat().st_size == 32, "Invalid service credential key")
+        private["credentialKeyFile"] = str(key)
     if plan["mode"] == "k3s" and (not service.exists() or "nodeObserverDir" in read(service)):
         private.update(install_node_observer(kube, state, owner, n, instance, node))
     keep(service, serial({**private, "bind": f"127.0.0.1:{port}", "tokenFile": str(token),

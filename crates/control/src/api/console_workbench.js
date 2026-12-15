@@ -1,6 +1,7 @@
 // The workbench joins durable sandbox identities with currently allocated runs.
 import {element,group,badge,short,bytes,date,table,field,select,labels} from "./ui.js";
 import {icon,tabControl} from "./navigation.js";
+import {savedTemplates,publishPreset,connectionPage,connectionFields} from "./configs.js";
 import {agentConnect} from "./agent.js";
 import {cards,fold,variableFields} from "./launch.js";
 import {explorer} from "./explorer.js";
@@ -151,16 +152,23 @@ export function workspaceUI(source){
     return ctx.developmentCenter({...ctx,request,remove:ctx.remove,button,form:ctx.form,panels,complete:ctx.complete,
       notice,confirmAction,terminal:ctx.terminal,files:ctx.files,preview:ctx.previewServices,copyButton:ctx.copyButton,check,refresh:ctx.refresh},catalog,false);
   }
-  function vars(r){
+  async function vars(r){
+    const still=panels.guard();
+    const refs=await connectionFields(ctx,r.work.settings.connections,r.network!=="offline"&&can("network"));
+    if(!still())return;
+    const inherited=Object.entries(r.work.settings.template_variables||{});
     const editor=variableFields(ctx,r.work.settings.variables);
     const hint=element("small","保存后，新命令和新终端使用新配置。已启动的进程和已提交的任务保持原值。");
-    const form=ctx.form([hint,editor.node],"保存变量",async()=>{
+    const inheritedInfo=inherited.length?[fold("模板变量 · 沙箱同名变量优先",element("pre",inherited.map(([k,v])=>k+"="+v).join("\n")))]:[];
+    const form=ctx.form([hint,...inheritedInfo,editor.node,...(refs.node?[refs.node]:[])],"保存变量",async()=>{
       const origin=panels.current();
-      const change={expected_revision:r.work.settings_revision,sandbox_id:r.binding.desktop_workspace_id&&r.mode==="memory"?
-        r.binding.desktop_workspace_id:r.binding.sandbox_id,variables:editor.value()};
-      const saved=await request("v1/dev-workspaces/"+uuid(r.id)+"/variables",{method:"PUT",body:change});
+      const change={expected_revision:r.work.settings_revision,sandbox_id:r.binding.sandbox_id,
+        generation:r.binding.generation,variables:editor.value(),connections:refs.value()};
+      const saved=await operations.run("保存环境变量",()=>request("v1/sandboxes/"+uuid(r.id)+"/variables",{method:"PUT",body:change}));
+      check(saved.id===r.id&&change.generation===saved.generation&&saved.sandbox_id===change.sandbox_id,"沙箱已变化，请刷新后核对。");
       r.work.settings_revision=saved.settings_revision;
-      r.work.settings.variables=saved.settings.variables;
+      r.work.settings.variables=saved.variables;
+      r.work.settings.connections=saved.connections;
       if(panels.current()===origin)await panels.back();
       notice("变量已保存，下次执行生效");
     });
@@ -180,7 +188,8 @@ export function workspaceUI(source){
       if(live&&ctx.capable(r.box,"pause")&&!r.desktop)add("暂停",()=>ctx.changeBox(r.box,"pause"));
     }
     if(r.work) {
-      add("环境变量",()=>vars(r));
+      if(eligible())add("环境变量",()=>vars(r));
+      if(eligible())add("保存为模板",()=>publishPreset(ctx,r));
       if(r.mode!=="memory"){
         if(!live&&!r.work.sandbox&&r.mode==="files")add("资源与启动设置",async()=>(await devTools()).settings(r.work));
         if(r.mode==="files")add("保存记录",async()=>(await devTools()).versions(r.work));
@@ -195,7 +204,7 @@ export function workspaceUI(source){
       }
     }
     if(r.state==="running"||r.state==="stopped")add("连接 Agent",()=>connect(r));
-    if(r.binding&&!r.work.sandbox)add("永久删除",()=>act(r,"delete"),"danger");
+    if(r.binding&&(!r.work.sandbox||retired.has(r.state)))add("永久删除",()=>act(r,"delete"),"danger");
     else if(r.state==="hibernated")add("删除休眠快照",()=>act(r,"discard"),"danger");
     else if(r.mode==="files"&&r.work?.sandbox)add("放弃未保存更改",()=>act(r,"abandon"),"danger");
     else if(r.box?.cleanup!=="complete"&&r.box&&!r.project&&!transient.has(r.state))add("终止并删除",()=>act(r,"terminate"),"danger");
@@ -224,7 +233,12 @@ export function workspaceUI(source){
     return actions;
   }
   function sandboxRow(r){
-    const name=button(r.name,()=>r.state==="running"?go(r.id,r.desktop?"desktop":"terminal"):config(r),"wb-link sandbox-name");
+    const name=button(r.name,()=>{
+      if(r.state==="running")return go(r.id,r.desktop?"desktop":can("execute")?"terminal":"editor");
+      if(eligible()&&r.binding&&r.state==="stopped")return act(r,"open");
+      if(eligible()&&r.binding&&r.state==="hibernated")return act(r,"resume");
+      return config(r);
+    },"wb-link sandbox-name");
     name.title=r.name;
     const identity=group("wb-identity",labelFor(r.environment),group("wb-title",name,element("small",
       (environmentNames[r.environment]||r.environment)+(r.graphical?" · 含桌面":""))));
@@ -349,7 +363,7 @@ export function workspaceUI(source){
         group("row",element("small",!opt.ready?"运行环境暂不可用":opt.desktop?"终端 · 桌面":"终端"),use)));
     }
     return [group("section-title",element("h2","预置环境"),element("small","选择一个模板，再按需调整显示、存储和联网方式。")),gallery,
-      ...await ctx.savedTemplates()];
+      ...await savedTemplates(ctx,catalog)];
   }
   async function images(){
     const records=ctx.health.instances.flatMap(m=>[...Object.entries(m.images||{}),...Object.entries(m.catalog||{})]);
@@ -405,7 +419,6 @@ export function workspaceUI(source){
   }
   unload=e=>{if(active?.dirty()){e.preventDefault();e.returnValue=true}};
   window.addEventListener("beforeunload",unload);
-  Object.assign(ctx,{go,toList,can,admin,exec,refreshIfHome,config,act,connect,devTools,vars,hasViewer,inventory,launch,optional,
-    savedTemplates:async()=>[]});
-  return {list,storage,archives,volumes,templates,images,preferences,account,integrations,detail,create:launch,leaveUnless,mounted,dispose};
+  Object.assign(ctx,{go,toList,can,admin,exec,refreshIfHome,config,act,connect,devTools,vars,hasViewer,inventory,launch,optional});
+  return {list,storage,archives,volumes,templates,images,connections:()=>connectionPage(ctx),preferences,account,integrations,detail,create:launch,leaveUnless,mounted,dispose};
 }

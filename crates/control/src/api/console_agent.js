@@ -23,7 +23,7 @@ export function agentConnect(ctx,record){
     (sid?'sandbox("'+sid+'")':wid?'sandbox_binding("'+wid+'")':'profiles()')+")";
   const rust=target?(sid?'let sandbox = client.sandbox("'+sid+'".parse()?).await?;':'let binding = client.sandbox_binding("'+wid+'".parse()?).await?;'):"let profiles = client.profiles().await?;";
   const ts=target?(sid?'const instance = await client.sandbox("'+sid+'");':'const instance = await client.sandboxBinding("'+wid+'");'):"const profiles = await client.profiles();";
-  const cli="goldenhoop --endpoint "+root.href+" "+(sid?"inspect "+sid:wid?"sandbox binding "+wid:"profiles");
+  const cli="goldenhoop --endpoint "+root.href+" "+(sid?"get "+sid:wid?"sandbox binding "+wid:"profiles");
   const variants={skill:[prompt,"复制提示词"],codex:[cfgToml,"复制 Codex 配置"],claude:[cfg,"复制 Claude Code 配置"],mcp:[cfg,"复制 MCP 配置"],
     python:[python,"复制 Python 示例"],rust:[rust,"复制 Rust 示例"],ts:[ts,"复制 TypeScript 示例"],cli:[cli,"复制命令"]};
   const anchor=group("wb-stack");

@@ -42,8 +42,8 @@ export function decorate() {
 
 const titles={sandboxes:"沙箱",workspaces:"桌面",projects:"开发工作区",files:"存储",archives:"项目归档",snapshots:"恢复点",volumes:"持久卷",
   overview:"运行概览",jobs:"任务中心",evaluation:"Agent 评测",templates:"模板库",skill:"Agent 接入",keys:"API 密钥",
-  cluster:"集群与节点",pools:"预热池",audit:"审计日志",settings:"实例设置",images:"镜像管理",client:"偏好设置",sandbox:"沙箱详情"};
-const admin=["overview","cluster","pools","images","audit","settings"];
+  cluster:"集群与节点",pools:"预热池",audit:"审计日志",settings:"实例设置",images:"镜像管理",connections:"服务凭据",client:"偏好设置",sandbox:"沙箱详情"};
+const admin=["overview","cluster","pools","images","connections","audit","settings"];
 export function navigation(route,capabilities,health) {
   const isAdmin=capabilities?.administrator===true;
   const main=route.split("/")[0];
@@ -68,6 +68,7 @@ export function navigation(route,capabilities,health) {
   const heading=document.getElementById("heading");
   heading.textContent=titles[name];
   const sectionsList=tabs.filter(k=>{
+    if(k==="connections")return !old;
     if(k==="projects")return old;
     if(k==="keys")return isAdmin;
     if(k==="volumes")return capabilities?.actions?.some(a=>a.id==="volume"&&a.authorized&&a.profiles.length);

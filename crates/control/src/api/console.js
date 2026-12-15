@@ -2031,7 +2031,7 @@ function makeWorkbench(){
     get health(){return health},get profiles(){return profiles},get access(){return access},login:lifetime.signal,
     get interval(){return intervalSeconds},setIntervalSeconds(n){intervalSeconds=n;schedule()},
     request,post,remove,collection,operation,complete,button,form,panels,openPanel,notice,refresh,perform,confirmAction,
-    until,check,uuid,key,base64,decode,root,copyButton,detail,terminal,jobs,streamEvents,center,capable,hostStatus:nodeStatus,developmentCenter,
+    until,check,uuid,key,base64,decode,root,copyButton,detail,terminal,jobs,streamEvents,center,capable,files,hostStatus:nodeStatus,developmentCenter,
     desktopAction,previewServices,executionLog,timeline,handoff,capture,clone,removeSnapshot,memoryCopies,changeBox,
     operations,userMessage,environmentNames,launchForm,profile,runtimeTable,legacyTemplates:templates,
     legacySandboxes:sandboxes,legacyDesktop:desktops,createSandbox,sessionExecutions,sessionKeys
@@ -2046,7 +2046,7 @@ function center(){
 const views = {
   projects:()=>center().view(),files:()=>workbench.storage(),
   archives:()=>workbench.archives(),volumes:()=>workbench.volumes(),images:()=>workbench.images(),
-  client:()=>workbench.preferences(),sandbox:()=>workbench.detail(),
+  connections:()=>workbench.connections(),client:()=>workbench.preferences(),sandbox:()=>workbench.detail(),
   jobs:jobs.view,
   overview, sandboxes:()=>workbench.list(),
   workspaces:()=>health.shared_control?workbench.list("desktop"):desktops(),

@@ -8,6 +8,8 @@ pub(super) const MAX_ARCHIVE: usize = 256 * 1024 * 1024;
 const MAX_TOTAL: i64 = 8 * 1024 * 1024 * 1024;
 pub(crate) struct Hub {
     pub(super) db: AnyPool,
+    pub(in crate::plane) vault: Option<goldenhoop_credentials::VaultKey>,
+    pub(in crate::plane) registry: Option<goldenhoop_store::Store>,
     postgres: bool,
     pub(in crate::plane) displays: std::collections::BTreeSet<String>,
     pub(super) locks: [tokio::sync::Mutex<()>; 64],
@@ -84,6 +86,8 @@ impl Hub {
         Ok(Self {
             db,
             postgres,
+            vault: None,
+            registry: None,
             displays: Default::default(),
             locks: std::array::from_fn(|_| tokio::sync::Mutex::new(())),
             copies: Semaphore::new(2),

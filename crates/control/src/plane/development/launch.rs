@@ -4,15 +4,7 @@ use goldenhoop_protocol::{
     Availability, LaunchSandbox, SandboxBinding, SandboxPersistence as Keep,
 };
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Action {
-    action: String,
-    generation: u64,
-    sandbox_id: Option<Uuid>,
-    #[serde(default)]
-    discard_unsaved: bool,
-}
+use goldenhoop_protocol::SandboxAction as Action;
 
 impl Workspace {
     fn binding(&self, state: &str) -> SandboxBinding {
@@ -39,7 +31,7 @@ impl Workspace {
             startup_execution: self.startup_execution,
         }
     }
-    fn from_launch(owner: Uuid, req: LaunchSandbox) -> Result<Self, Fault> {
+    pub(super) fn from_launch(owner: Uuid, req: LaunchSandbox) -> Result<Self, Fault> {
         let memory = req.persistence == Keep::Memory;
         let id = Uuid::new_v4();
         let name = if req.name.is_empty() {
@@ -71,6 +63,7 @@ impl Workspace {
                 .ttl_seconds
                 .unwrap_or(if memory { 1200 } else { lifetime() }),
             variables: req.variables,
+            connections: req.connections,
             template_variables: req.template_variables,
             startup: req.startup,
             working_directory: req.working_directory.unwrap_or_else(|| {
@@ -153,6 +146,7 @@ impl Unified {
                 "hibernate":name=="base" && desktop.is_some(),"online_resize": name!="base" && member.scheduled && command.is_some()})
         }).collect::<Vec<_>>();
         Ok(Json(json!({"environments":options,"can_create":self.dev_permit(true,Network::Offline).is_ok(),
+            "service_connections":hub.vault.is_some() && self.dev_permit(true,Network::Allowlist).is_ok(),
             "can_network":self.dev_permit(true,Network::Allowlist).is_ok(),"history":3,
             "max_archive_bytes":MAX_ARCHIVE,"allowlist":&*policy::DEFAULTS,"source_groups":&*policy::GROUPS,
             "command_limits":command.map(|p|p.max_resources.clone()),"desktop_limits":desktop.map(|p|p.max_resources.clone())})).into_response())
@@ -187,6 +181,7 @@ impl Unified {
         let proposal = Workspace::from_launch(owner, launch)?;
         proposal.settings.check(&self.dev_envs()?)?;
         self.check_display(config, &proposal.settings)?;
+        hub.check_connections(owner, &proposal.settings).await?;
         let id = self
             .store()?
             .claim_workspace(
@@ -213,7 +208,9 @@ impl Unified {
                 Fault::conflict("Sandbox launch in progress. Use the same request to retry")
             })?;
         let mut w = hub.read(owner, id).await?;
-        if w.original_lease == Some(w.lease) && !w.ready {
+        if w.original_lease == Some(w.lease)
+            && (!w.ready || (!w.settings.startup.is_empty() && w.startup_execution.is_none()))
+        {
             self.open_workspace(config, limit, hub, &mut w).await?;
         }
         let resolved = self.resolve_binding(&w).await?;
@@ -256,6 +253,9 @@ impl Unified {
                 .await;
             match current {
                 Ok(state) => {
+                    if state["workspace_id"] != sid.to_string() {
+                        return Err(internal());
+                    }
                     let mut r = w.binding(state["phase"].as_str().ok_or_else(internal)?);
                     r.generation = state["generation"].as_u64().ok_or_else(internal)?;
                     r.sandbox_id = Some(
@@ -263,7 +263,7 @@ impl Unified {
                             .map_err(|_| internal())?,
                     );
                     if r.state == "active" {
-                        r.state = "running".to_owned();
+                        r.state = if w.ready { "running" } else { "preparing" }.to_owned();
                     }
                     return Ok(r);
                 }
@@ -272,6 +272,9 @@ impl Unified {
             }
         }
         let raw = member.get(&format!("/v1/sandboxes/{sid}")).await?;
+        if raw["id"] != sid.to_string() {
+            return Err(internal());
+        }
         if raw["cleanup"] == "complete" {
             let mut result = w.binding(if w.settings.temporary || w.settings.memory {
                 "terminated"
@@ -306,24 +309,61 @@ impl Unified {
         }
         let member = self.dev_member()?;
         let action = change.action.as_str();
-        if action == "open" && !w.settings.memory {
+        // A confirmed cleanup can arrive after a failed open/close or while the
+        // user is away. Reconcile the durable pointer before editing or deleting.
+        if !w.settings.memory
+            && current.sandbox_id.is_none()
+            && let Some(expired) = w.sandbox
+        {
+            hub.disconnect(expired);
+            w.released();
+            hub.update(&w).await?;
+        }
+        if action == "display" {
+            if w.settings.memory || !w.ready || current.state != "running" {
+                return Err(Fault::conflict(
+                    "Start this sandbox before enabling the desktop",
+                ));
+            }
+            let sid = current.sandbox_id.ok_or_else(invalid)?;
+            if w.settings.display.is_none() {
+                w.settings.display = Some("1280x720".into());
+            }
+            self.check_display(config, &w.settings)?;
+            // Adding a viewer starts a supervised session in the current Pod.
+            // Do not advertise a display until a live handshake succeeds.
+            self.ensure_display(hub, &mut w, sid).await?;
+            hub.update(&w).await?;
+        } else if action == "open" && !w.settings.memory {
             if current.state == "terminated" {
                 return Err(Fault::conflict("Temporary sandbox was collected"));
             }
-            if current.state == "stopped" && w.sandbox.is_some() {
-                hub.disconnect(w.sandbox.ok_or_else(invalid)?);
-                w.released();
-                hub.update(&w).await?;
-            }
             self.open_workspace(config, limit, hub, &mut w).await?;
-        } else if action == "delete" && w.sandbox.is_none() {
+        } else if action == "delete"
+            && (w.sandbox.is_none()
+                || w.settings.memory
+                    && matches!(
+                        current.state.as_str(),
+                        "discarded" | "terminated" | "unavailable"
+                    )
+                    && member
+                        .get(&format!(
+                            "/v1/sandboxes/{}",
+                            current.sandbox_id.or(w.sandbox).ok_or_else(invalid)?
+                        ))
+                        .await?["cleanup"]
+                        == "complete")
+        {
             if !change.discard_unsaved {
                 return Err(invalid());
+            }
+            if w.sandbox.is_some() {
+                w.released();
+                hub.update(&w).await?;
             }
             hub.remove(&w).await?;
             return Ok(StatusCode::NO_CONTENT.into_response());
         } else if w.settings.memory {
-            let anchor = w.sandbox.ok_or_else(invalid)?;
             match action {
                 "open" if !w.ready => self.provision_memory(hub, &mut w).await?,
                 "terminate"
@@ -340,6 +380,7 @@ impl Unified {
                     return Ok(StatusCode::NO_CONTENT.into_response());
                 }
                 "hibernate" | "resume" | "discard" => {
+                    let anchor = w.sandbox.ok_or_else(invalid)?;
                     if action == "discard" && !change.discard_unsaved {
                         return Err(invalid());
                     }
@@ -394,6 +435,8 @@ impl Unified {
         let owner = self.dev_actor();
         self.dev_permit(false, Network::Offline)?;
         match (req.method(), parts) {
+            (_, ["v1", "sandbox-connections", rest @ ..]) => self.connections(hub, req, rest).await,
+            (_, ["v1", "sandbox-presets", rest @ ..]) => self.presets(config, req, rest).await,
             (&Method::GET, ["v1", "sandboxes", "catalog"]) => self.sandbox_catalog(config).await,
             (&Method::POST, ["v1", "sandboxes", "launch"]) => {
                 self.launch_space(config, req, limit).await
@@ -403,7 +446,7 @@ impl Unified {
                 let items=stream::iter(hub.list(owner).await?)
                     .map(|w|async move{
                         let binding=self.resolve_binding(&w).await?;
-                        Ok::<_,Fault>(json!({"binding":binding,"settings":w.settings,"settings_revision":w.settings_revision,
+                        Ok::<_,Fault>(json!({"binding":binding,"settings":w.settings,"settings_revision":w.settings_revision,"extra_hosts":w.extra_hosts,
                             "ready":w.ready,"saved_at":w.saved_at,"version":w.version,"expires_at":w.expires_at,
                             "workspace_mib":w.workspace_mib,"retained_workspace_mib":w.retained_workspace_mib}))
                     }).buffered(4).try_collect::<Vec<_>>().await?;
@@ -414,6 +457,28 @@ impl Unified {
                     .read(owner, Uuid::parse_str(id).map_err(|_| invalid())?)
                     .await?;
                 Ok(Json(self.resolve_binding(&w).await?).into_response())
+            }
+            (&Method::PUT, ["v1", "sandboxes", id, "variables"]) => {
+                let id = Uuid::parse_str(id).map_err(|_| invalid())?;
+                let change: goldenhoop_protocol::SandboxVariables =
+                    presets::json_body(req, 128 * 1024).await?;
+                let _lock = hub.locks[id.as_bytes()[0] as usize % hub.locks.len()]
+                    .try_lock()
+                    .map_err(|_| Fault::conflict("Sandbox busy. Wait for the pending operation"))?;
+                let mut w = hub.read(owner, id).await?;
+                self.dev_permit(true, w.settings.network)?;
+                let target = self.resolve_binding(&w).await?;
+                if change.generation != target.generation || change.sandbox_id != target.sandbox_id
+                {
+                    return Err(Fault::conflict(
+                        "Sandbox generation changed. Refresh before acting",
+                    ));
+                }
+                let update = json!({"variables":change.variables,"expected_revision":change.expected_revision,
+                    "sandbox_id":w.sandbox,"connections":change.connections});
+                let _ = hub.change_variables(&mut w, update).await?;
+                Ok(Json(json!({"id":id,"settings_revision":w.settings_revision,"variables":w.settings.variables,
+                    "connections":w.settings.connections,"generation":target.generation,"sandbox_id":target.sandbox_id})).into_response())
             }
             (&Method::POST, ["v1", "sandboxes", id, "lifecycle"]) => {
                 let id = Uuid::parse_str(id).map_err(|_| invalid())?;
