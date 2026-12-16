@@ -1,5 +1,25 @@
 # MCP 与命令行
 
+## 配对工具
+
+从沙箱的「连接 Agent」获取一次性配对提示。检查本机有无已注册的 GoldenHoop 工具。正常接入只需注册一次 `goldenhoop agent mcp`。每个客户端有自己的授权，可通过 `agent profiles` 查看，`agent use <名称>` 切换默认项目。切换后重新开启 MCP 会话。不要从正在进行的任务中切换目标。
+
+| 工具 | 使用方法 |
+| --- | --- |
+| sandbox_connect | 无参数。核对 logical_id、sandbox_id、generation、agent_id、key_id、state、policy、expires_at 和 project_root。缺失、目标不符、未运行或已过期时立即停止，不能用预期值填补缺失字段。只允许明示授权的项目唤醒，普通实例密钥不能跟随新实例。 |
+| files_list | 传 path，项目根目录使用点号。 |
+| files_read_batch | 传 paths 数组，每次最多 64 个 UTF-8 文件。保存返回的 sha256。 |
+| files_write_batch | 传 files 数组，每项包含 path、text。覆盖现有文件加 base_sha256。查看各文件的 verified 或 unchanged，部分失败先检查 uncertain_path。 |
+| sandbox_exec | 传 argv 数组和本次唯一 key。检查 success、exit_code、cleanup、truncated 和 saved_version。自动保存失败时只重试保存。 |
+| execution_start / execution_events | 异步启动返回 execution_id，按 after 游标续读。从 0 开始，断线后复用已确认的游标。确认终态后单独保存。 |
+| workspace_save | 传 expected_version 和唯一 key。用原参数重试，已保存的版本不得重复提交。版本冲突时先核对其他 Agent 的更改。 |
+| desktop_open / preview_open | 打开已启用的桌面，或用 port 请求交互式应用预览。预览入口限本人，禁止转发或写入日志。用完后用 preview_close 撤销。 |
+| workspace_allowlist | 仅在维护者已获授权且用户明确要求时，传 add 和 remove 两个域名数组。 |
+
+持续终端沿用 session_open、session_write、session_read、session_close。配对工具已经限定目标，不传 sandbox_id。命令次数预算按不同请求键计数，启动一个终端算一次，终端内的指令不单独计数。旧版工具以实际 tools/list 为准。用户要求仅远端执行时选择单独的受限启动方式，禁用本机项目操作。
+
+## 手动接入
+
 在客户端用 goldenhoop mcp --check 核对连接，goldenhoop mcp --config 输出不含令牌的接入配置。通过私有环境变量为 MCP 进程提供服务地址和密钥。MCP 工具清单会根据权限、已就绪运行时和客户端配置改变。工具列表发生变化后重新查询。
 
 - capabilities 获取实时目录。environment_create 输入 environment、key。需连续命令时 session_open、session_write、session_read、session_close。sequence 从 1 开始，首次读取 after 为 0，之后用返回的 after。向 shell 发送命令需包含换行。输入送达不代表命令成功。

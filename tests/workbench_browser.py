@@ -16,6 +16,7 @@ def workbench_flows(browser, assets, origin, token):
     issues=[]
     page.on("pageerror", lambda error: issues.append(str(error)))
     flags={"admin":True,"state":"running"}
+    pairid, principal=str(uuid4()),str(uuid4())
     saved_id,anchor,resumed,previous,current=(str(uuid4()) for _ in range(5))
     varmap={"NODE_ENV":"development"}
     settings={"name":"订单服务","environment":"python","variables":varmap,"network":"offline",
@@ -34,6 +35,9 @@ def workbench_flows(browser, assets, origin, token):
         path=urlsplit(req.url).path
         if path.startswith("/console/"):
             name=path[len("/console/"):]
+            if name=="clients/manifest.json":
+                assert "authorization" not in req.headers
+                return route.fulfill(json={k:{"sha256":"b"*64,"bytes":1024} for k in ("windows-x86_64","linux-x86_64")})
             if name=="skills/goldenhoop/manifest.json":
                 assert "authorization" not in req.headers
                 return route.fulfill(json=dict(name="goldenhoop",schema_version=1,version="test",sha256="a"*64,files=[]))
@@ -59,11 +63,13 @@ def workbench_flows(browser, assets, origin, token):
                      environment="python",desktop=False,generation=1,state=flags["state"],persistence="files")
         item=dict(binding=binding,settings=settings,settings_revision=flags.get("version",0),version=1,ready=live,expires_at=expires,workspace_mib=1024)
         responses={
-            "/healthz":dict(version="test",shared_control=True,kubernetes_only=True,dev_workspaces=True,
+            "/healthz":dict(version="test",shared_control=True,agent_pairing=1,kubernetes_only=True,dev_workspaces=True,
                              worker_ready=True,installation_id=instance,profiles_ready=["kubernetes-gvisor"],
                              instances=[dict(kind="control",installation_id=instance,port=17893,profiles=["kubernetes-gvisor"],
                                              images={"kubernetes-gvisor":"fixture"},catalog={"python":"fixture"})]),
             "/v1/capabilities":dict(schema_version=1,installation_id=instance,global_access=True,administrator=admin,permissions=["read","write","execute","network"] if admin else ["read"],
+                                    runtimes=[dict(profile="kubernetes-gvisor",ready=True,available_slots=9)],
+                                    environments=[dict(profile="kubernetes-gvisor",name="python")],
                                     actions=[dict(id="sandbox_create",authorized=admin,ready=admin)]),
             "/v1/profiles":[dict(id="kubernetes-gvisor",availability="available",capabilities=["commands","files","artifacts"],max_resources=res)],
             "/v1/quota":dict(used=dict(res,sandboxes=1),limits=dict(max_sandboxes=10,cpu_cores=10,memory_gib=19),
@@ -80,6 +86,18 @@ def workbench_flows(browser, assets, origin, token):
             "/v1/jobs":{"items":[]},
             "/v1/artifacts":{"items":[]}
         }
+        if path=="/v1/agent-grants" and req.method=="POST":
+            body=req.post_data_json
+            assert body["logical_id"]==logical and body["sandbox_id"]==physical and body["generation"]==1
+            assert body["policy"]==dict(role="developer",save=True,auto_save=True,wake=True,network=False,delete=False,max_runs=0)
+            flags["invite"]=dict(body,agent_id=principal,key_id=pairid,approved_at=None,last_seen=None,pair_until=expires,expires_at=expires)
+            return route.fulfill(json=flags["invite"],status=201)
+        if path=="/v1/agent-grants" and req.method=="GET":
+            return route.fulfill(json={"items":[dict(grant=flags["invite"],code="40ce6cad2412",revoked=False)] if flags.get("invite") else []})
+        if path=="/v1/agent-grants/"+pairid+"/approve":
+            assert req.method=="POST" and req.post_data_json==dict(code="40ce6cad2412")
+            flags["invite"]["approved_at"]=expires
+            return route.fulfill(json=flags["invite"])
         if flags.get("snapshots"):
             runtime="local-firecracker"
             responses["/v1/profiles"].append(dict(id=runtime,availability="available",capabilities=["memory_snapshot"],max_resources=res))
@@ -221,7 +239,26 @@ def workbench_flows(browser, assets, origin, token):
         expect(panel).to_contain_text(logical)
         assert token not in panel.inner_text()
         expect(panel).to_contain_text(origin+"console/skills/goldenhoop/SKILL.md")
-        page.keyboard.press("Escape")
+        role=panel.get_by_label("授权角色")
+        role.select_option("viewer")
+        expect(panel.get_by_text("允许保存项目版本")).to_be_hidden()
+        role.select_option("developer")
+        panel.get_by_text("允许唤醒及跟随此项目的新实例").click()
+        page.evaluate("Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async text=>window.copied=text}})")
+        btn("生成配对提示").click()
+        expect(panel).to_contain_text("40ce6cad2412")
+        panel.get_by_label("本机系统").select_option("windows-x86_64")
+        btn("复制配对提示").click()
+        prompt=page.evaluate("window.copied")
+        assert token not in prompt and pairid in prompt and logical in prompt
+        assert "Get-FileHash" in prompt and "b"*64 in prompt and "agent setup --client codex" in prompt
+        assert origin+"console/clients/windows-x86_64" in prompt
+        fits()
+        btn("确认配对").click()
+        page.locator(".confirmation").get_by_text("核对一致并授权",exact=True).click()
+        expect(panel).to_contain_text("授权成功")
+        page.locator("#close").click()
+        expect(panel).to_be_hidden()
         btn("保存并停止").click()
         expect(page.locator("#content")).to_contain_text("已停止")
         expect(page.locator(".sandbox-name")).to_have_count(1)
@@ -247,6 +284,16 @@ def workbench_flows(browser, assets, origin, token):
         expect(page.locator(".activity")).to_contain_text("当前运行实例或设置已变化，请刷新后再操作。")
         assert flags.get("action")==dict(action="resume",generation=2,sandbox_id=resumed,discard_unsaved=False)
         flags["snapshots"]=False
+        page.evaluate("location.hash='skill'")
+        expect(main).to_contain_text("Agent 连接与授权")
+        expect(main).to_contain_text("已授权，等待连接")
+        main.get_by_label("本机系统").select_option("windows-x86_64")
+        main.locator('select[name="更新检查频率"]:visible').select_option("12")
+        btn("复制完整接入提示").click()
+        prompt=page.evaluate("window.copied")
+        assert token not in prompt and "--interval-hours 12" in prompt and "每 12 小时" in prompt
+        assert "agent setup --client codex" in prompt and "--pair" not in prompt
+        fits()
         page.locator("#logout").click()
         flags["admin"]=False
         connect()

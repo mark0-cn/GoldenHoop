@@ -4,6 +4,12 @@ import {element,group,select} from "./ui.js";
 
 const periods=[[24,"每天"],[6,"每 6 小时"],[12,"每 12 小时"],[72,"每 3 天"],[168,"每周"]];
 let hours=24;
+export function periodChoice(){
+  const choice=select("更新检查频率",periods);
+  choice.input.value=String(hours);
+  choice.input.addEventListener("change",()=>{hours=Number(choice.input.value)});
+  return choice;
+}
 export function checkAdvice(){
   return "每 "+hours+" 小时检查更新，错过时下次补查。发现差异先提醒我，保留本地修改。";
 }
@@ -27,11 +33,10 @@ export function skillLink() {
 const reasons={permission_denied:"权限不足",unsupported:"未启用",quota_full:"名额已满",
   runtime_unavailable:"运行环境不可用",service_unavailable:"服务暂不可用",unverified:"待核实"};
 
-export async function skillView({health,profiles,request,copyButton,environmentNames}) {
+export async function skillView({health,profiles,request,copyButton,environmentNames,installer}) {
   const entry=new URL("skills/goldenhoop/SKILL.md",location.origin+location.pathname);
   const prompt=()=>"请帮我安装并启用 GoldenHoop Skill（"+entry.href+"）。校验完整技能包，只读检查可用权限。"+checkAdvice();
-  const choice=select("更新检查频率",periods);
-  choice.input.value=String(hours);
+  const choice=periodChoice();
   const message=element("p","","skill-prompt");
   const copy=group("actions");
   const updates=group("actions");
@@ -41,7 +46,7 @@ export async function skillView({health,profiles,request,copyButton,environmentN
     const text="请检查已安装的 GoldenHoop Skill（"+entry.href+"）是否有更新。先核对同源清单与文件摘要，若旧版没有检查脚本，请提示我更新完整技能包。"+checkAdvice();
     updates.replaceChildren(copyButton("复制检查提示",text),copyButton("复制常驻检查命令","python -B scripts/updates.py --watch --interval-hours "+hours));
   };
-  choice.input.onchange=()=>{hours=Number(choice.input.value);render()};
+  choice.input.onchange=render;
   render();
   function link(title,file) {
     const a=element("a",title,"skill-link");
@@ -50,7 +55,7 @@ export async function skillView({health,profiles,request,copyButton,environmentN
     return a;
   }
   const intro=group("box skill-intro skill-install",group("section-title",element("h2","让 Agent 使用 GoldenHoop"),copy),
-    element("small","复制给支持 Skill 的 Agent。安装不会创建沙箱，API 密钥请单独配置。"),
+    element("small","仅安装 Skill 时需要自行配置访问凭据。安装不会创建沙箱。"),
     message,group("actions",copyButton("复制 Skill 地址",entry.href),
       link("下载完整技能包","bundle.tar"),link("查看 SKILL.md","SKILL.md"),link("校验清单","manifest.json")));
   const current=health.shared_control?await published(entry):null;
@@ -58,7 +63,13 @@ export async function skillView({health,profiles,request,copyButton,environmentN
   const schedule=group("wb-stack skill-update",group("section-title",element("strong","定期检查更新"),element("small",edition)),
     group("row",choice.label,updates),
     element("small","选择频率后，把提示发给 Agent。已有安装选「复制检查提示」。需要按时检查，请在技能目录运行常驻命令。检查无需密钥，也不会自动覆盖。"));
-  intro.append(schedule);
+  if(health.agent_pairing===1&&installer){
+    const more=element("details","","agent-advanced");
+    more.append(element("summary","手动安装 Skill 与下载文件"),...intro.childNodes,schedule);
+    intro.append(element("h2","安装 GoldenHoop 并连接 Agent"),
+      element("p","选择客户端，复制提示给 Agent。已有项目可直接到「沙箱 → 连接 Agent」完成安装和配对。"),
+      await installer(),more);
+  }else intro.append(schedule);
   const report=await request("v1/capabilities").catch(error=>{
     if (error.status===401 || error.name==="AbortError") throw error;
     return null;
@@ -70,7 +81,8 @@ export async function skillView({health,profiles,request,copyButton,environmentN
     element("p","按任务选择 MCP、命令行或 SDK。浏览器无法读取另一台设备的 Agent 配置。首次接入请让 Agent 运行只读自检。"),
     group("actions",link("Python","references/python-sdk.md"),link("Rust","references/rust-sdk.md"),
       link("TypeScript","references/typescript-sdk.md"),link("MCP 与 CLI","references/mcp.md"),link("HTTP","references/http.md")),
-    group("row",element("code","goldenhoop mcp --check"),copyButton("复制自检命令","goldenhoop mcp --check")),
+    group("row",element("code",health.agent_pairing===1?"goldenhoop agent doctor":"goldenhoop mcp --check"),
+      copyButton("复制自检命令",health.agent_pairing===1?"goldenhoop agent doctor":"goldenhoop mcp --check")),
     element("small","还没有 CLI 时，可在技能目录中运行 python scripts/doctor.py。二进制文件工具需要在客户端设置专用交换目录 GOLDENHOOP_TRANSFER_DIR。"),keys));
   if (!report || report.schema_version!==1 || report.installation_id!==health.installation_id) {
     const info=group("box skill-intro",element("h2","能力清单暂不可用"),

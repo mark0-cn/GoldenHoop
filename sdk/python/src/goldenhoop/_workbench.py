@@ -1,5 +1,6 @@
 """Shared sandbox requests. Require the observed incarnation for every write."""
 from __future__ import annotations
+from datetime import datetime, timezone
 from typing import Any, Literal, TypedDict
 from uuid import UUID
 from ._protocol import ProtocolError, identity
@@ -86,4 +87,52 @@ def saved(current, revision, variables, result):
             or result.get("sandbox_id") != current["sandbox_id"] or result.get("generation") != current["generation"]
             or result.get("variables") != variables or result.get("settings_revision") not in (revision, revision + 1)):
         raise ProtocolError("sandbox variable response mismatch")
+    return result
+
+def agent_connection(value: Any, logical_id: str, expected: SandboxBinding | None = None) -> dict:
+    """Validate an agent receipt without supplying defaults for missing identity fields."""
+    if not isinstance(value, dict):
+        raise ProtocolError("missing agent receipt")
+    current = binding(value.get("binding"), logical_id)
+    checked_id(value.get("agent_id"))
+    checked_id(value.get("key_id"))
+    try:
+        timestamp = value.get("expires_at")
+        if not isinstance(timestamp, str):
+            raise ValueError()
+        expires = datetime.fromisoformat(timestamp.removesuffix("Z") + ("+00:00" if timestamp.endswith("Z") else ""))
+        if expires.tzinfo is None or expires <= datetime.now(timezone.utc):
+            raise ValueError()
+    except ValueError:
+        raise ProtocolError("missing, invalid or expired project grant") from None
+    policy = value.get("policy")
+    if (not isinstance(policy, dict) or policy.get("role") not in ("developer", "viewer", "maintainer")
+            or any(type(policy.get(k)) is not bool for k in ("save", "auto_save", "wake", "network", "delete"))
+            or type(value.get("version")) is not int or value["version"] < 0
+            or value.get("project_root") not in ("/workspace", "/workspace/project")):
+        raise ProtocolError("missing project version or policy")
+    if expected is not None:
+        binding(expected, logical_id)
+        if any(current[k] != expected[k] for k in ("sandbox_id", "generation")):
+            raise ProtocolError("agent run changed")
+    return value
+
+
+def save_request(current: dict, key: str) -> dict:
+    if not key:
+        raise ValueError("provide a stable save key")
+    target = binding(current.get("binding"))
+    agent_connection(current, target["id"])
+    if current["policy"]["save"] is not True or target["state"] != "running":
+        raise ValueError("saving requires an authorized running file project")
+    return dict(logical_id=target["id"], sandbox_id=target["sandbox_id"],
+                generation=target["generation"], expected_version=current["version"])
+
+
+def saved_agent(result: Any, current: dict) -> dict:
+    target = current["binding"]
+    result = agent_connection(result, target["id"], target)
+    if (result["version"] != current["version"] + 1
+            or any(result[k] != current[k] for k in ("agent_id", "key_id"))):
+        raise ProtocolError("agent save receipt mismatch")
     return result

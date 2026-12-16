@@ -145,3 +145,49 @@ pub struct AuditPage {
     /// Freeze this bound on subsequent pages, including audit-read events.
     pub through_sequence: u64,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentRole {
+    Viewer,
+    Developer,
+    Maintainer,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AgentPolicy {
+    pub role: AgentRole,
+    #[serde(default)]
+    pub save: bool,
+    #[serde(default)]
+    pub auto_save: bool,
+    #[serde(default)]
+    pub wake: bool,
+    #[serde(default)]
+    pub network: bool,
+    #[serde(default)]
+    pub delete: bool,
+    /// Maximum distinct command or session submissions in this grant. Zero means unrestricted.
+    #[serde(default)]
+    pub max_runs: u32,
+}
+impl AgentPolicy {
+    pub fn valid(&self) -> bool {
+        !(self.auto_save && !self.save)
+            && (self.role == AgentRole::Maintainer || !(self.network || self.delete))
+            && (self.role != AgentRole::Viewer || !(self.save || self.wake || self.max_runs > 0))
+            && self.max_runs <= 10000
+    }
+    pub fn permissions(&self, online: bool) -> BTreeSet<KeyPermission> {
+        use KeyPermission::*;
+        let mut p = BTreeSet::from([Read]);
+        if self.role != AgentRole::Viewer {
+            p.extend([Write, Execute]);
+            if online {
+                p.insert(Network);
+            }
+        }
+        p
+    }
+}

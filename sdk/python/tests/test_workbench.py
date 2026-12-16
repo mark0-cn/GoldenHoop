@@ -118,3 +118,52 @@ class ManagedHandle(TestCase):
         copy = handle.clone("new", key="stable")
         self.assertNotEqual(copy.id, row["id"])
         c.clone_sandbox.assert_called_once_with(row["id"], "new", saved, key="stable")
+
+def paired_dispatch(row):
+    session = dict(binding=row, agent_id=str(uuid4()), key_id=str(uuid4()), version=7,
+                   policy=dict(role="developer", save=True, auto_save=False, wake=True, network=False, delete=False),
+                   expires_at="2099-01-01T00:00:00Z", project_root="/workspace/project")
+    def handler(req):
+        value = json.loads(req.content)
+        assert req.method == "POST" and value["logical_id"] == row["id"]
+        if req.url.path == "/tenant/v1/agent/connect":
+            assert value["client"] == "python" and not value["wake"]
+            return httpx.Response(200, json=session)
+        assert req.url.path == "/tenant/v1/agent/save"
+        assert value["generation"] == row["generation"] and value["expected_version"] == 7
+        assert value["sandbox_id"] == row["sandbox_id"]
+        stale = dict(row, sandbox_id=str(uuid4()))
+        return httpx.Response(200, json=dict(session, version=8,
+                              binding=stale if req.headers["idempotency-key"]=="crossed" else row))
+    return handler
+
+
+class PairedAgent(IsolatedAsyncioTestCase):
+    def test_connect_and_save(self):
+        row = binding()
+        with Client(URL, TOKEN) as c:
+            c._http.close()
+            c._http=httpx.Client(base_url=URL, transport=httpx.MockTransport(paired_dispatch(row)))
+            agent=c.agent_connect(row["id"], expected=row)
+            self.assertEqual(c.agent_save(agent, key="one")["version"], 8)
+            with self.assertRaises(ProtocolError):
+                c.agent_save(agent, key="crossed")
+            with self.assertRaises(ProtocolError):
+                c.agent_connect(row["id"], expected=dict(row, generation=4))
+            with self.assertRaises(ValueError):
+                c.agent_save(dict(agent, policy=dict(agent['policy'], save=False)), key="no")
+            for expiry in [None, "2000-01-01T00:00:00Z", "2099-01-01"]:
+                with self.assertRaises(ProtocolError):
+                    c.agent_save(dict(agent, expires_at=expiry), key="expired")
+            with self.assertRaises(ProtocolError):
+                c.agent_save(dict(agent, key_id=None), key="missing")
+
+    async def test_async_connect_and_save(self):
+        row = binding()
+        async with AsyncClient(URL, TOKEN) as c:
+            await c._http.aclose()
+            c._http=httpx.AsyncClient(base_url=URL, transport=httpx.MockTransport(paired_dispatch(row)))
+            agent=await c.agent_connect(row["id"], expected=row)
+            self.assertEqual((await c.agent_save(agent,key="one"))["version"],8)
+            with self.assertRaises(ProtocolError):
+                await c.agent_save(agent,key="crossed")

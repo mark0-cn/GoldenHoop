@@ -8,6 +8,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+chrono.workspace = true
 goldenhoop-protocol.workspace = true
 goldenhoop-credentials.workspace = true
 reqwest.workspace = true

@@ -44,6 +44,7 @@ mod volume_restorations;
 pub use rootfs_restorations::StoredRootfsRestoration;
 pub use volume_restorations::{StoredVolumeRestoration, VolumeRestorationPhase};
 mod security;
+pub use security::AgentGrant;
 mod sessions;
 mod snapshots;
 pub use networks::{

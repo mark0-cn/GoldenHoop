@@ -38,3 +38,7 @@
 | 查询配置模板 | GET v1/sandbox-presets，指定版本历史时追加 /{模板 ID} |
 
 固定 ID 只能用于上述管理操作以及保存项目的兼容接口。命令、任务、文件、终端和应用预览使用返回的当前 sandbox_id。桌面连接使用 desktop_workspace_id 和对应 generation。不要自行推算代数。出现超时或 409 先重新读取状态，禁止用替换后的 ID 重放旧请求。
+
+## 已配对的 Agent
+
+使用官方 MCP 或 SDK。POST v1/agent/connect 提交 logical_id、client 和 wake，指定运行实例时同时提交 sandbox_id 和 generation，且 wake 为 false。响应含 binding、policy、version 和 expires_at。POST v1/agent/save 传 logical_id、sandbox_id、generation 和 expected_version，带稳定的 Idempotency-Key。只对获明确保存权限的文件项目开放。授权失效、运行更换或版本冲突时停止并核对。不要复用控制台管理员令牌。

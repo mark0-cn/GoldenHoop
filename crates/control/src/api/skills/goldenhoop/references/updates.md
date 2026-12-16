@@ -1,5 +1,7 @@
 # Skill 更新检查
 
+已通过官方安装命令接入的客户端优先使用 `goldenhoop agent check`。CLI 和 MCP 共用同一份程序，Skill 的清单缓存与独立脚本共用。已有检查任务时继续复用，未设置常驻检查时随下次使用补查。只有用户同意后才能运行 `goldenhoop agent update`，完成后重新启动客户端并核对新摘要。手动安装的 Skill 使用以下命令。
+
 使用客户端已信任的 GoldenHoop 服务根地址，保留协议、主机、端口和部署前缀。通过 `GOLDENHOOP_ENDPOINT` 配置地址，私有证书可用 `GOLDENHOOP_CA_FILE`。检查只访问同源的公开清单，不需要 API 密钥。
 
 在已安装的技能目录内使用 Python 3.11 或更高版本。

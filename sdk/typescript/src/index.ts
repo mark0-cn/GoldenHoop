@@ -40,6 +40,23 @@ export interface LaunchSandbox {
   idle_seconds?:number;
   retention_seconds?:number;
 }
+export interface AgentConnection {
+  agent_id:Id;key_id:Id;name:string;binding:SandboxBinding;version:number;
+  policy:{role:"viewer"|"developer"|"maintainer";save:boolean;auto_save:boolean;wake:boolean;network:boolean;delete:boolean;max_runs:number};
+  expires_at:string;remaining_runs:number|null;network_revision:number;project_root:"/workspace"|"/workspace/project";
+}
+
+function checkAgent(value:AgentConnection,logicalId:Id,expected?:SandboxBinding){
+  check(!!value&&Number.isSafeInteger(value.version)&&value.version>=0&&["developer","viewer","maintainer"].includes(value.policy?.role)&&
+    [value.policy.save,value.policy.auto_save,value.policy.wake,value.policy.network,value.policy.delete].every(v=>typeof v==="boolean")&&
+    typeof value.expires_at==="string"&&/(?:Z|[+-]\d\d:\d\d)$/.test(value.expires_at)&&Date.parse(value.expires_at)>Date.now()&&
+    ["/workspace","/workspace/project"].includes(value.project_root),"Invalid project receipt");
+  id(value.agent_id);id(value.key_id);
+  const actual=checkBinding(value.binding,logicalId);
+  if(expected)check(actual.sandbox_id===expected.sandbox_id&&actual.generation===expected.generation,"Unexpected running instance");
+  return value;
+}
+
 export interface SandboxBinding {
   id:Id;
   sandbox_id:Id|null;
@@ -256,6 +273,23 @@ export class Client {
     check(b.environment===spec.environment && b.persistence===(spec.persistence??"temporary") &&
           (!spec.name||spec.name===b.name) && (!spec.desktop||b.desktop),"Unexpected launch result");
     return b;
+  }
+  /** An explicit wake can follow a new run only under a project grant. */
+  async agentConnect(logicalId:Id,options:{wake?:boolean;expected?:SandboxBinding}={}){
+    const {expected,wake=false}=options;
+    if(expected){checkBinding(expected,logicalId);check(!wake,"Pinned run cannot follow a replacement");}
+    const input={logical_id:id(logicalId),client:"typescript",wake,generation:expected?.generation,sandbox_id:expected?.sandbox_id};
+    return checkAgent(await this.request<AgentConnection>("v1/agent/connect","POST",input,undefined,AbortSignal.timeout(430000)),logicalId,expected);
+  }
+  /** Retry a lost reply with the original receipt and request key. */
+  async agentSave(current:AgentConnection,key:string){
+    const b=checkBinding(current.binding);
+    checkAgent(current,b.id);
+    check(!!key&&current.policy.save&&b.state==="running","Save requires a running project, grant and request key");
+    const body={logical_id:b.id,sandbox_id:b.sandbox_id,generation:b.generation,expected_version:current.version};
+    const value=checkAgent(await this.request<AgentConnection>("v1/agent/save","POST",body,key,AbortSignal.timeout(430000)),b.id,b);
+    check(value.agent_id===current.agent_id&&value.key_id===current.key_id&&value.version===current.version+1,"Unexpected saved project");
+    return value;
   }
   async sandboxBinding(logicalId:Id){
     return checkBinding(await this.request<SandboxBinding>("v1/sandboxes/"+id(logicalId)+"/binding"),logicalId);

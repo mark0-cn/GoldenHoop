@@ -2,7 +2,7 @@
 
 [简体中文](agent-workspaces.zh-CN.md)
 
-[Set the service URL and token](clients.md) on the machine running your app. [Connect an MCP client](#connect-an-mcp-client) to let an assistant use the sandbox, or [try the TypeScript example](#typescript) in your own program. To add software to an image, [build a template](#prepare-templates) on the Linux Docker host.
+On the unified workbench, [pair a sandbox](#pair-agent). For a standalone SDK, [set the service URL and token](clients.md) on the machine running your app. [Connect an MCP client](#connect-an-mcp-client) to let an assistant use the sandbox, or [try the TypeScript example](#typescript) in your own program. To add software to an image, [build a template](#prepare-templates) on the Linux Docker host.
 
 Choose the CLI and SDK for your server version. The client can run on Windows. Build images and adjust desktop network access on the server.
 
@@ -20,7 +20,7 @@ Use a matching CLI or SDK with the unified HTTPS endpoint. Run `goldenhoop capab
 5. Edit in `/workspace/project`. Dependency caches use `/workspace/.dev-cache`. Open terminals, the editor, the display and discovered web services in the same workbench. Find artifacts and project versions under **Storage**. **Sync and export** checks conflicts or exports changed files, a deletion list and text patches where available. A change archive is limited to 16 MiB.
 6. Use **Save version** or **Save and stop** before expiry. Stop active writers before archiving. The service keeps the latest three versions, each up to 256 MiB compressed, within an 8 GiB installation budget. Use history to download, restore or copy a version. A clone starts offline with no compute allocation, service references or startup command. Archives and caches can contain private files.
 7. Use **Expand** on eligible Kubernetes 1.37 nodes. The RAM-backed directory starts at half of sandbox memory, capped at 4 GiB. Live growth cannot exceed the smaller of 4 GiB and the sandbox memory limit. Files consume the same RAM as programs. **Save and reopen** explicitly obtains a larger memory budget. It needs an extra slot and stops old processes. The logical ID stays fixed. The physical run ID changes.
-8. Choose **Connect Agent** and copy the instructions for the target. Pass a run-scoped credential through private client settings. Check the new run ID after restart or wake. Configure a trusted private certificate through `GOLDENHOOP_CA_FILE`. If all work must stay remote, also disable the agent client's built-in local shell and editor tools.
+8. Choose **Connect Agent**. [Pair a device](#pair-agent) for project save permissions or use a short-lived run-only key. A run-only key needs fresh authorization after a restart. Use `GOLDENHOOP_CA_FILE` for a private trust root.
 
 ```bash
 goldenhoop sandbox catalog
@@ -150,11 +150,57 @@ The root-private JSON object maps each selected name (`python`, `nodejs`, `rust`
 
 To build graphical development environments use `scripts/build_supervised_catalog.py` from the source tree with a reviewed digest-pinned source catalog, the matching static agent, containerd and a verified read-only desktop root filesystem. Supply `environments.tar`, `environments.json` and `desktop-environments.json` together to the installer. Only list environments tested with a working graphical session. A command-only image needs the actual display binaries and session support before it can be advertised.
 
+<a name="pair-agent"></a>
+
+## Pair a sandbox and continue development
+
+1. Select a development environment such as Python and **Keep project files and dependency caches**. As the administrator, select **Connect Agent**. Review the role, lifetime and optional permissions.
+2. Generate a pairing invitation, select the client and operating system, then copy the prompt to the agent. Setup verifies the CLI and Skill files and registers MCP. Windows uses the current user's Credential Manager. Linux needs an unlocked Secret Service and `secret-tool`. Keep credentials out of prompts and configuration files.
+3. Within ten minutes, compare the 12-character client code with the one in the console. Approve only when both the code and the permissions match. Complete confirmation with `goldenhoop agent confirm --profile <name>`. Use the absolute CLI path in the setup receipt if the CLI is outside PATH. Reload MCP or start a new session.
+4. Start with `sandbox_connect`. Use `files_list`, `files_read_batch`, `files_write_batch` and `sandbox_exec`. For existing files supply the last verified digest. Batched writes verify each file separately. Reconcile partial results before retrying.
+5. With automatic saving enabled, a successful synchronous execution with confirmed cleanup attempts to save a revision. If saving fails, check the version before trying again. Use `workspace_save` with the observed expected_version and one stable request key. For longer jobs use `execution_start`, resume `execution_events` from the last confirmed cursor and save separately.
+
+| Setting | Effect |
+| --- | --- |
+| Viewer | Read the authorized project's files and status. |
+| Developer | Edit and execute. Saving, automatic saving and following a project across wake are separate choices. |
+| Maintainer | Optionally change the project allowlist or delete a stopped project. |
+| Submission budget | Each distinct command or terminal start counts once. Zero gives unlimited submissions. Interactive keystrokes do not count. A finite budget disables scheduled jobs. |
+
+Review recent communication, expiry and remaining budget under **Agent access**. Rotation preserves the project, expiration and used budget. Each agent can have a separate grant. Agents using one project share files. Use separate sandboxes for isolation. Executing in an online project also gives access to its approved network and service proxies.
+
+```bash
+goldenhoop agent profiles
+goldenhoop agent doctor
+goldenhoop agent connect
+goldenhoop agent exec -- python3 -m unittest
+goldenhoop agent sync ./project
+goldenhoop agent sync ./project --apply
+goldenhoop agent sync ./project --pull
+```
+
+Select a default with `agent use <name>`. Sync previews changes unless you add `--apply`. It writes changed files, stops on conflicts and never propagates deletion. Review the selected directory even though common credential, dependency and build paths are skipped. The limits are 4096 entries, 16 MiB per file and 64 MiB overall.
+
+Use `goldenhoop agent launch codex -- "Run project tests remotely"` for a separate read-only session with built-in shell execution disabled and a paired MCP configuration. You can also choose `claude-code`. Use `--dry-run` to inspect the arguments. Ordinary client settings stay unchanged. External orchestrators can use `goldenhoop agent remote-only` with one JSON request per line, such as `{"tool":"sandbox_connect","arguments":{}}`. It accepts only permitted remote tools. Bound any extra plugins or hooks separately in the host client.
+
+### Publish verified CLI downloads
+
+The administrator can provide the matching CLI through the same HTTPS origin as the console. Build the `goldenhoop-cli` package for each client platform from the approved revision. Compute the SHA-256 of each executable separately. Place the binaries next to the shared control settings file, using the full lowercase digest in each name.
+
+| Platform key in `agent_clients` | File name |
+| --- | --- |
+| `windows-x86_64` | `goldenhoop-windows-x86_64-<sha256>.exe` |
+| `linux-x86_64` | `goldenhoop-linux-x86_64-<sha256>` |
+
+In that JSON file set `agent_clients` to a map from each published platform key to its full digest. Reload the control service during a maintenance window. Verify `/console/clients/manifest.json` and compare each published download with its original digest. These files are public. Keep credentials and private configuration out of them. If a platform is omitted, install a verified matching CLI on that client first.
+
 <a name="skill-updates"></a>
 
 ## Check the Skill periodically
 
-Choose an interval under **Agent access**. Copy the installation prompt for a new agent or the check prompt for an existing installation. Both use the current service address. If the installed Skill lacks `scripts/updates.py`, review and update the complete bundle once. Set `GOLDENHOOP_ENDPOINT` and run one of these commands inside the installed Skill.
+Paired clients share `goldenhoop agent check`. Use `--force` to refresh immediately, or `--watch` to stay in the foreground. Use a single check if a scheduler is already active. After reviewing a change, run `goldenhoop agent update` and reload the client. The CLI and MCP share a binary. Checks use public data without an API key.
+
+For manual Skill installations, choose an interval under **Agent access**. Copy the installation prompt for a new agent or the check prompt for an existing installation. Both use the current service address. If the installed Skill lacks `scripts/updates.py`, review and update the complete bundle once. Set `GOLDENHOOP_ENDPOINT` and run one of these commands inside the installed Skill.
 
 ```bash
 python -B scripts/updates.py

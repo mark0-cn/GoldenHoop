@@ -27,3 +27,5 @@ if (current.state === "running" && current.sandbox_id && current.sandbox_id === 
 ```
 
 从 sandboxInventory 读取设置版本，按需用 `await client.setSandboxVariables(current, {MODE:"test"}, revision)` 更新。保存时用 `await client.sandboxAction(current, "save")`。重试申请时复用 launchKey。
+
+使用配对凭据时，调用 `const current = await client.agentConnect(logicalId)`。确认 binding 后运行命令，再用 `await client.agentSave(current, requestKey)` 保存版本。保留原请求键以便网络中断后核对。

@@ -40,3 +40,31 @@ test("launch, inspect and mutate a single generation under the configured prefix
   stale=true;
   await assert.rejects(c.sandboxBinding(row.id),ProtocolError);
 });
+
+test("paired project receipts fail closed for missing or replaced runs and stale saves", async t=>{
+  const binding={id:randomUUID(),sandbox_id:randomUUID(),desktop_workspace_id:null,generation:9,
+    environment:"python",name:"math",desktop:false,persistence:"files",state:"running",startup_execution:null};
+  const grant={agent_id:randomUUID(),key_id:randomUUID(),binding,policy:{role:"developer",save:true,auto_save:false,wake:true,network:false,delete:false},
+    expires_at:"2099-01-01T00:00:00Z",project_root:"/workspace/project",version:6};
+  const server=createServer(async(req,res)=>{
+    let body="";for await(const chunk of req)body+=chunk;
+    const op=JSON.parse(body);
+    assert.equal(op.logical_id,binding.id);
+    const save=req.url.endsWith("/agent/save");
+    if(save){assert.equal(op.expected_version,6);assert.equal(op.generation,9);}
+    const swapped=req.headers["idempotency-key"]==="crossed";
+    res.setHeader("content-type","application/json");
+    res.end(JSON.stringify({...grant,binding:swapped?{...binding,id:randomUUID()}:binding,version:save?7:6}));
+  });
+  await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
+  t.after(()=>server.close());
+  const client=new Client("http://127.0.0.1:"+server.address().port+"/tenant/","paired-test");
+  const receipt=await client.agentConnect(binding.id,{expected:binding});
+  assert.equal((await client.agentSave(receipt,"one")).version,7);
+  await assert.rejects(client.agentSave(receipt,"crossed"),ProtocolError);
+  for(const expires_at of [undefined,"2000-01-01T00:00:00Z","2099-01-01"]){
+    await assert.rejects(client.agentSave({...receipt,expires_at},"expired"),ProtocolError);
+  }
+  await assert.rejects(client.agentConnect(binding.id,{expected:{...binding,generation:8}}),ProtocolError);
+  await assert.rejects(client.agentConnect(binding.id,{expected:binding,wake:true}),ProtocolError);
+});

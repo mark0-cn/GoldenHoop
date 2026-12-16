@@ -6,6 +6,7 @@ use goldenhoop_protocol::{
     CommandSpec, KeyPermission, KeyResources, PreviewRequest, PreviewResponse, SandboxCreated,
 };
 use sha2::{Digest, Sha256};
+mod agents;
 mod catalog;
 mod checkpoint;
 mod connections;
@@ -141,6 +142,8 @@ struct Workspace {
     owner: Uuid,
     settings: Settings,
     version: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    agent_save: Option<(Uuid, Uuid, u64, i64, String)>,
     #[serde(default)]
     settings_revision: u64,
     #[serde(default)]
@@ -178,6 +181,7 @@ impl Workspace {
             owner,
             settings,
             version: 0,
+            agent_save: None,
             settings_revision: 0,
             startup_execution: None,
             display_execution: None,
@@ -211,7 +215,8 @@ impl Workspace {
 }
 impl Unified {
     pub(super) fn dev_actor(&self) -> Uuid {
-        self.caller.as_ref().map_or(self.id, |k| k.id)
+        self.principal
+            .unwrap_or_else(|| self.caller.as_ref().map_or(self.id, |k| k.id))
     }
     pub(super) fn dev_permit(&self, edit: bool, net: Network) -> Result<(), Fault> {
         if self.caller.as_ref().is_some_and(|k| {

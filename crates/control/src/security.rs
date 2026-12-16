@@ -420,6 +420,31 @@ pub async fn authenticate(
         .to_owned();
     let action = action(&pattern, request.method());
     let desktop = desktop::is_route(&pattern);
+    // Paired clients get file editing, task and viewer access. Destructive
+    // transitions, resource and network changes use the fenced project API.
+    if bearer(request.headers()).is_some_and(|token| token.starts_with("gha_"))
+        && !matches!(*request.method(), Method::GET | Method::HEAD)
+        && !matches!(
+            pattern.as_str(),
+            "/v1/sandboxes/{id}/files"
+                | "/v1/sandboxes/{id}/files/upload"
+                | "/v1/sandboxes/{id}/commands"
+                | "/v1/sandboxes/{id}/sessions"
+                | "/v1/sandboxes/{id}/jobs"
+                | "/v1/sandboxes/{id}/preview"
+                | "/v1/sandboxes/{id}/artifacts"
+                | "/v1/executions/{id}/cancel"
+                | "/v1/sessions/{id}/controls"
+                | "/v1/sessions/{id}/cancel"
+                | "/v1/sandboxes/{id}/preview-links"
+                | "/v1/preview-links/{id}"
+                | "/v1/jobs/{id}/cancel"
+                | crate::api::desktop::TICKETS_PATH
+                | crate::api::desktop::EXCHANGE_PATH
+        )
+    {
+        return failure(denied(), request_id);
+    }
     let principal = if desktop {
         desktop::principal(&auth, &pattern, &mut request, request_id).await
     } else {

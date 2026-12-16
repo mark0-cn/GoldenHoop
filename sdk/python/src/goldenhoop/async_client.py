@@ -114,6 +114,23 @@ class AsyncClient(AsyncCodeClientMixin, AsyncTemplateClientMixin):
         result = await self._request("POST", "v1/sandboxes/launch", spec, key=key, timeout=430)
         return _workbench.launched(result, spec)
 
+    async def agent_connect(self, logical_id: str, *, wake: bool = False, expected: SandboxBinding | None = None) -> dict:
+        """Resolve a paired project. A pinned run cannot implicitly follow a replacement."""
+        spec = dict(logical_id=_workbench.checked_id(logical_id), wake=wake, client="python")
+        if expected is not None:
+            if wake:
+                raise ValueError("do not combine a pinned run and a wake request")
+            _workbench.binding(expected, logical_id)
+            spec.update(generation=expected["generation"], sandbox_id=expected["sandbox_id"])
+        data = await self._request("POST", "v1/agent/connect", spec, timeout=430)
+        return _workbench.agent_connection(data, logical_id, expected)
+
+    async def agent_save(self, current: dict, *, key: str) -> dict:
+        """Save the exact observed generation. Keep the key and receipt if the reply is lost."""
+        spec = _workbench.save_request(current, key)
+        result = await self._request("POST", "v1/agent/save", spec, key=key, timeout=430)
+        return _workbench.saved_agent(result, current)
+
     async def sandbox_binding(self, logical_id: str) -> SandboxBinding:
         """Resolve the current run. A stopped logical sandbox has no sandbox_id."""
         result = await self._request("GET", "v1/sandboxes/" + _workbench.checked_id(logical_id) + "/binding")
