@@ -41,7 +41,10 @@ fn enabled(name: &str, report: &AgentCapabilities, transfer: bool) -> bool {
         "profiles" | "capabilities" | "operation_get" | "sandbox_get" | "execution_get" => true,
         "nodes" | "quota" | "sandbox_list" | "batch_get" => global,
         "sandbox_diagnostics" => has(Capability::Diagnostics),
-        "sandbox_catalog" | "sandbox_inventory" | "sandbox_binding" | "sandbox_presets" => {
+        "sandbox_binding" => {
+            access(KeyPermission::Read) && report.action("sandbox_launch").is_some()
+        }
+        "sandbox_catalog" | "sandbox_inventory" | "sandbox_presets" => {
             global && access(KeyPermission::Read) && report.action("sandbox_launch").is_some()
         }
         "sandbox_lifecycle" => supported("sandbox_launch"),
@@ -110,7 +113,7 @@ pub(super) async fn discover(client: &Client) -> Vec<Value> {
     }
 }
 
-async fn read_events(client: &Client, id: Uuid, mut after: u64) -> CliResult<Value> {
+pub(super) async fn read_events(client: &Client, id: Uuid, mut after: u64) -> CliResult<Value> {
     let mut stream = client.events(id, Some(after)).await?;
     let mut events = Vec::new();
     let mut size = 0;
@@ -211,7 +214,13 @@ pub(super) async fn call(
             }
             json!(client.launch_sandbox(&input, key()?).await?)
         }
-        "sandbox_binding" => json!(client.sandbox_binding(id("logical_id")?).await?),
+        "sandbox_binding" => {
+            let binding = client.sandbox_binding(id("logical_id")?).await?;
+            if args.get("sandbox_id").is_some() && binding.sandbox_id != Some(sid()?) {
+                return Err("Binding no longer resolves to the pinned sandbox".into());
+            }
+            json!(binding)
+        }
         "sandbox_lifecycle" => {
             let change: SandboxAction =
                 serde_json::from_value(spec()).map_err(|_| "invalid lifecycle change")?;

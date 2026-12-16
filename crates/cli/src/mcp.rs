@@ -716,6 +716,7 @@ pub(super) fn bound_tools(
                 t["name"].as_str(),
                 Some(
                     "sandbox_get"
+                        | "sandbox_binding"
                         | "sandbox_exec"
                         | "sandbox_diagnostics"
                         | "file_read"
@@ -737,6 +738,10 @@ pub(super) fn bound_tools(
             )
         });
         for t in &mut tools {
+            if t["name"] == "sandbox_binding" {
+                t["inputSchema"]["required"] = json!(["logical_id", "sandbox_id"]);
+                t["inputSchema"]["properties"]["sandbox_id"] = json!({"type":"string"});
+            }
             let props = &mut t["inputSchema"]["properties"];
             if props.get("sandbox_id").is_some() {
                 props["sandbox_id"] = json!({"type":"string","const":id.to_string()});
@@ -768,7 +773,7 @@ pub(super) fn bound_tools(
 }
 // Enforce the target here as well as in the advertised schema. Session tools
 // carry only a session ID, so check the server's immutable owner first.
-async fn in_sandbox(client: &Client, target: Uuid, args: &Value) -> bool {
+pub(super) async fn in_sandbox(client: &Client, target: Uuid, args: &Value) -> bool {
     if let Some(raw) = args.get("sandbox_id") {
         return *raw == target.to_string();
     }
@@ -783,10 +788,50 @@ async fn in_sandbox(client: &Client, target: Uuid, args: &Value) -> bool {
         .await
         .is_ok_and(|s| s.execution.id == session && s.execution.sandbox_id == target)
 }
+pub(super) async fn events(client: &Client, id: Uuid, after: u64) -> CliResult<Value> {
+    workflows::read_events(client, id, after).await
+}
+pub(super) fn matches_tool(list: &[Value], name: &str, args: &Value) -> bool {
+    list.iter().any(|t| {
+        t["name"] == name
+            && args.as_object().is_some_and(|values| {
+                let schema = &t["inputSchema"]["properties"];
+                values.len() == schema.as_object().map_or(0, |s| s.len())
+                    && values.keys().all(|k| schema.get(k).is_some())
+            })
+    })
+}
 pub(super) async fn serve(
     client: &Client,
     workspace: Option<Uuid>,
     sandbox: Option<Uuid>,
+) -> CliResult<()> {
+    serve_inner(Some(client), workspace, sandbox, None).await
+}
+pub(super) async fn serve_paired(agent: agent::AgentServer) -> CliResult<()> {
+    serve_inner(None, None, None, Some(agent)).await
+}
+
+async fn discover_tools(
+    client: Option<&Client>,
+    workspace: Option<Uuid>,
+    sandbox: Option<Uuid>,
+    agent: &mut Option<agent::AgentServer>,
+) -> Vec<Value> {
+    if let Some(agent) = agent {
+        return agent.catalog().await;
+    }
+    match client {
+        Some(client) => bound_tools(workflows::discover(client).await, workspace, sandbox),
+        None => vec![],
+    }
+}
+
+async fn serve_inner(
+    client: Option<&Client>,
+    workspace: Option<Uuid>,
+    sandbox: Option<Uuid>,
+    mut paired: Option<agent::AgentServer>,
 ) -> CliResult<()> {
     let mut reader = BufReader::new(tokio::io::stdin());
     let mut _registration = None;
@@ -804,7 +849,7 @@ pub(super) async fn serve(
         let n = tokio::select! {
             result=bounded.read_until(b'\n',&mut line)=>result?,
             _=interval.tick(),if listed.is_some()=>{
-                let next=bound_tools(workflows::discover(client).await,workspace,sandbox);
+                let next=discover_tools(client,workspace,sandbox,&mut paired).await;
                 observed=Some(tokio::time::Instant::now());
                 if listed.as_ref()!=Some(&next) {
                     listed=Some(next);
@@ -850,11 +895,7 @@ pub(super) async fn serve(
                 continue;
             }
             "tools/list" => {
-                listed = Some(bound_tools(
-                    workflows::discover(client).await,
-                    workspace,
-                    sandbox,
-                ));
+                listed = Some(discover_tools(client, workspace, sandbox, &mut paired).await);
                 observed = Some(tokio::time::Instant::now());
                 json!({"tools":listed})
             }
@@ -869,8 +910,7 @@ pub(super) async fn serve(
                         .as_ref()
                         .is_some_and(|list| list.iter().any(|t| t["name"] == name))
                 {
-                    let current =
-                        bound_tools(workflows::discover(client).await, workspace, sandbox);
+                    let current = discover_tools(client, workspace, sandbox, &mut paired).await;
                     if listed.as_ref().is_some_and(|previous| previous != &current) {
                         println!(
                             "{}",
@@ -894,21 +934,14 @@ pub(super) async fn serve(
                     continue;
                 }
                 let list = listed.as_deref().unwrap_or_default();
-                if !list.iter().any(|t| {
-                    t["name"] == name
-                        && args.as_object().is_some_and(|values| {
-                            let schema = &t["inputSchema"]["properties"];
-                            values.len() == schema.as_object().map_or(0, |s| s.len())
-                                && values.keys().all(|k| schema.get(k).is_some())
-                        })
-                }) {
+                if !matches_tool(list, name, &args) {
                     println!(
                         "{}",
                         error(id, -32602, "Unknown tool or unexpected arguments")
                     );
                     continue;
                 }
-                if let Some(target) = sandbox
+                if let (Some(target), Some(client)) = (sandbox, client)
                     && !in_sandbox(client, target, &args).await
                 {
                     println!(
@@ -932,7 +965,12 @@ pub(super) async fn serve(
                 ) {
                     observed = None;
                 }
-                match call(client, name, &args).await {
+                let called = if let Some(agent) = &mut paired {
+                    Box::pin(agent.invoke(name, &args)).await
+                } else {
+                    call(client.ok_or("MCP client missing")?, name, &args).await
+                };
+                match called {
                     Ok(data) => data,
                     Err(e) => {
                         json!({"isError":true,"content":[{"type":"text","text":e.to_string()}]})
@@ -957,6 +995,17 @@ mod binding_tests {
         let id = Uuid::new_v4();
         let scoped = bound_tools(tools(), None, Some(id));
         assert!(scoped.iter().any(|v| v["name"] == "sandbox_exec"));
+        let logical = Uuid::new_v4();
+        assert!(matches_tool(
+            &scoped,
+            "sandbox_binding",
+            &json!({"logical_id":logical,"sandbox_id":id})
+        ));
+        assert!(!matches_tool(
+            &scoped,
+            "sandbox_binding",
+            &json!({"logical_id":logical})
+        ));
         assert!(scoped.iter().any(|v| v["name"] == "session_read"));
         for v in scoped {
             let props = &v["inputSchema"]["properties"];

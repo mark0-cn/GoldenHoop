@@ -252,6 +252,9 @@ impl Hub {
                 .bind(w.id.to_string())
                 .fetch_one(&mut *tx)
                 .await?;
+        if version != w.version.checked_add(1).ok_or_else(internal)? {
+            return Err(Fault::conflict("Workspace version changed before save"));
+        }
         let now = chrono::Utc::now().to_rfc3339();
         let hash = digest(&archive);
         sqlx::query("INSERT INTO revisions VALUES($1,$2,$3,$4,$5)")

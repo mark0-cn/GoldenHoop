@@ -296,7 +296,7 @@ impl Unified {
         }))
     }
 
-    async fn apply_workspace_action(
+    pub(super) async fn apply_workspace_action(
         &self,
         config: &Config,
         limit: Arc<Semaphore>,
@@ -447,6 +447,28 @@ impl Unified {
             // project settings or a replacement generation.
             return Ok(Json(json!({"items":[],"permitted_sandbox_ids":ids})).into_response());
         }
+        if req.method() == Method::GET
+            && let ["v1", "sandboxes", id, "binding"] = parts
+            && let Some(k) = self.caller.as_ref()
+            && let KeyResources::Sandboxes(ids) = &k.resources
+        {
+            if !k.permissions.contains(&KeyPermission::Read) {
+                return Err(Fault(FORBIDDEN, "Read permission required"));
+            }
+            let logical = Uuid::parse_str(id).map_err(|_| invalid())?;
+            for &sid in ids {
+                if let Some(w) = hub.attached(sid).await?
+                    && w.id == logical
+                {
+                    let mut b = self.resolve_binding(&w).await?;
+                    if b.sandbox_id == Some(sid) {
+                        b.startup_execution = None;
+                        return Ok(Json(b).into_response());
+                    }
+                }
+            }
+            return Err(Fault(FORBIDDEN, "Binding is outside this run"));
+        }
         self.dev_permit(false, Network::Offline)?;
         match (req.method(), parts) {
             (_, ["v1", "sandbox-connections", rest @ ..]) => self.connections(hub, req, rest).await,
@@ -571,6 +593,7 @@ mod tests {
             kubernetes_only: true,
             routing: None,
             caller: None,
+            principal: None,
         };
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("test.db");

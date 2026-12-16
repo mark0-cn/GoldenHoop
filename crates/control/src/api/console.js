@@ -144,6 +144,7 @@ function userMessage(error) {
     [/Connection was revoked|service connection target/,"服务凭据已撤销或变更，请移除旧引用并重新选择。"],
     [/Name or revision changed/,"名称已存在或版本已变化，请刷新后重新选择。"],
     [/Sandbox name or launch key/,"同名沙箱或请求已存在。请回到沙箱列表继续，或更换名称。"],
+    [/Pairing or sandbox generation|Workspace version changed/i,"授权、运行实例或版本已经变化，请刷新后重新核对。"],
     [/Workspace busy|Sandbox busy|launch in progress/,"沙箱正在执行上一项操作，可在后台操作中查看进度。"],
     [/variable|non-secret|credentials or proxy/i,"环境变量名或值不符合要求，敏感信息请使用凭据绑定。"],
     [/Waiting for the graphical|Display service|Graphical session/i,"桌面服务尚未就绪，请查看此沙箱的执行记录并重试。"],
@@ -1890,6 +1891,17 @@ async function keys() {
     if (!stillHere()) return;
     check(data.id === keyId,"密钥记录与所选 ID 不一致。");
     const actions = group("actions",copyButton("复制 ID",keyId));
+    if(health.agent_pairing===1&&data.resources==="all"&&status(data)==="有效"){
+      actions.append(button("轮换密钥",async()=>{
+        if(!await confirmAction("新密钥将沿用项目、权限与原有效期。旧密钥会立即失效。","确认轮换"))return;
+        const issued=await post(path+"/rotate",{});
+        session.throwIfAborted();
+        check(issued.key.id!==keyId&&issued.key.expires_at===data.expires_at,"请重新检查轮换记录。");
+        sessionKeys.delete(keyId);
+        openPanel("密钥已轮换",element("p","请将新令牌保存到客户端的安全配置中。令牌只显示一次，请勿粘贴到对话中。"),
+          group("actions",identifier(issued.key.id),copyButton("复制令牌",issued.token)));
+      }));
+    }
     if (!data.revoked_at || data.pending_revocations) actions.append(button(data.pending_revocations?"重试撤销":"撤销密钥",async () => {
       if (await confirmAction("使用密钥 "+short(data.id)+" 的连接将失去访问权限。","撤销密钥")) {
         const origin=panels.current();
@@ -2071,7 +2083,7 @@ const views = {
   overview, sandboxes:()=>workbench.list(location.hash==="#workspaces"?"desktop":undefined),
   workspaces:desktops,
   snapshots, templates:()=>workbench.templates(), cluster, pools:warmPools,
-  skill:async()=>workbench.integrations(await skillView({health,profiles,request,copyButton,environmentNames})), evaluation: () => evaluation({button,form,openPanel}), keys, audit, settings
+  skill:async()=>workbench.integrations(await skillView({health,profiles,request,copyButton,environmentNames,installer:workbench.installer})), evaluation: () => evaluation({button,form,openPanel}), keys, audit, settings
 };
 let intervalSeconds = 0;
 let timer;

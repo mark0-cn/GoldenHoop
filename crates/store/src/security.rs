@@ -1,4 +1,6 @@
 use super::*;
+mod agents;
+pub use agents::AgentGrant;
 use subtle::ConstantTimeEq;
 type ConsoleSeal<'a> = dyn Fn(&ApiKeyIssued) -> Result<String, ApiError> + Sync + 'a;
 
@@ -176,6 +178,16 @@ impl Store {
             .execute(&mut *tx)
             .await
             .map_err(db)?;
+        if sealed.is_none() && reserved.is_none() && key.resources == KeyResources::All {
+            // The owner survives credential rotation. Existing projects keep
+            // their original owner identifier when a legacy key is rotated.
+            sqlx::query("INSERT INTO meta(key,value) VALUES($1,$2)")
+                .bind(format!("workspace-principal-v1.{}", key.id))
+                .bind(Uuid::new_v4().to_string())
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?;
+        }
         audit(&mut tx, &key_event(key.id, request_id, AuditPhase::Created)).await?;
         let issued = ApiKeyIssued { key, token };
         if let Some(seal) = sealed {
@@ -226,6 +238,82 @@ impl Store {
         keys.iter().map(|s| decode(s)).collect()
     }
 
+    /// Look up the principal separate from the credential. Older installations
+    /// retain the original key ID as the immutable owner of existing records.
+    pub async fn workspace_principal(&self, key: Uuid) -> Result<Uuid, ApiError> {
+        let value: Option<String> = sqlx::query_scalar("SELECT value FROM meta WHERE key=$1")
+            .bind(format!("workspace-principal-v1.{key}"))
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(db)?;
+        value
+            .map(|s| Uuid::parse_str(&s).map_err(|_| internal()))
+            .transpose()
+            .map(|v| v.unwrap_or(key))
+    }
+
+    /// Rotate a shared, installation-wide API key with the same permissions
+    /// and expiry. Pairing and federated keys have their own issuance flows.
+    pub async fn rotate_project_key(
+        &self,
+        id: Uuid,
+        request: Uuid,
+    ) -> Result<ApiKeyIssued, ApiError> {
+        let subject = self.workspace_principal(id).await?;
+        let mut tx = self.begin_write().await?;
+        let payload:String=sqlx::query_scalar("SELECT payload FROM api_keys WHERE id=$1 AND NOT EXISTS (SELECT 1 FROM meta WHERE key='console-key-v1.' || api_keys.id)")
+            .bind(id.to_string()).fetch_optional(&mut *tx).await.map_err(db)?.ok_or_else(||not_found("key"))?;
+        let mut previous: ApiKey = decode(&payload)?;
+        let now = Utc::now();
+        if previous.resources != KeyResources::All
+            || previous.revoked_at.is_some()
+            || previous.expires_at <= now
+            || previous.id != id
+        {
+            return Err(ApiError::new(
+                ErrorCode::Forbidden,
+                "Use a current project owner key",
+            ));
+        }
+        let mut next = previous.clone();
+        next.id = Uuid::new_v4();
+        next.created_at = now;
+        previous.revoked_at = Some(now);
+        let token = format!(
+            "ghk_{}.{}{}",
+            next.id.simple(),
+            Uuid::new_v4().simple(),
+            Uuid::new_v4().simple()
+        );
+        sqlx::query("INSERT INTO api_keys(id,verifier,payload) VALUES($1,$2,$3)")
+            .bind(next.id.to_string())
+            .bind(Sha256::digest(token.as_bytes()).as_slice())
+            .bind(encode(&next)?)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        sqlx::query("INSERT INTO meta(key,value) VALUES($1,$2)")
+            .bind(format!("workspace-principal-v1.{}", next.id))
+            .bind(subject.to_string())
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        sqlx::query("UPDATE api_keys SET payload=$1 WHERE id=$2")
+            .bind(encode(&previous)?)
+            .bind(id.to_string())
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        audit(
+            &mut tx,
+            &key_event(previous.id, request, AuditPhase::Revoked),
+        )
+        .await?;
+        audit(&mut tx, &key_event(next.id, request, AuditPhase::Created)).await?;
+        tx.commit().await.map_err(db)?;
+        Ok(ApiKeyIssued { key: next, token })
+    }
+
     pub async fn api_key(&self, id: Uuid) -> Result<ApiKey, ApiError> {
         let payload: String = sqlx::query_scalar("SELECT payload FROM api_keys WHERE id=$1")
             .bind(id.to_string())
@@ -245,6 +333,7 @@ impl Store {
         };
         let id = token
             .strip_prefix("ghk_")
+            .or_else(|| token.strip_prefix("gha_"))
             .and_then(|v| v.split_once('.'))
             .filter(|(id, secret)| {
                 id.len() == 32
@@ -253,12 +342,20 @@ impl Store {
             })
             .and_then(|(id, _)| Uuid::parse_str(id).ok())
             .ok_or_else(invalid)?;
-        let row = sqlx::query("SELECT verifier,payload FROM api_keys WHERE id=$1")
+        let row = sqlx::query("SELECT verifier,payload,(SELECT key FROM meta WHERE key='agent-grant-v1.' || api_keys.id) AS paired FROM api_keys WHERE id=$1")
             .bind(id.to_string())
             .fetch_optional(&self.pool)
             .await
             .map_err(db)?
             .ok_or_else(invalid)?;
+        if token.starts_with("gha_")
+            != row
+                .try_get::<Option<String>, _>("paired")
+                .map_err(db)?
+                .is_some()
+        {
+            return Err(invalid());
+        }
         let verifier: Vec<u8> = row.try_get("verifier").map_err(db)?;
         let supplied = Sha256::digest(token.as_bytes());
         if !bool::from(verifier.as_slice().ct_eq(supplied.as_slice())) {

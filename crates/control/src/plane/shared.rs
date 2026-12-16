@@ -7,6 +7,8 @@ use goldenhoop_protocol::{ApiKey, KeyPermission};
 #[serde(deny_unknown_fields)]
 struct Settings {
     installation: Uuid,
+    #[serde(default)]
+    agent_clients: BTreeMap<String, String>,
     public_ip: Ipv4Addr,
     images: BTreeMap<String, String>,
     #[serde(default)]
@@ -14,6 +16,67 @@ struct Settings {
     /// Names of supervised images built with the graphical session extension.
     #[serde(default)]
     desktop_environments: std::collections::BTreeSet<String>,
+}
+
+/// Only publish explicitly pinned distribution files next to the reviewed
+/// settings. No request-supplied path reaches the filesystem.
+fn downloads(config: &Path, clients: &BTreeMap<String, String>) -> Result<Router, Error> {
+    use sha2::{Digest, Sha256};
+    let mut public = Router::new();
+    let mut catalog = BTreeMap::new();
+    for (platform, sha) in clients {
+        let (extension, magic): (&str, &[u8]) = match platform.as_str() {
+            "linux-x86_64" => ("", b"\x7fELF"),
+            "windows-x86_64" => (".exe", b"MZ"),
+            _ => return Err("unknown CLI target".into()),
+        };
+        if sha.len() != 64
+            || !sha
+                .bytes()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+        {
+            return Err("invalid CLI digest".into());
+        }
+        let name = format!("goldenhoop-{platform}-{sha}{extension}");
+        let path = config.with_file_name(&name);
+        let meta = path.symlink_metadata()?;
+        if !meta.is_file() || meta.len() > 256 * 1024 * 1024 {
+            return Err("invalid CLI binary".into());
+        }
+        let bytes = axum::body::Bytes::from(std::fs::read(path)?);
+        if !bytes.starts_with(magic) || format!("{:x}", Sha256::digest(&bytes)) != *sha {
+            return Err("CLI artifact failed verification".into());
+        }
+        catalog.insert(
+            platform.clone(),
+            json!({"bytes":bytes.len(),"sha256":sha,"version":env!("CARGO_PKG_VERSION")}),
+        );
+        let filename = if extension.is_empty() {
+            "attachment; filename=goldenhoop"
+        } else {
+            "attachment; filename=goldenhoop.exe"
+        };
+        public = public.route(
+            &format!("/console/clients/{platform}"),
+            axum::routing::get(move || async move {
+                (
+                    [
+                        (header::CONTENT_TYPE, "application/octet-stream"),
+                        (header::CONTENT_DISPOSITION, filename),
+                        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                        (header::CACHE_CONTROL, "no-store"),
+                    ],
+                    bytes,
+                )
+            }),
+        );
+    }
+    Ok(public.route(
+        "/console/clients/manifest.json",
+        axum::routing::get(move || async move {
+            ([(header::CACHE_CONTROL, "no-store")], Json(catalog))
+        }),
+    ))
 }
 
 pub(crate) async fn router(
@@ -30,7 +93,10 @@ pub(crate) async fn router(
     if settings.installation != id || !settings.public_ip.is_private() || port < 1024 {
         return Err("control plane identity, address or port mismatch".into());
     }
+    let downloads = downloads(path, &settings.agent_clients)?;
     let api = api.layer(axum::Extension(goldenhoop_control::api::SharedControl));
+    let mut control_auth = HeaderValue::from_str(&format!("Bearer {token}"))?;
+    control_auth.set_sensitive(true);
     let member = Member {
         port,
         installation: id,
@@ -38,7 +104,7 @@ pub(crate) async fn router(
         catalog: settings.catalog,
         images: settings.images,
         scheduled: true,
-        authorization: HeaderValue::from_static(""),
+        authorization: control_auth,
         reads: Default::default(),
         direct: Some(api.clone()),
     };
@@ -81,6 +147,7 @@ pub(crate) async fn router(
         kubernetes_only: true,
         routing: Some(store),
         caller: None,
+        principal: None,
     };
     let config = Arc::new(Config {
         bind: SocketAddrV4::new(settings.public_ip, 443),
@@ -94,7 +161,7 @@ pub(crate) async fn router(
         live: None,
     });
     let limit = Arc::new(Semaphore::new(256));
-    Ok(Router::new().fallback(move |req: Request<Body>| {
+    Ok(downloads.fallback(move |req: Request<Body>| {
         let (group, api, config, limit) =
             (group.clone(), api.clone(), config.clone(), limit.clone());
         async move {
@@ -150,6 +217,7 @@ impl Unified {
             );
         let environment = post && matches!(parts.as_slice(), ["v1", "environments", _, _]);
         let private = matches!(parts.as_slice(), ["internal", "preview-principal", _]);
+        let agent_path = matches!(parts.as_slice(), ["v1", "agent-grants" | "agent", ..]);
         let workbench = matches!(
             parts.as_slice(),
             ["v1", "sandboxes", "launch" | "catalog"]
@@ -165,7 +233,10 @@ impl Unified {
                 | ["v1", "sandboxes", _, "versions", _]
         );
         let preview = post && matches!(parts.as_slice(), ["v1", "sandboxes", _, "preview"]);
-        let extension = preview
+        let rotate = post && matches!(parts.as_slice(), ["v1", "api-keys", _, "rotate"]);
+        let extension = agent_path
+            || rotate
+            || preview
             || workbench
             || (get
                 && matches!(
@@ -197,7 +268,16 @@ impl Unified {
         {
             return Err(FORBIDDEN);
         }
+        if post && matches!(parts.as_slice(), ["v1", "agent-grants", _, "claim"]) {
+            return Ok(self
+                .agent_claim(req, parts[2])
+                .await
+                .unwrap_or_else(IntoResponse::into_response));
+        }
+        let controller = agent_path.then(|| self.clone());
+        let mut paired = false;
         if !self.authenticated(req.headers()) {
+            paired = keys::bearer(req.headers()).is_some_and(|s| s.starts_with("gha_"));
             let secret = keys::bearer(req.headers()).ok_or(StatusCode::UNAUTHORIZED)?;
             let key = self
                 .store()?
@@ -212,6 +292,14 @@ impl Unified {
             {
                 return Err(FORBIDDEN);
             }
+            if key.resources == goldenhoop_protocol::KeyResources::All {
+                self.principal = Some(
+                    self.store()?
+                        .workspace_principal(key.id)
+                        .await
+                        .map_err(|_| UNAVAILABLE)?,
+                );
+            }
             self.caller = Some(key);
         }
         let mut auth = req
@@ -221,6 +309,28 @@ impl Unified {
             .clone();
         auth.set_sensitive(true);
         self.members[0].authorization = auth;
+        if rotate {
+            if self.caller.is_some() || req.uri().query().is_some() {
+                return Err(FORBIDDEN);
+            }
+            let id = Uuid::parse_str(parts[2]).map_err(|_| StatusCode::BAD_REQUEST)?;
+            return self
+                .store()?
+                .rotate_project_key(id, Uuid::new_v4())
+                .await
+                .map(|issued| ([(header::CACHE_CONTROL, "no-store")], Json(issued)).into_response())
+                .map_err(|_| FORBIDDEN);
+        }
+        if let Some(controller) = controller {
+            let mut response = self
+                .agent_route(&controller, config, req, limit, &parts, paired)
+                .await
+                .unwrap_or_else(IntoResponse::into_response);
+            response
+                .headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            return Ok(response);
+        }
         if preview {
             // Server-side display and egress adapters call the inner router
             // directly. An external preview grant must never open their ports.
@@ -280,6 +390,19 @@ impl Unified {
             return Ok(Json(self.caller).into_response());
         }
         if command {
+            if paired {
+                let key = self.caller.as_ref().ok_or(FORBIDDEN)?;
+                let sid = Uuid::parse_str(parts[2]).map_err(|_| FORBIDDEN)?;
+                let replay = goldenhoop_control::http::idempotency_key(req.headers())
+                    .map_err(|_| StatusCode::BAD_REQUEST)?;
+                if let Err(e) = self
+                    .store()?
+                    .admit_agent_run(key.id, sid, parts[3], replay)
+                    .await
+                {
+                    return Ok(goldenhoop_control::http::HttpError::from(e).into_response());
+                }
+            }
             if let Some(hub) = config.dev.as_ref() {
                 let id = Uuid::parse_str(parts[2]).map_err(|_| StatusCode::BAD_REQUEST)?;
                 req = match self.dev_command(hub, id, req, parts[3]).await {
@@ -296,6 +419,7 @@ impl Unified {
             "/healthz" => {
                 let mut health = self.inventory(config).await?;
                 health["shared_control"] = json!(true);
+                health["agent_pairing"] = json!(1);
                 let active = self.store()?.runtime_profiles().await.unwrap_or_default();
                 health["profiles_ready"] = json!(
                     active

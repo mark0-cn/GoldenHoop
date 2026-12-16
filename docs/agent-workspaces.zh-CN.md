@@ -2,7 +2,7 @@
 
 [English](agent-workspaces.md)
 
-先在[客户端设置服务地址和令牌](clients.zh-CN.md)。想让助手直接操作沙箱，先[连接 MCP](#接入-mcp)。要写自己的应用，可以跳到 [TypeScript 示例](#typescript)。要给沙箱预装工具，在运行 Docker 的 Linux 服务器上[准备模板](#准备环境模板)。
+使用统一工作台时，先[配对一个沙箱](#pair-agent)。手动接入 SDK 时，在[客户端设置服务地址和令牌](clients.zh-CN.md)。想让助手直接操作沙箱，先[连接 MCP](#接入-mcp)。要写自己的应用，可以跳到 [TypeScript 示例](#typescript)。要给沙箱预装工具，在运行 Docker 的 Linux 服务器上[准备模板](#准备环境模板)。
 
 请按服务版本选择 CLI 和 SDK。下文的“客户端”指运行应用的电脑，可以是 Windows。构建镜像和调整桌面联网权限要在服务器上操作。
 
@@ -20,7 +20,7 @@
 5. 终端默认目录为 `/workspace/project`，缓存位于 `/workspace/.dev-cache`。可以打开多个终端、编辑文件、打开桌面或在 **预览** 中访问已发现的服务。需要跨沙箱复制、下载制品或查看历史版本时进入 **存储**。选择 **同步与导出** 可以检查冲突，或导出文件、删除清单及可生成的文本补丁。变更包最多 16 MiB。
 6. 点击 **保存版本**，或选 **保存并停止** 后释放计算。每个项目保留最近三个压缩版本，每个至多 256 MiB，实例总预算 8 GiB。到期前保存，归档时先结束写入文件的程序。**保存记录** 可以下载、恢复或克隆。副本默认停止、离线，不继承凭据引用和启动命令。归档和缓存可能包含私人文件，请勿公开分享。
 7. 目录不足时选择 **扩容**。Kubernetes 1.37 节点启用内存卷扩容后，可在保留进程的情况下增加目录容量。起始容量通常为内存的一半，在线上限为沙箱内存和 4 GiB 中的较小值。写入目录会占用相同的内存配额。**保存并重开** 可以申请更多内存，需要额外名额，原进程会结束。固定沙箱 ID 保持不变，运行实例 ID 更新。
-8. 在 **连接 Agent** 中复制当前目标的指令。给 Agent 签发仅限本实例的密钥，使用私密配置传递。重新启动或唤醒后检查实例 ID，按需重新授权。需要禁止 Agent 自行在本机执行时，在 Agent 客户端关闭本地命令和编辑工具。主机私有证书可用 `GOLDENHOOP_CA_FILE` 指定。
+8. 选择 **连接 Agent**。使用[设备配对](#pair-agent)授予保存权限，或者只给当前运行实例签发短期密钥。只绑定运行实例的密钥在重开后需要重新授权。私有证书可用 `GOLDENHOOP_CA_FILE` 指定。
 
 ```bash
 goldenhoop sandbox catalog
@@ -150,11 +150,57 @@ goldenhoop windows --context "$CONTEXT" --namespace "$NAMESPACE" manifest --id "
 
 要构建带桌面的开发镜像，使用源码中的 `scripts/build_supervised_catalog.py`。在隔离的 Linux 构建主机上提供已校验、固定摘要的源镜像清单、同版静态 Agent、containerd 客户端和已校验的只读桌面根文件系统。向导从同一目录读取 `environments.tar`、`environments.json` 和 `desktop-environments.json`。第三个文件只列出已验证可提供图形会话的环境。不要手工给普通命令镜像添加此标记。
 
+<a name="pair-agent"></a>
+
+## 首次配对和继续开发
+
+1. 在统一控制台创建 Python 等开发沙箱，选择 **保留项目文件和依赖缓存**。管理员在沙箱中点击 **连接 Agent**，选择角色、有效期和允许的操作。
+2. 点击 **生成配对提示**。选择操作系统与客户端，把 **复制配对提示** 的内容交给 Agent。安装器校验 CLI 和 Skill 文件，注册 MCP。Windows 使用当前用户的凭据管理器。Linux 需要已解锁的 Secret Service 和 `secret-tool`。无需把长期凭据放进对话或配置文件。
+3. 在 10 分钟内核对客户端返回的 12 位确认码。只有两边相同且权限正确时才点 **确认配对**。由客户端执行 `goldenhoop agent confirm --profile <名称>` 完成确认。若命令不在 PATH，使用安装回执里的 cli 完整路径。重载 MCP 或新开会话。
+4. 让助手开始远程开发。配对的 MCP 使用 `sandbox_connect` 确认目标，使用 `files_list`、`files_read_batch` 和 `files_write_batch` 读写文件，使用 `sandbox_exec` 运行测试。批量写入逐项核验。存在差异的文件必须先读取当前摘要。部分写入失败时只核对未确认的文件。
+5. 获得自动保存授权后，成功且已回收的同步命令会尝试保存新版本。保存失败时先核对版本，避免重复执行命令。手动保存用 `workspace_save`，同时传入读取到的 expected_version 和本次唯一 key。异步执行可用 `execution_start` 和 `execution_events` 续读，结束后单独保存。
+
+| 选择 | 效果 |
+| --- | --- |
+| 查看者 | 可以查看本项目的文件和状态。 |
+| 开发者 | 可以编辑和执行，保存、自动保存和跟随项目唤醒分别授权。 |
+| 维护者 | 可额外授予项目白名单修改或已停止项目的删除权限。 |
+| 次数上限 | 按不同请求键统计命令或终端启动次数，0 表示不限。终端内的指令不单独计费。启用上限时不接受定时任务。 |
+
+在 **Agent 接入** 核对最近通信、到期时间和剩余次数。轮换完成后，旧密钥失效，原项目、有效期和剩余预算保留。多个 Agent 可分别授权。使用同一个项目时共享文件，建议将独立任务分到不同目录。若需要文件隔离，请改用不同的沙箱。共享联网沙箱的执行者可以使用该项目已经授权的联网和服务代理。
+
+```bash
+goldenhoop agent profiles
+goldenhoop agent doctor
+goldenhoop agent connect
+goldenhoop agent exec -- python3 -m unittest
+goldenhoop agent sync ./project
+goldenhoop agent sync ./project --apply
+goldenhoop agent sync ./project --pull
+```
+
+`agent use <名称>` 切换后续会话默认项目。同步默认预览，核对后再加 `--apply`。只传输需要覆盖的内容，遇到冲突先停止，双方缺少的文件都不会自动删除。常见凭据、构建产物和依赖目录会跳过，仍要自行检查上传范围。最多 4096 项，单个文件 16 MiB，总量 64 MiB。
+
+需要限制本地执行时，用 `goldenhoop agent launch codex -- "在远端运行项目测试"` 启动单独的只读客户端会话，禁用内置命令执行工具并只提供配对 MCP 的配置。可选用 `claude-code`，用 `--dry-run` 预览参数。常规客户端的全局权限不会改变。外部编排器还可以启动 `goldenhoop agent remote-only`，从标准输入逐行提交 JSON，如 `{"tool":"sandbox_connect","arguments":{}}`。该接口仅分派允许的远端工具，未知工具立即失败。若客户端还有额外插件或钩子，需从宿主策略限制它们。
+
+### 发布官方命令行客户端下载
+
+管理员可通过控制台的 HTTPS 地址提供同版客户端。从核准的代码版本分别为各平台构建 `goldenhoop-cli`，计算每个可执行文件的 SHA-256。将程序放到统一控制面配置文件所在的目录，文件名中使用完整的小写摘要。
+
+| `agent_clients` 中的平台名 | 文件名 |
+| --- | --- |
+| `windows-x86_64` | `goldenhoop-windows-x86_64-<sha256>.exe` |
+| `linux-x86_64` | `goldenhoop-linux-x86_64-<sha256>` |
+
+在配置文件中添加 `agent_clients` 对象，键为已发布的平台名，值为对应的完整摘要。在维护窗口重启控制服务后，检查 `/console/clients/manifest.json`，确认各平台下载结果与原始摘要一致。下载文件对外公开，请勿包含密钥或私人配置。未发布的平台需要提前在客户端安装已核验的同版程序。
+
 <a name="skill-updates"></a>
 
 ## 让 Agent 定期检查 Skill
 
-在 **Agent 接入** 选择频率。首次使用复制安装提示，已有安装复制检查提示。地址跟随当前服务入口。旧版没有 `scripts/updates.py` 时先核对并更新完整技能包。客户端设置 `GOLDENHOOP_ENDPOINT`，在技能目录运行以下任一命令。
+配对客户端共用 `goldenhoop agent check`。立即检查加 `--force`，持续检查加 `--watch`，已有计划任务时只运行单次检查。确认更新后执行 `goldenhoop agent update` 并重载客户端。CLI 和 MCP 使用同一个程序。检查不会提交 API 密钥。
+
+手动安装的 Skill 可在 **Agent 接入** 选择频率。首次使用复制安装提示，已有安装复制检查提示。地址跟随当前服务入口。旧版没有 `scripts/updates.py` 时先核对并更新完整技能包。客户端设置 `GOLDENHOOP_ENDPOINT`，在技能目录运行以下任一命令。
 
 ```bash
 python -B scripts/updates.py

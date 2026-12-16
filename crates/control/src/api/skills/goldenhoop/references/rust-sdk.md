@@ -31,3 +31,5 @@ if current.state == "running" && current.sandbox_id == started.sandbox_id {
 ```
 
 先核实环境和授权，重试沿用 launch_key。保存时用 `client.sandbox_action(current.id, &current.action("save")).await?`。修改变量用 set_sandbox_variables 和 SandboxVariables。
+
+配对凭据可调用 `let current = client.agent_connect(logical_id, None, false, "rust").await?;`。用 `current.run_id()?` 获取正在运行的实例。保存时调用 `client.agent_save(&current, &request_key).await?`，核对版本和代数。

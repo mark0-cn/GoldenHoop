@@ -52,6 +52,8 @@ pub(super) struct Unified {
     pub(super) routing: Option<goldenhoop_store::Store>,
     #[serde(skip)]
     caller: Option<goldenhoop_protocol::ApiKey>,
+    #[serde(skip)]
+    principal: Option<Uuid>,
 }
 
 #[derive(Clone, Deserialize)]

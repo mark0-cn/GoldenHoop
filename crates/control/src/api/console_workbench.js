@@ -2,7 +2,7 @@
 import {element,group,badge,short,bytes,date,table,field,select,labels} from "./ui.js";
 import {icon,tabControl} from "./navigation.js";
 import {savedTemplates,publishPreset,connectionPage,connectionFields,networkPage} from "./configs.js";
-import {agentConnect} from "./agent.js";
+import {agentConnect,agentStatus,agentInstaller} from "./agent.js";
 import {cards,fold,variableFields} from "./launch.js";
 import {explorer} from "./explorer.js";
 import {catalog as recipes} from "./choices.js";
@@ -235,7 +235,7 @@ export function workspaceUI(source){
         });
       }
     }
-    if(can("execute")&&(r.state==="running"||r.state==="stopped"))add("连接 Agent",()=>connect(r));
+    if(can("execute")&&["running","stopped","hibernated"].includes(r.state))add("连接 Agent",()=>connect(r));
     if(can("write")&&grant()){
     if(r.binding&&(!r.work.sandbox||retired.has(r.state)))add("永久删除",()=>act(r,"delete"),"danger");
     else if(r.state==="hibernated")add("删除休眠快照",()=>act(r,"discard"),"danger");
@@ -470,8 +470,9 @@ export function workspaceUI(source){
     openPanel("帮助与偏好设置",...preferences(),group("actions",links("Agent 接入","skill"),links("模板库","templates"),
       admin()?links("系统管理","overview"):null),element("small","关闭页面不等于停止沙箱。有效期结束前请保存项目或休眠。"));
   }
-  function integrations(nodes){
+  async function integrations(nodes){
     if(nodes[1]?.tagName==="DETAILS")nodes[1].lastElementChild.prepend(agentConnect(ctx));
+    if(ctx.health.agent_pairing===1&&admin())nodes.splice(1,0,await agentStatus(ctx).catch(()=>group("box","授权状态暂不可用，请刷新重试。")));
     return nodes;
   }
   let unload;
@@ -520,5 +521,5 @@ export function workspaceUI(source){
   unload=e=>{if(active?.dirty()){e.preventDefault();e.returnValue=true}};
   window.addEventListener("beforeunload",unload);
   Object.assign(ctx,{go,toList,can,admin,exec,refreshIfHome,config,act,connect,devTools,versions,vars,hasViewer,inventory,launch,optional});
-  return {list,inventory,recovery,storage,archives,volumes,templates,images,network:()=>networkPage(ctx),connections:()=>connectionPage(ctx),preferences,account,integrations,detail,create:launch,approveNavigation,leaveUnless,mounted,dispose};
+  return {list,inventory,recovery,storage,archives,volumes,templates,images,network:()=>networkPage(ctx),connections:()=>connectionPage(ctx),preferences,account,integrations,installer:()=>agentInstaller(ctx),detail,create:launch,approveNavigation,leaveUnless,mounted,dispose};
 }

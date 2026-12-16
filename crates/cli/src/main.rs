@@ -10,6 +10,7 @@ use futures_util::StreamExt;
 use goldenhoop_client::*;
 use uuid::Uuid;
 
+mod agent;
 mod backup;
 mod code;
 mod dev;
@@ -109,6 +110,8 @@ impl ScopeArgs {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Pair a project, manage the official MCP server or run remote tools.
+    Agent(agent::Options),
     /// Operate a KubeVirt Windows guest with a prepared disk and independent Kubernetes credentials.
     Windows(windows::Options),
     /// Launch a named environment, enable its desktop, or reopen a durable sandbox.
@@ -265,6 +268,9 @@ fn key(key: Option<String>) -> String {
 }
 
 async fn run(args: Args) -> CliResult<u8> {
+    if let Command::Agent(options) = args.command {
+        return agent::run(options, &args.endpoint).await;
+    }
     if let Command::Workspace { command } = &args.command
         && workspace::offline(command)?
     {
@@ -315,7 +321,8 @@ async fn run(args: Args) -> CliResult<u8> {
         .transpose()?;
     let client = Client::with_ca(&args.endpoint, &token, ca.as_deref())?;
     match args.command {
-        Command::Windows(_)
+        Command::Agent(_)
+        | Command::Windows(_)
         | Command::Catalog { .. }
         | Command::Capacity(_)
         | Command::Backup(_) => unreachable!(),

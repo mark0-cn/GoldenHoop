@@ -86,9 +86,11 @@ pub use goldenhoop_credentials::{
     BindingSpec, CredentialBinding, CredentialState, Injection, Scheme, Secret, SecretSource,
     SubstituteAt, Substitution, WriteCredential,
 };
+mod agent_access;
 mod development;
 mod jobs;
 mod workbench;
+pub use agent_access::AgentConnection;
 pub use development::DevSession;
 mod sessions;
 mod snapshots;
@@ -345,6 +347,7 @@ impl Client {
         let url = self.url(path)?;
         for attempt in 0..3 {
             let dev = path.starts_with("v1/dev-workspaces")
+                || path.starts_with("v1/agent/")
                 || path == "v1/sandboxes/launch"
                 || path.ends_with("/lifecycle")
                 || path.ends_with("/clone");
