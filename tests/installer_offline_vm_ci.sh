@@ -35,7 +35,9 @@ dependency_name="goldenhoop-deps-ubuntu-$ubuntu-amd64-$mode-$version.tar.gz"
 if [[ $action == prepare ]]; then
   LIBGUESTFS_BACKEND=direct virt-cat -a "$scratch/$image" /var/lib/dpkg/status >"$scratch/base.status"
   [[ -s $scratch/base.status ]]
-  snapshot=$(date -u -d '4 hours ago' +%Y%m%dT%H0000Z)
+  # Resolve against the signed image's release day. A rolling archive can
+  # require a newer perl-base than the one installed in this fixed image.
+  snapshot="${release##*-}T120000Z"
   python3 -B scripts/prepare_installer_offline.py --ubuntu "$ubuntu" --mode "$mode" --snapshot "$snapshot" --allow-signed-archive \
     --release "$version" --base-status "$scratch/base.status" --output "$input/$dependency_name"
   python3 -B - "$input" "$dependency_name" "$scratch/base.status" "${allowed[0]}" "$ubuntu" "$mode" "$version" <<'PY'
