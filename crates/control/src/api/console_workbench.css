@@ -316,3 +316,35 @@ button:disabled:not([aria-busy=true]){cursor:not-allowed}
 .disk-job>.actions{flex-wrap:wrap}
 .qemu-image>.actions{flex:1 1 22rem;justify-content:flex-end}
 @media(max-width:780px){.qemu-image>.actions{justify-content:flex-start}}
+
+/* Capacity is contextual to the selected actor and installation. */
+.capacity-estimates{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:14px}
+.estimate-card{display:grid;gap:9px;align-content:start;min-width:0;overflow-wrap:anywhere}
+.estimate-number{color:#126551;font-weight:700;white-space:nowrap;font-size:18px}
+#panel:has(.policy-editor){width:min(870px,96vw);max-height:91dvh;scroll-padding-block:84px 90px;padding-bottom:0}
+#dialogBody .policy-editor{margin:0;display:grid;gap:14px;min-width:0}
+.policy-picker,.policy-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px 22px}
+.policy-picker label{min-width:0}
+.policy-picker>label:only-child,.policy-picker>label:first-child:has(+ [hidden]){grid-column:1/-1}
+.policy-picker select,.policy-field input{width:100%;min-width:0}
+.policy-source{display:grid;gap:6px;padding:15px 18px;border:1px solid #ceded9;border-radius:10px;background:#f0f7f4}
+.policy-note{margin:0;line-height:1.65;color:#445d60}
+.policy-groups{display:grid;gap:10px}
+.policy-section{border:1px solid #d8e3e2;border-radius:10px;min-width:0}
+.policy-section>summary{padding:15px 17px;font-size:15px;cursor:pointer;font-weight:650}
+.policy-section[open]>summary{border-bottom:1px solid #e4ebea}
+.policy-grid{padding:17px;align-items:start}
+.policy-field{display:grid;gap:5px;min-width:0}
+.policy-field label{display:block;line-height:1.45}
+.policy-field small{line-height:1.45;overflow-wrap:anywhere}
+.policy-field .policy-clamped{color:#885412}
+.policy-field input:user-invalid,.policy-field input[aria-invalid=true]{border-color:#ac2828}
+.policy-field-error:empty{display:none}
+.policy-field-error{color:#a02424}
+#dialogBody .policy-editor>.form-actions{position:sticky;bottom:0;background:white;z-index:2;margin:0;padding:14px 0 16px;border-top:1px solid #dfe8e5}
+@media(max-width:640px){
+ .policy-grid,.policy-picker{grid-template-columns:minmax(0,1fr);gap:12px}
+ .policy-grid{padding:14px}
+ .policy-source{padding:12px}
+ #panel:has(.policy-editor){padding-inline:14px}
+}

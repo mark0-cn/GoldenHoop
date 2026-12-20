@@ -394,7 +394,6 @@ fn reservation_admission(scope: &Scope, dedicated: bool) -> Result<Value, Reconc
                oldObject.spec.volumes.filter(v,v.name != 'agent-workspace') &&
              object.spec.volumes.exists_one(v,v.name == 'agent-workspace' &&
                 has(v.emptyDir) && v.emptyDir.medium == 'Memory' &&
-                quantity(dyn(v.emptyDir).sizeLimit).compareTo(quantity('4Gi')) <= 0 &&
                 quantity(dyn(v.emptyDir).sizeLimit).compareTo(quantity(dyn(object.spec.containers[0].resources).limits['memory'])) <= 0 &&
                 quantity(dyn(v.emptyDir).sizeLimit).compareTo(quantity(dyn(oldObject.spec.volumes.filter(p,p.name == 'agent-workspace')[0].emptyDir).sizeLimit)) > 0))"),
              "Only the reservation operator may increase developer tmpfs size within the original budget"));

@@ -384,8 +384,14 @@ export function developmentCenter({request,remove,button,form,panels,complete,no
     if(!current())return;
     const measured=state?.workspace_mib??w.workspace_mib;
     const limit=state?.maximum_mib??0;
-    const choices=[2048,4096,8192].filter(v=>v>w.settings.memory_mib&&v/2>measured)
-      .map(v=>[String(v),"工作目录 "+(v/2048)+" GiB · 内存 "+(v/1024)+" GiB"]);
+    const catalogInfo=await request("v1/sandboxes/catalog").catch(()=>null);
+    if(!current())return;
+    const offer=catalogInfo?.environments?.find(e=>e.name===w.settings.environment)?.capacity;
+    const ceiling=Math.min(offer?.limits?.memory_mib??8192,offer?.remaining?.memory_mib??Infinity,(offer?.limits?.workspace_mib??Infinity)*2);
+    const growth=new Set([ceiling]);
+    for(let size=512;size<ceiling;size*=2)growth.add(size);
+    const choices=[...growth].sort((a,b)=>a-b).filter(v=>v>w.settings.memory_mib&&v/2>measured)
+      .map(v=>[String(v),"工作目录 "+fmt(Math.floor(v/2))+" · 内存 "+fmt(v)]);
     const parts=[group("row",element("strong",w.settings.name),element("small","工作目录 "+fmt(measured)+" · 内存 "+fmt(w.settings.memory_mib)))];
     const pending=state&&state.requested_mib>measured;
     if(state&&limit>measured){
@@ -533,7 +539,7 @@ export function developmentCenter({request,remove,button,form,panels,complete,no
       actions.prepend(button("打开 VS Code",()=>editor(w),"primary"));
       if(sessionStorage.getItem("goldenhoop.dev.editor."+w.sandbox))actions.append(button("停止编辑器",()=>stopEditor(w)));
     }
-    if(live&&w.workspace_mib<4096)actions.append(button("扩容",()=>expand(w)));
+    if(live)actions.append(button("扩容",()=>expand(w)));
     if(s.network==="allowlist"&&catalog.can_network)actions.append(button("联网管理",()=>manageNetwork(w)));
     actions.append(button("更多",()=>tools(w)));
     const state=live?badge("running"):w.sandbox?badge("starting"):element("span","已关闭","badge");

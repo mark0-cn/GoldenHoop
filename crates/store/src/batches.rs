@@ -30,14 +30,15 @@ impl Store {
             tx.commit().await.map_err(db)?;
             return Ok(batch);
         }
-        if !(1..=MAX_SANDBOX_BATCH_REPLICAS).contains(&request.replicas) {
+        if !(1..=MAX_WORKBENCH_BATCH).contains(&request.replicas) {
             return Err(ApiError::new(
                 ErrorCode::InvalidRequest,
-                format!("batch replicas must be 1..={MAX_SANDBOX_BATCH_REPLICAS}"),
+                format!("batch replicas must be 1..={MAX_WORKBENCH_BATCH}"),
             ));
         }
         let template = &request.template;
         validate_create(profile, template)?;
+        crate::capacity::check_batch(&mut tx, request).await?;
         if template.ttl_seconds > 86400 {
             return Err(ApiError::new(
                 ErrorCode::QuotaExceeded,
@@ -192,7 +193,7 @@ async fn read(tx: &mut crate::MetadataTx<'_>, id: Uuid) -> Result<SandboxBatch, 
          LEFT JOIN operations t ON t.id=m.termination_operation AND t.resource_id=s.id AND t.kind='terminate'
          WHERE m.batch_id=$1 ORDER BY m.ordinal",
     ).bind(id.to_string()).fetch_all(&mut **tx).await.map_err(db)?;
-    if rows.len() != replicas as usize || !(1..=MAX_SANDBOX_BATCH_REPLICAS).contains(&replicas) {
+    if rows.len() != replicas as usize || !(1..=MAX_WORKBENCH_BATCH).contains(&replicas) {
         return Err(internal());
     }
     let mut members = Vec::with_capacity(rows.len());

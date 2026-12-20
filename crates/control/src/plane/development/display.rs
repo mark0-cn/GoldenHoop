@@ -55,7 +55,7 @@ impl Unified {
             let mut request = CreateSandbox::new(MEMORY, image);
             request.ttl_seconds = s.ttl_seconds;
             request.resources.cpu_millis = s.cpu_millis;
-            request.resources.memory_bytes = 512 << 20;
+            request.resources.memory_bytes = s.memory_mib << 20;
             request.resources.pids = 256;
             request.required_capabilities = [
                 Capability::Commands,
@@ -82,7 +82,8 @@ impl Unified {
                 }
             }
             let created: SandboxCreated = member
-                .submit(
+                .submit_scoped(
+                    Some(w),
                     "/v1/sandboxes",
                     &format!("cloud-{}-{}", w.id, w.lease),
                     &request,
@@ -265,7 +266,21 @@ impl Member {
         key: &str,
         value: &impl Serialize,
     ) -> Result<T, Fault> {
+        self.submit_scoped(None, path, key, value).await
+    }
+    pub(super) async fn submit_scoped<T: serde::de::DeserializeOwned>(
+        &self,
+        workspace: Option<&Workspace>,
+        path: &str,
+        key: &str,
+        value: &impl Serialize,
+    ) -> Result<T, Fault> {
         let mut req = self.request(Method::POST, path)?;
+        if let Some(w) = workspace
+            && self.direct.is_some()
+        {
+            req.extensions_mut().insert(w.charge_scope());
+        }
         req.headers_mut().insert(
             header::CONTENT_TYPE,
             HeaderValue::from_static("application/json"),

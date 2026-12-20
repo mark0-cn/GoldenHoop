@@ -92,14 +92,23 @@ impl Store {
             tx.commit().await.map_err(db)?;
             return Ok(value);
         }
-        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM templates")
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM templates WHERE retired=0")
             .fetch_one(&mut *tx)
             .await
             .map_err(db)?;
-        if count >= 1024 {
+        let budget = crate::capacity::budget(&mut tx).await?;
+        budget.require_fresh()?;
+        let caps = budget.effective(Uuid::nil(), "");
+        if count as u64
+            >= goldenhoop_protocol::capacity::limit(
+                &caps,
+                goldenhoop_protocol::capacity::Metric::NativeTemplates,
+                1024,
+            )
+        {
             return Err(ApiError::new(
                 ErrorCode::QuotaExceeded,
-                "template catalog lifetime quota exceeded",
+                "active native template quota exceeded",
             ));
         }
         let op = insert_operation(
@@ -183,16 +192,23 @@ impl Store {
         let original =
             super::super::isolated::source(&mut tx, source.snapshot.source_sandbox_id).await?;
         let frozen = FrozenTemplateDefinition::normalize(profile, &source, &original, definition)?;
-        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM template_versions")
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(db)?;
+        let count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM template_versions WHERE phase!='closed'")
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(db)?;
         let held: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM template_versions WHERE source_reserved=1")
                 .fetch_one(&mut *tx)
                 .await
                 .map_err(db)?;
-        if count >= 8192 || held >= 128 {
+        let budget = crate::capacity::budget(&mut tx).await?;
+        budget.require_fresh()?;
+        use goldenhoop_protocol::capacity::{Metric, limit};
+        let caps = budget.effective(Uuid::nil(), "");
+        if count as u64 >= limit(&caps, Metric::NativeVersions, 8192)
+            || held as u64 >= limit(&caps, Metric::NativeVersions, 128)
+        {
             return Err(ApiError::new(
                 ErrorCode::QuotaExceeded,
                 "template version content-reference quota exceeded",

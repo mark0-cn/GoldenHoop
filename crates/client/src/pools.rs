@@ -10,7 +10,16 @@ impl Client {
             |spec| serde_json::to_value(spec).map_err(|_| Error::Protocol("invalid pool template"));
         let submitted = encode(request)?;
         let response = self
-            .send(Method::POST, PATH, Some(submitted.clone()), Some(key))
+            .send(
+                Method::POST,
+                if request.idle_replicas > MAX_SANDBOX_POOL_IDLE {
+                    "v1/workbench/sandbox-pools"
+                } else {
+                    PATH
+                },
+                Some(submitted.clone()),
+                Some(key),
+            )
             .await?;
         let pool = check_pool(Self::json(response).await?, None, false)?;
         if encode(&pool.spec)? != submitted {
@@ -102,7 +111,7 @@ pub(super) fn check_pool(
 ) -> Result<SandboxPool> {
     if pool.id.is_nil()
         || expected.is_some_and(|id| pool.id != id)
-        || !(1..=MAX_SANDBOX_POOL_IDLE).contains(&pool.spec.idle_replicas)
+        || !(1..=MAX_WORKBENCH_IDLE).contains(&pool.spec.idle_replicas)
         || u64::from(pool.ready) + u64::from(pool.starting) + u64::from(pool.collecting)
             > u64::from(pool.spec.idle_replicas)
         || (retiring && pool.retired_at.is_none())

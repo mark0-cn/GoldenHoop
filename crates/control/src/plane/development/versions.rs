@@ -81,9 +81,19 @@ impl Unified {
         if w.settings.memory || w.settings.temporary {
             return Err(invalid());
         }
+        let history = if let Some(db) = &hub.registry {
+            let budget = db.budget().await.map_err(|_| internal())?;
+            goldenhoop_protocol::capacity::limit(
+                &budget.effective(w.owner, &w.charge_scope().template),
+                goldenhoop_protocol::capacity::Metric::Versions,
+                3,
+            )
+        } else {
+            3
+        };
         match rest {
             [] => Ok(
-                Json(json!({"id":w.id,"version":w.version,"items":hub.revisions(id).await?}))
+                Json(json!({"id":w.id,"version":w.version,"history":history,"max_archive_bytes":MAX_ARCHIVE,"items":hub.revisions(id).await?}))
                     .into_response(),
             ),
             [n] => {
@@ -138,8 +148,9 @@ impl Unified {
         if !matches!(requested.action.as_str(), "baseline" | "inspect" | "export") {
             return Err(invalid());
         }
-        let _lock = hub.locks[id.as_bytes()[0] as usize % hub.locks.len()]
-            .try_lock()
+        let _lock = hub
+            .workspace_lock(id)?
+            .try_lock_owned()
             .map_err(|_| Fault::conflict("Sandbox busy. Wait for the pending operation"))?;
         let w = hub.read(self.dev_actor(), id).await?;
         self.dev_permit(true, w.settings.network)?;
@@ -200,7 +211,7 @@ impl Unified {
         let data: Value = serde_json::from_slice(&content).map_err(|_| invalid())?;
         let entries = data["files"]
             .as_object()
-            .filter(|v| v.len() <= 4000)
+            .filter(|v| v.len() <= goldenhoop_protocol::capacity::PROJECT_FILES)
             .ok_or_else(invalid)?;
         if entries.iter().any(|(k, v)| {
             k.len() > 2048

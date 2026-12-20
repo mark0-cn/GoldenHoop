@@ -96,6 +96,40 @@ pub(crate) async fn grant(
 }
 
 impl Store {
+    /// Called under the browser identity writer lock in the account update
+    /// transaction. Restoring an account must not re-grant old images.
+    pub async fn revoke_disk_assignments(
+        tx: &mut sqlx::Transaction<'_, sqlx::Any>,
+        account: Uuid,
+    ) -> Result<u64, ApiError> {
+        let items: Vec<(String, String)> =
+            sqlx::query_as("SELECT key,value FROM meta WHERE key LIKE 'qemu-access-v1.%'")
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(db)?;
+        let mut changed = 0;
+        for (key, raw) in items {
+            let mut a: DiskAccess = decode(&raw)?;
+            let before = a.grants.len();
+            a.grants.retain(|g| g.user_id != account);
+            if a.grants.len() == before {
+                continue;
+            }
+            a.revision = a.revision.checked_add(1).ok_or_else(internal)?;
+            let updated = sqlx::query("UPDATE meta SET value=$1 WHERE key=$2 AND value=$3")
+                .bind(encode(&a)?)
+                .bind(key)
+                .bind(raw)
+                .execute(&mut **tx)
+                .await
+                .map_err(db)?;
+            if updated.rows_affected() != 1 {
+                return Err(stale());
+            }
+            changed += 1;
+        }
+        Ok(changed)
+    }
     /// Only the administrator handler may read the full roster for a verified disk.
     pub async fn disk_access(&self, image: Uuid, sha: &str) -> Result<DiskAccess, ApiError> {
         policy(&mut *self.pool.acquire().await.map_err(db)?, image, sha).await
@@ -117,8 +151,26 @@ impl Store {
             return Err(stale());
         }
         let mut seen = BTreeSet::new();
-        if next.grants.len() > 512 {
-            return Err(invalid());
+        let budget = crate::capacity::budget(&mut tx).await?;
+        let effective = budget.effective(Uuid::nil(), &qemu::environment(image));
+        let ceiling = goldenhoop_protocol::capacity::limit(
+            &effective,
+            goldenhoop_protocol::capacity::Metric::Recipients,
+            512,
+        );
+        if next.grants.len() as u64 > ceiling
+            && next
+                .grants
+                .iter()
+                .any(|g| !current.grants.iter().any(|v| v.user_id == g.user_id))
+        {
+            return Err(crate::capacity::exceeded(
+                "effective",
+                goldenhoop_protocol::capacity::Metric::Recipients,
+                0,
+                next.grants.len() as u64,
+                ceiling,
+            ));
         }
         for g in &next.grants {
             if g.user_id.is_nil()

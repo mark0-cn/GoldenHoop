@@ -37,6 +37,7 @@ pub(super) fn isolated() -> (tempfile::TempDir, Registry) {
         goldenhoop_artifacts::BlobStore::local(&config.root.join("parts"), config.installation)
             .unwrap();
     let registry = Registry {
+        copies: Default::default(),
         cluster: Cluster {
             client: reqwest::Client::new(),
             upload: Some(reqwest::Client::new()),

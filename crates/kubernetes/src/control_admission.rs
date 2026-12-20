@@ -171,12 +171,11 @@ pub fn control_admission(scope: &Scope) -> Result<Value, ReconcileError> {
              oldObject.spec.image in {images} && object.spec == oldObject.spec &&
              {} && {} && {} &&
              has(object.metadata.annotations) &&
-             object.metadata.annotations['{PREVIOUS}'].matches('^[1-9][0-9]{{0,3}}$') &&
-             object.metadata.annotations['{TARGET}'].matches('^[1-9][0-9]{{0,3}}$') &&
+             object.metadata.annotations['{PREVIOUS}'].matches('^[1-9][0-9]{{0,5}}$') &&
+             object.metadata.annotations['{TARGET}'].matches('^[1-9][0-9]{{0,5}}$') &&
              int(object.metadata.annotations['{TARGET}']) > int(object.metadata.annotations['{PREVIOUS}']) &&
              int(object.metadata.annotations['{TARGET}']) <= object.spec.memoryMib &&
-             int(object.metadata.annotations['{TARGET}']) <= 4096 &&
-             (({} && int(object.metadata.annotations['{PREVIOUS}']) == (object.spec.memoryMib < 128 ? 64 : object.spec.memoryMib / 2)) ||
+             (({} && int(object.metadata.annotations['{PREVIOUS}']) == (object.spec.memoryMib < 128 ? 64 : (object.spec.memoryMib > 8192 ? 4096 : object.spec.memoryMib / 2))) ||
               (has(oldObject.metadata.annotations) && '{TARGET}' in oldObject.metadata.annotations &&
                oldObject.metadata.annotations['{TARGET}'] == object.metadata.annotations['{PREVIOUS}'])) &&
              object.metadata.annotations.all(k,k in ['{PREVIOUS}','{TARGET}'] ||

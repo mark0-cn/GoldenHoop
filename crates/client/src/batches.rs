@@ -13,7 +13,11 @@ impl Client {
         let response = self
             .send(
                 Method::POST,
-                "v1/sandbox-batches",
+                if request.replicas > MAX_SANDBOX_BATCH_REPLICAS {
+                    "v1/workbench/sandbox-batches"
+                } else {
+                    "v1/sandbox-batches"
+                },
                 Some(
                     serde_json::to_value(request)
                         .map_err(|_| Error::Protocol("invalid batch request"))?,
@@ -102,7 +106,7 @@ pub(super) fn check_batch(
 ) -> Result<SandboxBatch> {
     if batch.id.is_nil()
         || id.is_some_and(|id| id != batch.id)
-        || !(1..=MAX_SANDBOX_BATCH_REPLICAS as usize).contains(&batch.members.len())
+        || !(1..=MAX_WORKBENCH_BATCH as usize).contains(&batch.members.len())
         || batch.expires_at <= batch.created_at
         || (stopping && batch.termination_requested_at.is_none())
     {

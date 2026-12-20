@@ -5,9 +5,9 @@ use super::*;
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Policy {
-    revision: u64,
-    limits: InstallationQuota,
+pub(super) struct Policy {
+    pub(super) revision: u64,
+    pub(super) limits: InstallationQuota,
 }
 
 impl Policy {
@@ -34,7 +34,7 @@ impl Policy {
     }
 }
 
-async fn policy(tx: &mut MetadataTx<'_>) -> Result<Policy, ApiError> {
+pub(super) async fn policy(tx: &mut MetadataTx<'_>) -> Result<Policy, ApiError> {
     let raw: Option<String> =
         sqlx::query_scalar("SELECT value FROM meta WHERE key='installation_quota_v1'")
             .fetch_optional(&mut **tx)
@@ -118,7 +118,7 @@ pub(super) async fn admit(
     extra: &ResourceLimits,
     replicas: u32,
 ) -> Result<(), ApiError> {
-    if !(1..=MAX_SANDBOX_BATCH_REPLICAS).contains(&replicas) {
+    if !(1..=MAX_WORKBENCH_BATCH).contains(&replicas) {
         return Err(internal());
     }
     let config = policy(tx).await?;
@@ -184,12 +184,56 @@ fn enforce(
 }
 
 impl Store {
+    /// The public v1 projection has integral cores and GiB fields. Keep its
+    /// original envelope but never report rounded-up or administratively
+    /// disabled capacity in the exact available counters.
+    async fn project_quota(
+        &self,
+        tx: &mut MetadataTx<'_>,
+        mut status: InstallationQuotaStatus,
+    ) -> Result<InstallationQuotaStatus, ApiError> {
+        use goldenhoop_protocol::capacity::{MIB, Metric};
+        let b = crate::capacity::budget(tx).await?;
+        let c = b.effective(Uuid::nil(), "");
+        for (k, used, left, unit) in [
+            (
+                Metric::CpuMillis,
+                status.used.cpu_millis,
+                &mut status.available.cpu_millis,
+                1,
+            ),
+            (
+                Metric::MemoryMib,
+                status.used.memory_bytes,
+                &mut status.available.memory_bytes,
+                MIB,
+            ),
+            (
+                Metric::Pids,
+                status.used.pids,
+                &mut status.available.pids,
+                1,
+            ),
+            (
+                Metric::Sandboxes,
+                status.used.sandboxes,
+                &mut status.available.sandboxes,
+                1,
+            ),
+        ] {
+            if let Some(&total) = c.get(&k) {
+                *left = (*left).min(total.saturating_mul(unit).saturating_sub(used));
+            }
+        }
+        Ok(status)
+    }
     /// Read the effective limits and charges from one database snapshot.
     pub async fn installation_quota(&self) -> Result<InstallationQuotaStatus, ApiError> {
         let mut tx = self.pool.begin().await.map_err(db)?;
         let status = policy(&mut tx)
             .await?
             .report(self.installation_id, usage(&mut tx).await?);
+        let status = self.project_quota(&mut tx, status).await?;
         tx.commit().await.map_err(db)?;
         Ok(status)
     }
@@ -232,6 +276,7 @@ impl Store {
             ));
         }
         if current.limits != request.limits {
+            crate::capacity::existing_api_limits(&mut tx, request.limits).await?;
             current.limits = request.limits;
             if !current.valid() {
                 return Err(ApiError::new(
@@ -244,7 +289,10 @@ impl Store {
             sqlx::query("INSERT INTO meta(key,value) VALUES('installation_quota_v1',$1) ON CONFLICT(key) DO UPDATE SET value=excluded.value")
                 .bind(encode(&current)?).execute(&mut *tx).await.map_err(db)?;
         }
+        let result = self
+            .project_quota(&mut tx, current.report(self.installation_id, used))
+            .await?;
         tx.commit().await.map_err(db)?;
-        Ok(current.report(self.installation_id, used))
+        Ok(result)
     }
 }

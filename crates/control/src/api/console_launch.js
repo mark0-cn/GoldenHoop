@@ -91,11 +91,11 @@ export function selection(files){
     const path=file.webkitRelativePath.split("/").slice(1);
     if(!path.length||path.some(k=>!k||/[. ]$/.test(k)||/^(?:aux|con|nul|prn|com[0-9]|lpt[0-9])(?:\..*)?$/i.test(k)||/[\u0000-\u001f\\:*?"<>|]/.test(k)||skip.test(k))){skipped++;continue;}
     const name=path.join("/");
-    if(seen.has(name)||name.length>=490)throw new Error("文件路径过长或重复。");
-    seen.add(name);
+    if(seen.has(name.toLowerCase())||name.length>=490)throw new Error("文件路径过长或重复。");
+    seen.add(name.toLowerCase());
     if(file.size>16*1024**2)throw new Error("单文件超过 16 MiB，请使用 SDK 分块传输。");
     total+=file.size;
-    if(total>256*1024**2||items.length>=4000)throw new Error("文件夹超过 256 MiB 或 4000 个文件，请缩小导入范围。");
+    if(total>256*1024**2||items.length>=4096)throw new Error("文件夹超过 256 MiB 或 4096 个文件，请缩小导入范围。");
     items.push({file,name});
   }
   if(!items.length)throw new Error("没有可导入的项目文件。");
@@ -121,7 +121,7 @@ async function detectProject(files){
         typeof v==="string"&&variableAllowed(k,v)&&!v.includes("$")&&!v.includes("\n")).slice(0,32));
     }catch{ /* Unsupported declarations leave the environment selectable. */ }
   }
-  if(!env)env=files.seen.has("Cargo.toml")?"rust":files.seen.has("package.json")?"nodejs":
+  if(!env)env=files.seen.has("cargo.toml")?"rust":files.seen.has("package.json")?"nodejs":
     ["pyproject.toml","requirements.txt","setup.py"].some(f=>files.seen.has(f))?"python":"ai-coding";
   return {env,variables};
 }
@@ -263,7 +263,24 @@ export async function launchForm(ctx,preset="develop",initial={}){
   const inherited=Object.entries(initial.template_variables||{});
   const cpu=field("CPU 核数","2","number",{min:0.25,max:8,step:0.25});
   const memory=field("内存（GiB）","2","number",{min:0.25,max:16,step:0.25});
-  const space=select("工作目录容量",[["auto","自动分配"],["1024","1 GiB"],["2048","2 GiB"],["3072","3 GiB"],["4096","4 GiB"]]);
+  const space=select("工作目录容量",[["auto","自动分配"]]);
+  function setSpace(max,initialValue){
+    const before=Number(initialValue??space.input.value);
+    const options=new Set([1024,2048,3072,4096,Math.ceil(max/2),max]);
+    if(Number.isSafeInteger(before))options.add(before);
+    for(let v=8192;v<max;v*=2)options.add(v);
+    const initial=Math.min(4096,Math.max(64,Math.floor(Number(memory.input.value)*512)));
+    const sizes=[...options].filter(n=>n>initial&&n<=max&&Number.isSafeInteger(n)).sort((a,b)=>a-b);
+    space.input.replaceChildren(new Option("自动分配 · "+bytes(initial*1048576),"auto"),...sizes.map(n=>new Option(bytes(n*1048576),String(n))));
+    if(sizes.includes(before))space.input.value=String(before);
+  }
+  function durations(target,max){
+    const previous=Number(target.value);
+    const options=[...new Set([120,600,1200,1800,3600,7200,14400,28800,43200,86400,max,previous])].filter(n=>n>=120&&n<=max).sort((a,b)=>a-b);
+    const title=n=>n%3600===0?n/3600+" 小时":n%60===0?n/60+" 分钟":n+" 秒";
+    target.replaceChildren(...options.map(v=>new Option(title(v),String(v))));
+    if(options.length)target.value=String(options.includes(previous)?previous:options.at(-1));
+  }
   const ttl=select("单次有效期",[["1200","20 分钟"],["3600","1 小时"],["14400","4 小时"],["28800","8 小时"],["86400","24 小时"]]);
   const replicas=field("创建数量", "1", "number",{min:1,max:16,step:1});
   const warm=checkBox("优先使用预热实例","仅领取相同配置的实例。沿用原到期时间，可能早于所选有效期。没有匹配项时按当前规格新建。");
@@ -367,17 +384,27 @@ export async function launchForm(ctx,preset="develop",initial={}){
       "已包含 "+catalog.allowlist.length+" 个软件源域名，运行中可增删自定义域名。":"允许通过代理访问公网 HTTPS 及部分 HTTP 请求。内网、主机和元数据地址仍被隔离。";
     domainsText.label.hidden=net!=="allowlist";
     services.update(!vm&&!native&&net!=="offline");
-    for(const field of [memory,ttl,cwd])field.input.disabled=native;
+    const offer=native?catalog.desktop_capacity:item?.capacity;
+    const bound=offer?.limits||{};
+    const remain=offer?.remaining||{};
+    const maxAge=bound.ttl_seconds??(native?1200:86400);
+    durations(ttl.input,maxAge);
+    for(const field of [memory,ttl])field.input.disabled=native&&!offer;
+    cwd.input.disabled=native;
+    for(const opt of idle.input.options)opt.disabled=Number(opt.value)>Number(ttl.input.value)-120;
+    if(idle.input.selectedOptions[0]?.disabled)idle.input.value="0";
     for(const field of [idle,retention])field.label.hidden=!native;
     cpu.input.step=native||vm?"1":"0.25";cpu.input.min=cpu.input.step;
-    cpu.input.max=String(Math.min(8,((native?catalog.desktop_limits:catalog.command_limits)?.cpu_millis||8000)/1000));
-    space.label.hidden=native||!item?.online_resize;
-    for(const opt of space.input.options)opt.disabled=opt.value!=="auto"&&Number(opt.value)>Number(memory.input.value)*1024;
-    if(space.input.selectedOptions[0]?.disabled)space.input.value="auto";
     const caps=native?catalog.desktop_limits:catalog.command_limits;
-    if(!native)memory.input.max=String(Math.min(16,(caps?.memory_bytes||16*2**30)/2**30));
+    const cpuMax=(bound.cpu_millis??(vm?8000:caps?.cpu_millis??8000))/1000;
+    const memMax=(bound.memory_mib??(vm?16384:(caps?.memory_bytes??16*2**30)/1048576))/1024;
+    cpu.input.max=String(cpuMax);
+    memory.input.min=native?"0.5":"0.25";
+    memory.input.max=String(memMax);
+    space.label.hidden=native||!item?.online_resize;
+    setSpace(Math.min(Number(memory.input.value)*1024,bound.workspace_mib??Infinity));
     resourceHint.textContent=vm?(persistence.input.value==="machine"?"每个项目单独保留一份系统盘。":"共用只读基础盘，每台只保存自己的改动。")+(item?.virtual_bytes?"单台虚拟容量 "+bytes(item.virtual_bytes)+"，实际占用随写入增长。":""):(native?"释放计算资源请先休眠。":"目录数据占用沙箱内存，可用容量受内存上限约束。")+
-      (caps?.pids?"此环境固定最多 "+(native?Math.min(256,caps.pids):caps.pids)+" 个进程。":"");
+      (offer?" 单台最多 "+cpuMax+" 核、"+bytes(memMax*2**30)+"。":"");
     const mode=persistence.input.value;
     const available=quota?.available;
     const copying=canKeep(item)&&mode==="machine";
@@ -387,18 +414,33 @@ export async function launchForm(ctx,preset="develop",initial={}){
     const quantity=replicas.input.disabled?1:Math.max(1,replicas.input.valueAsNumber||1);
     warm.label.hidden=warm.input.disabled=item?.admin_only||item?.assigned||mode==="machine"||!catalog.prewarm||native&&(idle.input.value!=="0"||retention.input.value!=="0");
     const pool=warm.input.checked&&!warm.input.disabled;
-    const limit=available&&!pool&&(available.sandboxes<quantity||available.memory_bytes<quantity*Number(memory.input.value)*2**30||available.cpu_millis<quantity*Number(cpu.input.value)*1000||
-      Number.isFinite(available.pids)&&available.pids<quantity*(caps?.pids||0));
-    const warning=limit?"可用配额不足，请调整资源或先停止其他沙箱。":
+    const eachCPU=cpu.input.valueAsNumber*1000,eachRam=memory.input.valueAsNumber*1024;
+    const bounds=[
+      [remain.sandboxes??available?.sandboxes,1,"实例名额"],
+      [remain.cpu_millis??available?.cpu_millis,eachCPU,"CPU"],
+      [remain.memory_mib??(available?.memory_bytes/1048576),eachRam,"内存"],
+      [remain.pids??available?.pids,offer?.defaults?.pids??256,"进程额度"],
+      [remain.workspaces,1,"工作区数量"],[remain.batch??(offer?256:16),1,"批量创建"]
+    ].filter(([n,c])=>Number.isFinite(n)&&c>0).map(([n,c,label])=>[Math.floor(n/c),label]).sort((a,b)=>a[0]-b[0]);
+    const maximum=copying?item.disk_capacity?.working_disks:bounds[0]?.[0];
+    replicas.input.max=String(Math.max(1,pool?remain.batch??16:maximum??16));
+    const mount=space.input.value==="auto"?Math.min(Math.max(64,Math.floor(eachRam/2)),4096):Number(space.input.value);
+    const warning=offer&&!offer.fresh?"暂时无法核实节点余量，请稍后刷新。":
+      maxAge<120?"策略不允许在此环境启动新实例。":
+      eachCPU>cpuMax*1000||eachRam>memMax*1024?"超出单台上限，请展开「资源与有效期」调整。":
+      !space.label.hidden&&mount>bound.workspace_mib?"工作目录超过策略上限，请降低内存或联系管理员。":
+      copying&&(maximum===0||remain.workspaces===0)?"工作盘数量或存储余量不足，请检查资源策略。":
+      !copying&&!pool&&quantity>maximum?"受"+bounds[0][1]+"限制，请减少数量或调整规格。":
       !native&&!item?.ready?"此开发环境暂时不可用。":native&&!item?.hibernate?"此环境不支持内存休眠。":"";
     const plan=group("wb-stack",
       element("h3","本次申请"),element("strong",(item.title||environmentNames[item.name]||item.name)+(desktop.input.checked?" · 桌面":"")),
       quantity>1?element("strong",quantity+" 个沙箱 · 共 "+Number(cpu.input.value)*quantity+" 核 · "+Number(memory.input.value)*quantity+" GiB"):null,
-      element("span",(quantity>1?"每个 ":"")+cpu.input.value+" 核 · "+memory.input.value+" GiB · "+(pool?"最长 ":"")+ttl.input.selectedOptions[0].textContent),
+      element("span",(quantity>1?"每个 ":"")+cpu.input.value+" 核 · "+memory.input.value+" GiB · "+(pool?"最长 ":"")+(ttl.input.selectedOptions[0]?.textContent||"当前禁止启动")),
       pool?element("small","匹配到预热实例时，以该实例的剩余时间为准。"):null,
       element("span",persistence.input.selectedOptions[0].textContent),
       element("span",network.input.selectedOptions[0].textContent),element("small",message),
-      available?element("small","可用 "+available.sandboxes+" 个名额 · "+bytes(available.memory_bytes)):null,
+      Number.isFinite(maximum)?element("small",copying?"可再准备 "+maximum+" 块工作盘 · 每块预留 "+bytes(item.disk_capacity.unit_mib*1048576):"按本次规格估计还能启动 "+maximum+" 台 · 主要限制为"+bounds[0][1]):null,
+      mode==="files"&&offer?element("small","最多保留 "+(bound.versions??catalog.history)+" 版 · 单版压缩后上限 "+bytes(bound.revision_mib!=null?bound.revision_mib*1048576:catalog.max_archive_bytes)):null,
       warning?element("p",warning,"error"):null);
     summary.replaceChildren(plan);
     submit.disabled=!!warning;
@@ -416,7 +458,7 @@ export async function launchForm(ctx,preset="develop",initial={}){
     if(initial.network&&catalog.can_network)network.input.value=initial.network;
     if(initial.resolution)size.input.value=initial.resolution;
     if(initial.working_directory)cwd.input.value=initial.working_directory;
-    if(initial.workspace_mib&&[...space.input.options].some(o=>o.value===String(initial.workspace_mib)))space.input.value=String(initial.workspace_mib);
+    if(initial.workspace_mib)setSpace(memory.input.valueAsNumber*1024,initial.workspace_mib);
     if(initial.idle_seconds)idle.input.value=String(initial.idle_seconds);
     if(initial.retention_seconds)retention.input.value=String(initial.retention_seconds);
     if(initial.allow_hosts?.length)domainsText.input.value=initial.allow_hosts.join(", ");
@@ -479,7 +521,7 @@ export async function launchForm(ctx,preset="develop",initial={}){
         return;
       }
       const quantity=input?1:replicas.input.valueAsNumber;
-      check(quantity===1||Number.isInteger(quantity)&&quantity>1&&quantity<=16,"一次可以创建 1 到 16 个沙箱。");
+      check(quantity===1||Number.isInteger(quantity)&&quantity>1&&quantity<=Number(replicas.input.max),"本次最多可申请 "+replicas.input.max+" 个沙箱。");
       if(quantity>1){
         check(spec.name.length<=57,"批量创建时名称不能超过 57 个字符。");
         if(!await ctx.confirmAction("将按同一配置创建 "+quantity+" 个独立沙箱。每个沙箱都会占用配额。已创建的实例会保留，失败项可单独重试。","批量创建"))return;

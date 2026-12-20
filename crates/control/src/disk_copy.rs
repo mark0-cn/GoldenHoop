@@ -2,11 +2,14 @@
 //! fixed by the Pod contract. Treat the entire guest, including the boot sector,
 //! as opaque bytes. Never mount a guest partition on the node.
 use goldenhoop_protocol::qemu::{GIB, MAX_DISK};
+use goldenhoop_runtime::disk::{clone_extents, is_hole};
+use ring::digest::{Context, SHA256};
+#[cfg(test)]
 use sha2::{Digest, Sha256};
 use std::{
     fs::{File, OpenOptions},
-    io::{self, Read, Seek, SeekFrom, Write},
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    io::{self, Seek, SeekFrom, Write},
+    os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt},
     path::Path,
 };
 
@@ -15,7 +18,7 @@ fn invalid() -> io::Error {
 }
 
 fn copy(source: &Path, destination: &Path, original: u64) -> io::Result<serde_json::Value> {
-    let mut input = OpenOptions::new()
+    let input = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(source)?;
@@ -37,7 +40,9 @@ fn copy(source: &Path, destination: &Path, original: u64) -> io::Result<serde_js
         .mode(0o660)
         .custom_flags(libc::O_NOFOLLOW)
         .open(destination)?;
-    let mut hash = Sha256::new();
+    let mut hash = Context::new(&SHA256);
+    let cloned = clone_extents(&input, &output)?;
+    static ZERO: [u8; 65536] = [0; 65536];
     let mut prefix = None;
     let mut buf = vec![0; 4 << 20];
     let mut consumed = 0;
@@ -45,7 +50,11 @@ fn copy(source: &Path, destination: &Path, original: u64) -> io::Result<serde_js
     while consumed < bytes {
         let wanted = (bytes - consumed).min(buf.len() as u64) as usize;
         let data = &mut buf[..wanted];
-        input.read_exact(data)?;
+        if is_hole(&input, consumed, wanted)? {
+            data.fill(0);
+        } else {
+            input.read_exact_at(data, consumed)?;
+        }
         if consumed == 0
             && [
                 b"QFI\xfb".as_slice(),
@@ -64,18 +73,22 @@ fn copy(source: &Path, destination: &Path, original: u64) -> io::Result<serde_js
         let n = original.saturating_sub(consumed).min(wanted as u64) as usize;
         hash.update(&data[..n]);
         if consumed < original && consumed + wanted as u64 >= original {
-            prefix = Some(format!("{:x}", hash.clone().finalize()));
+            prefix = Some(hex::encode(hash.clone().finish()));
         }
         if data[n..].iter().any(|b| *b != 0) {
             return Err(invalid());
         }
         hash.update(&data[n..]);
+        if cloned {
+            consumed += wanted as u64;
+            continue;
+        }
         // Coalesce adjacent non-empty regions. Seek past zeros and preserve the
         // logical length even if the final extent, or the whole disk, is empty.
         const BLOCK: usize = 64 * 1024;
         let mut start = None;
         for (i, chunk) in data.chunks(BLOCK).enumerate() {
-            if chunk.iter().any(|b| *b != 0) {
+            if chunk != &ZERO[..chunk.len()] {
                 start.get_or_insert(i * BLOCK);
             } else if let Some(pos) = start.take() {
                 output.seek(SeekFrom::Start(consumed + pos as u64))?;
@@ -95,13 +108,15 @@ fn copy(source: &Path, destination: &Path, original: u64) -> io::Result<serde_js
     File::open(destination.parent().ok_or_else(invalid)?)?.sync_all()?;
     let after = input.metadata()?;
     if before.modified()? != after.modified()?
+        || before.ctime() != after.ctime()
+        || before.ctime_nsec() != after.ctime_nsec()
         || before.len() != after.len()
         || output.metadata()?.len() != bytes
     {
         return Err(invalid());
     }
     Ok(
-        serde_json::json!({"bytes":bytes,"sha256":format!("{:x}",hash.finalize()),"original_sha256":prefix,"written":written}),
+        serde_json::json!({"bytes":bytes,"sha256":hex::encode(hash.finish()),"original_sha256":prefix,"written":written}),
     )
 }
 

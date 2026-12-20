@@ -11,7 +11,33 @@ pub(super) fn fault(e: ApiError) -> Fault {
             FORBIDDEN,
             "This version is no longer assigned to your account",
         ),
-        ErrorCode::QuotaExceeded => too_large(),
+        ErrorCode::QuotaExceeded => {
+            let msg = if e.message.contains("working_disks") {
+                "Working disk limit reached"
+            } else if e.message.contains("snapshots") {
+                "Disk snapshot limit reached"
+            } else if e.message.contains("copies") || e.message.contains("disabled by policy") {
+                "Disk copies disabled by policy"
+            } else if e.message.contains("disk_mib") {
+                "Disk storage budget reached"
+            } else if e.message.contains("free space") {
+                "Insufficient free space for an independent disk"
+            } else {
+                "Resource limit reached"
+            };
+            Fault(StatusCode::TOO_MANY_REQUESTS, msg)
+        }
+        ErrorCode::Conflict if e.message.contains("Restore point is busy") => {
+            Fault::conflict("Wait for the restore to finish")
+        }
+        ErrorCode::Conflict if e.message.contains("offline disk task") => {
+            Fault::conflict("Disk task in progress")
+        }
+        ErrorCode::Conflict
+            if e.message.contains("attached") || e.message.contains("release the working disk") =>
+        {
+            Fault::conflict("Wait for the disk to detach")
+        }
         ErrorCode::Conflict => {
             Fault::conflict("VM or image identity changed. Refresh before continuing")
         }
@@ -126,6 +152,9 @@ impl Unified {
         if w.owner != self.dev_actor() {
             return Err(missing());
         }
+        if w.pending_disk.is_some() {
+            return Err(Fault::conflict("Disk request awaiting reconciliation"));
+        }
         let image = self.workspace_image(hub, &w.settings).await?;
         let member = self.dev_member()?;
         if w.sandbox.is_none() && w.settings.prefer_warm {
@@ -150,7 +179,12 @@ impl Unified {
                     .map_err(fault)?;
             }
             let created: SandboxCreated = member
-                .submit("/v1/sandboxes", &format!("dev-{}-{}", w.id, w.lease), &spec)
+                .submit_scoped(
+                    Some(w),
+                    "/v1/sandboxes",
+                    &format!("dev-{}-{}", w.id, w.lease),
+                    &spec,
+                )
                 .await?;
             let b = created.sandbox;
             if b.profile != spec.profile

@@ -12,6 +12,7 @@ use tokio::time::timeout;
 
 #[derive(Clone)]
 struct Link {
+    _permit: Option<Arc<goldenhoop_store::capacity::Transient>>,
     sandbox: Uuid,
     port: u16,
     owner: Principal,
@@ -135,8 +136,12 @@ pub(super) async fn issue(
     if let Some(key) = &owner.key {
         expires_at = expires_at.min(key.expires_at);
     }
+    let permit = app
+        .store
+        .preview_slot(sandbox, (expires_at - Utc::now()).num_seconds().max(0) + 1)
+        .await?;
     let mut map = app.previews.lock()?;
-    if map.len() >= 256 {
+    if permit.is_none() && map.len() >= 256 {
         return Err(ApiError::new(ErrorCode::QuotaExceeded, "preview link limit reached").into());
     }
     let id = Uuid::new_v4();
@@ -149,6 +154,7 @@ pub(super) async fn issue(
     map.insert(
         id,
         Link {
+            _permit: permit,
             sandbox,
             port: spec.port,
             owner,
@@ -363,12 +369,21 @@ mod tests {
 }
 
 struct LiveApp {
+    permit: std::sync::OnceLock<Arc<goldenhoop_store::capacity::Transient>>,
     app: std::sync::Weak<App>,
     sandbox: Uuid,
     owner: Principal,
 }
 #[async_trait::async_trait]
 impl crate::interactive::Backend for LiveApp {
+    async fn admit(&self, ttl: i64) -> Result<bool, ApiError> {
+        let app = self.app.upgrade().ok_or_else(unavailable)?;
+        if let Some(slot) = app.store.preview_slot(self.sandbox, ttl).await? {
+            self.permit.set(slot).map_err(|_| unavailable())?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
     async fn valid(&self) -> bool {
         let Some(app) = self.app.upgrade() else {
             return false;
@@ -402,6 +417,7 @@ pub(super) async fn open_app(
     }
     let key = owner.key.as_ref().map(|k| k.id);
     let backend = Arc::new(LiveApp {
+        permit: Default::default(),
         app: Arc::downgrade(&app),
         sandbox,
         owner,

@@ -238,7 +238,7 @@ export async function imageManager(ctx){
     if(im.sha256)text.append(group("actions",element("code",im.sha256.slice(0,16)+"…"),ctx.copyButton("复制摘要",im.sha256)));
     async function op(action,question,label,message){
       if(question&&!await confirmAction(question,label))return;
-      const value=action==="cancel"?await ctx.remove(url):await ctx.post(url+"/"+action,{sha256:im.sha256});
+      const value=action==="cancel"?await ctx.remove(url):await ctx.post(url+"/"+action,{sha256:im.sha256,...(action==="publish"?{confirmed_clean_sha256:im.sha256}:{})});
       ctx.check(value.id===im.id,"镜像身份不匹配，请刷新。");
       await refresh();notice(message);
     }
@@ -247,7 +247,7 @@ export async function imageManager(ctx){
     if(["review","retired"].includes(im.phase)&&!im.spec.managed&&!im.admin_only)
       actions.append(button("仅管理员试用",()=>op("admin-review","允许管理员创建离线临时桌面。其他成员和 API 密钥均不可使用，原始上传分片将释放。","开启试用","已开启管理员试用"),"primary"));
     if(["review","retired"].includes(im.phase)&&!im.admin_only&&!version)
-      actions.append(button("向全部成员发布",()=>op("publish","所有有创建权限的成员均可使用。若只授权给部分用户，请先选择「仅管理员试用」。请确认已清除个人数据和密钥。","确认全部发布","模板已发布")));
+      actions.append(button("向全部成员发布",()=>op("publish","所有有创建权限的成员均可使用。若只授权给部分用户，请先选择「仅管理员试用」。请确认已清除个人数据、密钥和自动登录信息，且已处理机器身份。","确认全部发布","模板已发布")));
     if(im.phase==="retired"){
       actions.append(button("删除已停用版本",()=>op("purge","永久删除「"+im.spec.name+"」及其系统盘？请先删除依赖此版本的工作盘和个人快照。此操作不可撤销。","永久删除此版本","已删除停用版本"),"danger"));
     }

@@ -149,6 +149,10 @@ pub(super) async fn insert_sandbox_record(
     charge: &ResourceLimits,
 ) -> Result<SandboxCreated, ApiError> {
     validate_private_review(tx, id, request).await?;
+    if charge.cpu_millis > 0 {
+        let scope = crate::capacity::charged(tx, id).await?;
+        crate::capacity::charge(tx, id, scope.as_ref(), request, charge, false).await?;
+    }
     let created = pending_sandbox(id, request, now, expires_at);
     let SandboxCreated { sandbox, operation } = &created;
     sqlx::query("INSERT INTO sandboxes(id,desired,state,cleanup,payload,request,cpu_millis,memory_bytes,pids,create_operation) VALUES($1,'running','pending','pending',$2,$3,$4,$5,$6,$7)")
@@ -264,7 +268,7 @@ impl Store {
         request: &CreateSandbox,
         key: &str,
     ) -> Result<(SandboxCreated, bool), ApiError> {
-        self.create_root(profile, request, key, false).await
+        self.create_root(profile, request, key, false, None).await
     }
 
     /// Host-owned availability probe. Its marker commits before any external
@@ -276,17 +280,28 @@ impl Store {
         key: &str,
     ) -> Result<SandboxCreated, ApiError> {
         goldenhoop_core::require_capability(profile, Capability::NetworkPolicy)?;
-        self.create_root(profile, request, key, true)
+        self.create_root(profile, request, key, true, None)
             .await
             .map(|(created, _)| created)
     }
 
+    /// Bind workspace identity in the same transaction that reserves capacity.
+    pub async fn admit_scoped(
+        &self,
+        profile: &RuntimeProfile,
+        request: &CreateSandbox,
+        key: &str,
+        scope: Option<&crate::capacity::Scope>,
+    ) -> Result<(SandboxCreated, bool), ApiError> {
+        self.create_root(profile, request, key, false, scope).await
+    }
     async fn create_root(
         &self,
         profile: &RuntimeProfile,
         request: &CreateSandbox,
         key: &str,
         probe: bool,
+        scope: Option<&crate::capacity::Scope>,
     ) -> Result<(SandboxCreated, bool), ApiError> {
         let id = Uuid::new_v4();
         let mut tx = self.begin_write().await?;
@@ -310,6 +325,9 @@ impl Store {
         check_quota(&mut tx, &envelope).await?;
         let now = Utc::now();
         let expiry = now + chrono::Duration::seconds(request.ttl_seconds as i64);
+        if let Some(scope) = scope {
+            crate::capacity::attach(&mut tx, id, scope).await?;
+        }
         let created = if probe {
             insert_sandbox(&mut tx, id, request, now, expiry, &envelope).await?
         } else {

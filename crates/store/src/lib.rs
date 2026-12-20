@@ -23,6 +23,8 @@ mod overview;
 mod projects;
 pub use lifecycle::{PendingLifecycleOperations, WorkClass};
 pub use operational_metrics::{LATENCY_MILLIS, LifecycleBucket, OperationalMetrics};
+pub mod capacity;
+pub mod disk_queue;
 mod network_dispatch;
 mod network_policy;
 mod network_policy_public;
@@ -294,7 +296,7 @@ async fn reserve(
 }
 
 /// Latest SQLite metadata format written by this build.
-pub const SQLITE_SCHEMA_VERSION: u32 = 34;
+pub const SQLITE_SCHEMA_VERSION: u32 = 35;
 
 impl Store {
     pub async fn open(path: &Path) -> Result<Self, ApiError> {
@@ -638,6 +640,7 @@ impl Store {
             (32, include_str!("schema-v32.sql")),
             (33, include_str!("schema-v33.sql")),
             (34, include_str!("schema-v34.sql")),
+            (35, include_str!("schema-v35.sql")),
         ];
         for (target, migration) in migrations {
             if version < target {

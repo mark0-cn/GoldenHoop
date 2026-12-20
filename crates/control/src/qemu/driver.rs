@@ -352,6 +352,9 @@ fn name(id: Uuid) -> String {
     format!("gh-run-{id}")
 }
 impl Driver {
+    pub(crate) fn copies(&self) -> Option<&Registry> {
+        (!self.managed && self.registry.copies_enabled()).then_some(&self.registry)
+    }
     pub fn new(registry: Registry, managed: bool) -> Self {
         Self {
             registry,

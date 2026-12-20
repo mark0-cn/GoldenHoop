@@ -64,21 +64,6 @@ async fn read(tx: &mut Tx<'_>, id: Uuid) -> Result<Record, ApiError> {
     decode(&raw.ok_or_else(|| not_found("job"))?)
 }
 
-async fn capacity(tx: &mut Tx<'_>) -> Result<(), ApiError> {
-    let n: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM meta WHERE key>='job-live.' AND key<'job-live/'")
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(db)?;
-    if n >= 256 {
-        return Err(ApiError::new(
-            ErrorCode::QuotaExceeded,
-            "too many active jobs",
-        ));
-    }
-    Ok(())
-}
-
 async fn save(tx: &mut Tx<'_>, record: &mut Record, now: DateTime<Utc>) -> Result<(), ApiError> {
     let job = &mut record.job;
     job.updated_at = now;
@@ -159,7 +144,12 @@ impl Store {
         {
             return Ok(read(&mut tx, existing).await?.job);
         }
-        capacity(&mut tx).await?;
+        crate::capacity::check_retained(
+            &mut tx,
+            sandbox,
+            goldenhoop_protocol::capacity::Metric::Jobs,
+        )
+        .await?;
         isolated::require_work(&mut tx, sandbox, Capability::Commands).await?;
         let now = Utc::now();
         let start = spec.start_at.unwrap_or(now).max(now);
@@ -331,7 +321,12 @@ impl Store {
                 if matches!(j.phase, JobPhase::Cancelled | JobPhase::Failed)
                     && j.attempts.len() < 256 =>
             {
-                capacity(&mut tx).await?;
+                crate::capacity::check_retained(
+                    &mut tx,
+                    sandbox,
+                    goldenhoop_protocol::capacity::Metric::Jobs,
+                )
+                .await?;
                 isolated::require_work(&mut tx, sandbox, Capability::Commands).await?;
                 j.phase = if j.approval {
                     JobPhase::AwaitingApproval
@@ -350,7 +345,7 @@ impl Store {
 
     /// Monitor only active entries. Aggregate all principals and never export job names.
     pub async fn job_metrics(&self, now: DateTime<Utc>) -> Result<[i64; 4], ApiError> {
-        let rows:Vec<String>=sqlx::query_scalar("SELECT r.value FROM meta i JOIN meta r ON r.key='job-v1.' || substr(i.key,10) WHERE i.key>='job-live.' AND i.key<'job-live/' LIMIT 256")
+        let rows:Vec<String>=sqlx::query_scalar("SELECT r.value FROM meta i JOIN meta r ON r.key='job-v1.' || substr(i.key,10) WHERE i.key>='job-live.' AND i.key<'job-live/'")
             .fetch_all(&self.pool).await.map_err(db)?;
         let mut totals = [0i64; 4];
         for row in rows {
@@ -683,7 +678,7 @@ impl Store {
     pub async fn sandbox_timeline(&self, id: Uuid) -> Result<SandboxTimeline, ApiError> {
         self.require_public_sandbox(id).await?;
         self.sandbox(id).await?;
-        let rows:Vec<String>=sqlx::query_scalar("SELECT e.payload FROM executions e WHERE e.sandbox_id=$1 AND NOT EXISTS (SELECT 1 FROM sandbox_startups t WHERE t.execution_id=e.id) ORDER BY e.id LIMIT 256")
+        let rows:Vec<String>=sqlx::query_scalar("SELECT e.payload FROM executions e WHERE e.sandbox_id=$1 AND NOT EXISTS (SELECT 1 FROM sandbox_startups t WHERE t.execution_id=e.id) ORDER BY json_extract(e.payload,'$.created_at') DESC,e.id DESC LIMIT 256")
            .bind(id.to_string()).fetch_all(&self.pool).await.map_err(db)?;
         let mut executions = Vec::new();
         for raw in rows {

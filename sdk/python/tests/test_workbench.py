@@ -42,6 +42,18 @@ def dispatch(row, req):
 
 
 class Workbench(TestCase):
+    def test_installation_revision_and_effective_limits(self):
+        target = str(uuid4())
+        policy = {"global": {"sandboxes": 5}, "users": {}, "templates": {"python": {"sandboxes": 0}}}
+        with Client(URL, TOKEN) as c:
+            c._request = lambda *args: dict(installation_id=target, revision=2, policy=policy)
+            self.assertEqual(c.resource_policy()["revision"], 2)
+            self.assertEqual(c.update_resource_policy(target, 1, policy)["policy"], policy)
+            with self.assertRaises(ProtocolError):
+                c.update_resource_policy(target, 2, policy)
+            with self.assertRaises(ProtocolError):
+                c.update_resource_policy(str(uuid4()), 1, policy)
+
     def test_generation_fenced_actions(self):
         row = binding()
         with Client(URL, TOKEN) as c:
@@ -70,6 +82,20 @@ class Workbench(TestCase):
 
 
 class AsyncWorkbench(IsolatedAsyncioTestCase):
+    async def test_async_resource_policy(self):
+        target = str(uuid4())
+        policy = {"global": {}, "users": {}, "templates": {}}
+
+        async def response(*args):
+            return dict(installation_id=target, revision=3, policy=policy)
+
+        async with AsyncClient(URL, TOKEN) as c:
+            c._request = response
+            self.assertEqual((await c.resource_policy())["revision"], 3)
+            self.assertEqual((await c.update_resource_policy(target, 2, policy))["policy"], policy)
+            with self.assertRaises(ProtocolError):
+                await c.update_resource_policy(target, 42, policy)
+
     async def test_async_same_protocol(self):
         row = binding()
         async with AsyncClient(URL, TOKEN) as c:

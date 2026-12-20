@@ -323,8 +323,11 @@ pub struct SandboxCreated {
     pub operation: Operation,
 }
 
-/// Largest number of independent sandboxes in one batch request.
+/// Request envelopes for clients using the original low-level endpoints.
 pub const MAX_SANDBOX_BATCH_REPLICAS: u32 = 16;
+/// Maximum atomic workbench submission. Node and administrator ceilings
+/// are usually smaller and apply before any allocation is persisted.
+pub const MAX_WORKBENCH_BATCH: u32 = 256;
 
 /// A single immutable request repeated for each independent member.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -362,8 +365,10 @@ pub struct SandboxBatchPage {
     pub next_cursor: Option<Uuid>,
 }
 
-/// Largest target number of idle sandboxes in a warm pool.
+/// Original low-level standby submission envelope.
 pub const MAX_SANDBOX_POOL_IDLE: u32 = 8;
+/// Extended workbench envelope. Not an available resource count.
+pub const MAX_WORKBENCH_IDLE: u32 = 128;
 
 /// Run an immutable template before assignment, with a fixed native expiry.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

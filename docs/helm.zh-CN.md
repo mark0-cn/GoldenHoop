@@ -137,6 +137,24 @@ kubectl -n control rollout status deployment/lab-gh-operator
 
 **回退时**先停止入口和新部署的两个 Deployment，确认原服务能安全接管同一份数据，再恢复节点路由、存储连接、Operator、API 和对应的开机启动设置。若已产生新写入，先核对变更或在隔离环境恢复一致的备份。Helm 回退无法恢复外部证书、数据库记录、持久卷和节点磁盘。
 
+## 存储与恢复核对
+
+统一部署时，将已绑定的两个卷的申请量写入 `shared.storagePlan`。用整数 MiB 填写 `postgres_mib` 和 `object_mib`。只有确认数据库、对象存储和登记卷共用同一节点文件系统后，才把 `shared_local_path` 设为 true。控制台分别显示申请量和实测余量。独立强制限容的卷会预留一半用于日志、元数据和维护。不要为修改 PVC 声明而重建正在使用的数据服务。
+
+停止写入后，把系统盘登记记录纳入备份，并给备份进程提供需要保留的基础盘、工作盘和恢复点的只读文件。不要挂载客体分区。按逻辑磁盘 UUID 在私有恢复配置的 `system_disks` 下逐项填写已绑定的 PVC UID、绝对路径和**原始盘内容**的 SHA-256。项目数据库、对象存储和 Firecracker 记录也要来自同一恢复集。
+
+```yaml
+system_disks:
+  "<逻辑磁盘 UUID>":
+    claim_uid: "<已绑定的 PVC UID>"
+    source: /private/readonly/disk.img
+    sha256: "<核实过的原始盘 SHA-256>"
+```
+
+确认所有写入者已停止后，运行 `goldenhoop backup create --quiesced --config "$PLAN"` 并保存返回的 ID。切换前使用 `goldenhoop backup drill "$ID" --config "$PLAN"` 演练。恢复到**新目录**时，系统会逐个重建并核对 `system-disks/<uuid>/disk.img`。重新绑定 PVC、安装凭据、核对节点和开机验收仍需由管理员完成。记得在另一台主机上保留独立副本。
+
+批量创建涉及数据库结构升级。首次启动前先备份数据库。需要返回旧程序时，先停写，再一起恢复对应版本的数据库、服务配置和盘登记记录。禁止把历史 Kubernetes 对象 UID 直接套用到新卷上。
+
 <a id="offline-system-disks"></a>
 ## Windows 离线系统盘复制
 

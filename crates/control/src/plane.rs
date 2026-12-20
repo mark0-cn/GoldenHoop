@@ -6,6 +6,7 @@ mod activity;
 pub(super) mod development;
 mod keys;
 mod live;
+mod resource;
 mod scheduling;
 pub(crate) mod shared;
 mod vm_images;
@@ -437,7 +438,10 @@ impl Unified {
             return Err(UNAVAILABLE);
         }
         let quota = if self.members.len() == 1 && self.members[0].direct.is_some() {
-            pools[0].clone()
+            let mut projection = pools[0].clone();
+            let current = self.store()?.budget().await.map_err(|_| UNAVAILABLE)?;
+            projection["exact_limits"] = json!(current.effective(Uuid::nil(), ""));
+            projection
         } else if missing.is_empty() {
             quota_total(pools.clone())?
         } else {

@@ -496,8 +496,8 @@ pub(super) fn tools() -> Vec<Value> {
             let mut properties = json!({});
             for &arg in &required {
                 properties[arg] = match arg {
-                    "workspace_mib"=>json!({"type":"integer","minimum":1,"maximum":4096}),
-                    "replicas"=>json!({"type":"integer","minimum":1,"maximum":if name=="environment_pool"{8}else{16}}),
+                    "workspace_mib"=>json!({"type":"integer","minimum":1,"maximum":goldenhoop_client::capacity::MAX_MEMORY_MIB}),
+                    "replicas"=>json!({"type":"integer","minimum":1,"maximum":if name=="environment_pool"{goldenhoop_client::MAX_WORKBENCH_IDLE}else{goldenhoop_client::MAX_WORKBENCH_BATCH}}),
                     "port"=>json!({"type":"integer","minimum":1024,"maximum":65535}),
                     "sequence" | "generation" => json!({"type":"integer","minimum":1}),
                     "after" => json!({"type":"integer","minimum":0}),

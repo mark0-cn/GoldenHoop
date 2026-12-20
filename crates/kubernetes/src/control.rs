@@ -364,11 +364,11 @@ impl ControlReservations {
         observed: u32,
         desired: Option<u32>,
     ) -> Result<(u32, u32), ControlError> {
-        use crate::reservation::growth::{CEILING, Growth, PREVIOUS, TARGET, budget};
+        use crate::reservation::growth::{Growth, PREVIOUS, TARGET, budget};
         let api = self.api();
         let (object, current) = self.original(&api, intent, receipt).await?;
         let memory = budget(&object.spec, &self.0.scope).ok_or(ControlError::Intent)?;
-        let maximum = memory.min(CEILING);
+        let maximum = memory;
         let status = current
             .status
             .as_ref()

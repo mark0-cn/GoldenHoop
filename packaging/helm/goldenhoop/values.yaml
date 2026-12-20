@@ -29,6 +29,9 @@ shared:
   postgresService: ""
   s3Service: ""
   registryClaim: ""
+  # Set only after checking the two bound PVC requests. Use shared_local_path
+  # only when both volumes and the QEMU registry use one node filesystem.
+  storagePlan: {}
   # Opt in only on a dedicated KubeVirt namespace with admission and network policy enforcement.
   diskCopy:
     enabled: false

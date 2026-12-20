@@ -310,6 +310,7 @@ impl Worker {
         if drivers.contains_key("kubernetes-gvisor")
             && let Some(images) = crate::qemu::Registry::load(store.installation_id()).await?
         {
+            images.set_copy_authority(store.clone())?;
             for managed in [false, true] {
                 let driver: Arc<dyn WorkerDriver> =
                     Arc::new(crate::qemu::Driver::new(images.clone(), managed));

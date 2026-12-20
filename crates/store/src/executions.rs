@@ -76,17 +76,7 @@ pub(super) async fn insert_pending(
     spec: &CommandSpec,
 ) -> Result<Execution, ApiError> {
     validate_command(spec)?;
-    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM executions WHERE sandbox_id=$1")
-        .bind(sandbox_id.to_string())
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(db)?;
-    if count >= 256 {
-        return Err(ApiError::new(
-            ErrorCode::QuotaExceeded,
-            "sandbox execution history limit reached",
-        ));
-    }
+    crate::capacity::command_slot(tx, sandbox_id).await?;
     let record = Execution {
         id,
         sandbox_id,

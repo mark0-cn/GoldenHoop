@@ -12,8 +12,16 @@ pub(super) async fn create(
     State(app): State<AppState>,
     headers: HeaderMap,
     catalog: Option<axum::Extension<crate::qemu::Registry>>,
+    expanded: Option<axum::Extension<WorkbenchAdmission>>,
     ApiJson(spec): ApiJson<CreateSandboxPool>,
 ) -> Result<(StatusCode, Json<SandboxPool>), HttpError> {
+    if expanded.is_none() && spec.idle_replicas > MAX_SANDBOX_POOL_IDLE {
+        return Err(ApiError::new(
+            ErrorCode::InvalidRequest,
+            "Use the workbench for a larger pool",
+        )
+        .into());
+    }
     check_public_disk(catalog.as_deref(), &spec.template)?;
     let key = idempotency_key(&headers)?;
     if let Some(id) = app
@@ -71,13 +79,18 @@ pub(super) async fn list(
 )]
 pub(super) async fn claim(
     State(app): State<AppState>,
+    scope: Option<axum::Extension<goldenhoop_store::capacity::Scope>>,
     ApiPath(id): ApiPath<Uuid>,
     headers: HeaderMap,
 ) -> Result<(StatusCode, Json<SandboxPoolClaim>), HttpError> {
     let key = idempotency_key(&headers)?;
     Ok((
         StatusCode::OK,
-        Json(app.store.claim_sandbox_pool(id, key).await?),
+        Json(
+            app.store
+                .claim_scoped_pool(id, key, scope.as_ref().map(|s| &s.0))
+                .await?,
+        ),
     ))
 }
 

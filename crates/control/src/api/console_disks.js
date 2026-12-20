@@ -3,9 +3,9 @@
 import {element,group,field,short,bytes,date} from "./ui.js";
 
 const tasks="v1/disk-tasks";
-const phases={queued:"等待准备",copying:"正在复制磁盘",verifying:"正在核对磁盘",cleaning:"正在清理失败任务",deleting:"正在删除快照",failed:"未完成",ready:"已完成"};
+const phases={queued:"等待资源",allocating:"正在分配工作盘",attention:"需要处理",copying:"正在复制磁盘",verifying:"正在核对磁盘",cleaning:"正在清理失败任务",deleting:"正在删除快照",failed:"未完成",ready:"已完成"};
 const actions={prepare:"准备工作盘",restore:"恢复为新桌面",snapshot:"创建个人快照",save_version:"保存模板版本"};
-export const pendingCopy=item=>["queued","copying","verifying","cleaning","deleting"].includes(item?.phase);
+export const pendingCopy=item=>["queued","allocating","copying","verifying","cleaning","deleting","attention"].includes(item?.phase);
 
 function toggle(label,checked,disabled) {
   const input=element("input");
@@ -60,12 +60,14 @@ export async function assignments(ctx,image,available) {
   const send=async()=>{
     const selected=rows.filter(r=>r.use.checked).map(r=>({user_id:r.user.id,can_use:true,can_snapshot:r.snapshot.checked}));
     const expanded=selected.some(r=>!grants.has(r.user_id)||r.can_snapshot&&!grants.get(r.user_id).can_snapshot);
-    if(expanded&&!await ctx.confirmAction("仅向勾选的 "+selected.length+" 个账号发布「"+image.spec.name+"」。请先核实使用授权，并清除磁盘上的私人文件、登录凭据和自动登录设置。","已核实，确认发布"))return;
+    if(expanded&&!await ctx.confirmAction("仅向勾选的 "+selected.length+" 个账号发布「"+image.spec.name+"」。请先核实使用授权，并核实私人文件、保存的凭据、自动登录设置和机器身份都已处理。","已核实，确认发布"))return;
     if(!selected.length&&grants.size&&!await ctx.confirmAction("撤销此版本的全部成员权限？已有桌面连接会断开，个人工作盘和快照会保留。","撤销全部授权"))return;
     let result;
     try{
-      result=await request(url,{method:"PUT",body:{revision:current.revision,sha256:current.sha256,grants:selected}});
+      result=await request(url,{method:"PUT",body:{revision:current.revision,sha256:current.sha256,grants:selected,...(expanded?{confirmed_clean_sha256:current.sha256}:{})}});
     }catch(e){
+      if(e.status===429)throw new Error("该版本的授权人数已达上限。请减少勾选人数或调整资源策略。");
+      if(e.status===403)throw new Error("请检查并确认当前版本可以分发，再重新授权。");
       if(e.status===409)throw new Error("其他管理员已修改权限。请重新打开授权面板再保存。");
       if(e.status===400)throw new Error("账号状态已变化，请刷新后重新选择已启用的开发账号。");
       throw e;
@@ -83,13 +85,41 @@ export async function assignments(ctx,image,available) {
 
 export async function loadTasks(ctx){
   if(!ctx.health.shared_control||ctx.health.qemu!==1||!(ctx.access?.administrator||ctx.access?.personal))return [];
-  try{return (await ctx.request(tasks)).items||[]}
+  try{
+    const data=await ctx.request(tasks);
+    const observations=new Map((data.observations||[]).map(t=>[t.id,t]));
+    return (data.items||[]).map(t=>({...t,observation:observations.get(t.id)}));
+  }
   catch(e){if([403,404].includes(e.status))return [];throw e}
+}
+export function taskReason(message=""){
+  for(const [match,tip] of [
+    [/Working disk limit|working_disks/,"工作盘已达上限。可删除不再使用的桌面，或请管理员调整工作盘额度。"],
+    [/snapshot limit|snapshots /,"个人快照已达上限。删除过期快照后再试。"],
+    [/Disk storage budget|disk_mib/,"保留的系统盘和快照已用完磁盘额度。"],
+    [/free space|not enough storage/i,"节点剩余空间不足，请清理磁盘或增加存储。"],
+    [/Disk copies disabled|copies /,"资源策略已暂停新复制任务。"],
+    [/revoked|access changed|permission/i,"授权已变化。请联系管理员核对当前版本的使用和快照权限。"],
+    [/timed out|timeout/i,"等待资源或复制耗时过长。请检查节点负载和磁盘读写。"],
+    [/detach|attached|release the working disk|Shut down/i,"请先关闭来源桌面，等待磁盘释放。"],
+    [/pending|in progress|busy|restore to finish/i,"关联任务尚未结束，请先等待当前任务完成。"],
+    [/generation|identity|source or approved helper|different disk/i,"来源或版本已经变化。请重新确认当前桌面和版本。"],
+    [/confirm|verif|integrity|digest|mismatch/i,"未能核对磁盘身份或内容，系统不会交付未验证的副本。"]
+  ])if(match.test(message))return tip;
+  return "";
+}
+async function resume(ctx,job){
+  if(!await ctx.confirmAction("继续「"+job.name+"」的"+actions[job.action]+"任务？系统会再次核对权限和原磁盘身份。","继续任务"))return;
+  const state=await ctx.request(tasks+"/"+ctx.uuid(job.id)+"/retry",{method:"POST",body:{}});
+  ctx.check(state.id===job.id&&state.project===job.project,"任务记录已变化，请刷新后重试。");
+  await ctx.refresh();
+  ctx.notice("已恢复处理原任务 · "+short(job.id));
 }
 export async function submitCopy(ctx,body,id){
   let task;
   try{task=await ctx.request(tasks+"/"+ctx.uuid(id),{method:"PUT",body})}
   catch(e){
+    if(taskReason(e.message))throw new Error(taskReason(e.message));
     if(e.status===403||e.status===404)throw new Error("该版本或快照不可用，请核实当前账号的使用和快照权限。");
     if(e.status===409)throw new Error("请检查桌面是否已经停止、名称是否重复，或等待其他磁盘任务完成后重试。");
     if(e.status===413||e.status===429)throw new Error("工作盘或快照数量已达上限，或节点可用空间不足。请先清理不用的磁盘。");
@@ -121,12 +151,13 @@ function restore(ctx,item) {
 export function taskList(ctx,items,scope,rows=[]){
   const active=items.filter(pendingCopy);
   const points=items.filter(t=>t.action==="snapshot"&&t.phase==="ready");
-  const failed=items.filter(t=>t.phase==="failed").slice(0,3);
-  const tasks=scope==="points"?points:scope==="images"?active.filter(t=>t.action==="save_version"):active;
+  const failed=items.filter(t=>t.phase==="failed"&&(scope!=="images"||t.action==="save_version"));
+  const tasks=scope==="points"?points:scope==="images"?active.filter(t=>t.action==="save_version"):
+    scope==="jobs"?items.filter(t=>t.phase!=="failed"):active;
   if((scope==="points"&&!points.length)||(!tasks.length&&!failed.length&&(!points.length||scope!=="list")))return null;
   const section=group("box disk-jobs");
   const title=element("h2",scope==="points"?"Windows 个人快照":"系统盘任务");
-  section.dataset.pending=String(tasks.some(pendingCopy));
+  section.dataset.pending=String(tasks.some(t=>pendingCopy(t)&&t.phase!=="attention"));
   const tools=group("actions");
   if(scope==="list"&&points.length)tools.append(ctx.button("我的 Windows 快照 · "+points.length,()=>ctx.openPanel("我的 Windows 快照",taskList(ctx,items,"points",rows))));
   if(!tasks.length&&scope==="list")title.textContent="Windows 工作盘";
@@ -137,7 +168,15 @@ export function taskList(ctx,items,scope,rows=[]){
       element("small",ready?date(item.completed_at)+" · 系统盘 "+bytes(item.bytes)+" · 不含内存":
         actions[item.action]+" · "+date(item.created_at)+" · "+bytes(item.bytes)));
     const actionsBar=group("actions");
-    if(ready){
+    const observed=item.observation?.observed;
+    if(!ready||scope==="jobs")info.append(element("small","任务 "+short(item.id)+(item.node?" · "+item.node:"")+
+        (observed?" · 最近核对 "+date(observed*1000):"")+(item.retries?" · 已重试 "+item.retries+" 次":"")));
+    if(item.phase==="attention"){
+      info.append(element("small",taskReason(item.detail)||"多次核对未完成，系统已暂停重试并继续保护原盘。"));
+      actionsBar.append(element("span","需要处理","badge bad"),ctx.button("继续任务",()=>resume(ctx,item)));
+    }else if(ready&&scope==="jobs"){
+      actionsBar.append(element("span","已完成","badge good"));
+    }else if(ready){
       const source=rows.find(r=>r.id===item.project);
       info.append(element("small","来源 "+(source?.name||short(item.project))+" · 仅自己可用"));
       if(source?.work?.vm?.can_snapshot===false)info.append(element("small","恢复需要此版本的快照权限。"));
@@ -152,8 +191,11 @@ export function taskList(ctx,items,scope,rows=[]){
   }
   if(failed.length&&scope!=="points"){
     const history=element("details");
-    history.append(element("summary","最近未完成的磁盘任务 · "+failed.length));
-    for(const job of failed)history.append(element("p",job.name+" · "+actions[job.action]+"失败。来源盘未变。请检查存储空间、运行权限与节点状态。"));
+    history.append(element("summary","未完成的磁盘任务 · "+failed.length));
+    history.open=scope==="jobs";
+    for(const job of failed)history.append(group("row disk-job",
+      group("wb-stack",element("strong",job.name+" · "+actions[job.action]),element("small",taskReason(job.detail)||"原盘保留。请核对节点、存储和当前授权。")),
+      ctx.button("重试任务",()=>resume(ctx,job))));
     section.append(history);
   }
   return section;

@@ -66,7 +66,7 @@ def tree(project):
             name = path.relative_to(project).as_posix()
             if not allowed(name) or not stat.S_ISREG(path.lstat().st_mode):
                 continue
-            if name.casefold() in seen or len(seen) >= 4000:
+            if name.casefold() in seen or len(seen) >= 4096:
                 raise ValueError("too many paths or case collision")
             seen.add(name.casefold())
             data = read(path)

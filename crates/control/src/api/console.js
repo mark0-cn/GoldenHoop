@@ -10,6 +10,7 @@ import { evaluation } from "./evaluation.js";
 import { panelNavigation } from "./panels.js";
 import { clusterInventory, snapshotView, overviewMonitor, liveCapacity } from "./inventory.js";
 import { skillView, skillLink } from "./skill.js";
+import {manageResources,estimateCards} from "./capacity.js";
 import { quotaPanel, reservable } from "./quota.js";
 import { check, desktopTransitionMs, provision, state, until as poll, uuid } from "./provision.js";
 
@@ -857,12 +858,17 @@ function recentSandboxes(boxes, counts={}) {
 }
 
 let overviewPort="";
+function editResourcePolicy(){
+  return manageResources({request,button,form,panels,confirmAction,complete,openPanel,notice,installation:health.installation_id});
+}
 async function scheduledOverview() {
-  const [summary,nodes]=await Promise.all([request("v1/overview"),nodeStatus()]);
+  const [summary,nodes,catalog]=await Promise.all([request("v1/overview"),nodeStatus(),
+    health.resource_policy===1?request("v1/sandboxes/catalog").catch(()=>null):null]);
   const recent=summary.recent;
   const missing=(summary.unavailable||[]).map(id=>health.instances.find(i=>i.installation_id===id)).map(i=>i?memberLabel(i):"未知服务");
   const settings={button,form,openPanel,request,complete};
   function allocations() {
+    if(health.resource_policy===1&&access?.administrator)return editResourcePolicy();
     const cards=summary.pools.map((status,index)=>{
       const member=health.instances.find(i=>i.installation_id===status.installation_id);
       const title=member?memberLabel(member):"执行服务";
@@ -894,7 +900,7 @@ async function scheduledOverview() {
   details.append(element("summary","调度与运行环境详情"),runtimeTable());
   return [...(missing.length?[group("box in-progress",element("strong",missing.join("、")+" 暂时无法连接，列表和计数仅包含在线服务。"),button("重试",()=>refresh()))]:[]),
     ...(!health.shared_control?[recentSandboxes(recent.items,recent)]:[]),group("resources",capacity,host),
-    ...(nodes.enabled && summary.complete!==false?[launchRoom(nodes,summary.pools)]:[]),
+    ...(nodes.enabled && summary.complete!==false?[estimateCards(catalog,nodes)||launchRoom(nodes,summary.pools)]:[]),
     group("report-section",element("h2","启动与恢复耗时"),table(["类型","操作","样本","P50","P95"],timings.map(s=>[
       environmentLabel(s.profile),s.operation==="create"?"创建":"快照恢复",String(s.count),s.p50_ms+" ms",s.p95_ms+" ms"
     ]),"尚无已完成的启动样本。")),details];
@@ -1670,13 +1676,15 @@ function poolProfiles() {
   return profiles.filter(p => p.availability === "available" && p.capabilities.includes("warm_pool"));
 }
 
-function newPool(sources) {
+async function newPool(sources) {
+  const catalog=health.resource_policy===1?await request("v1/sandboxes/catalog"):null;
   const available = poolProfiles().filter(p=>!p.id.startsWith("kubernetes-qemu")||sources.disks?.some(d=>d.profile===p.id));
   check(available.length,"没有可预热的运行环境。");
   const runtime = runtimeSelect(available);
   const image = imagePicker(sources,{pool:true});
   const hint = element("small");
-  const count = Array.from({length:8},(_,i) => [String(i+1),(i+1)+" 个"]);
+  const limit=catalog?.environments.find(o=>o.name==="base")?.capacity?.limits?.warm_idle??8;
+  const count = Array.from({length:Math.max(1,limit)},(_,i) => [String(i+1),(i+1)+" 个"]);
   const idle = select("最多保留",count);
   const minimum = select("至少保留",count);
   const size=select("开发沙箱规格",[["1000","1 核 · 1 GiB"],["2000","2 核 · 2 GiB"],["250","0.25 核 · 384 MiB"]]);
@@ -1695,7 +1703,7 @@ function newPool(sources) {
     size.input.replaceChildren(...(vm?[["2 核 · 4 GiB","2000"],["4 核 · 8 GiB","4000"],["8 核 · 16 GiB","8000"]]:
       [["1 核 · 1 GiB","1000"],["2 核 · 2 GiB","2000"],["0.25 核 · 384 MiB","250"]]).map(([t,v])=>new Option(t,v)));
     size.label.hidden=size.input.disabled=desktop;
-    idle.input.value = desktop ? "1" : "2";
+    idle.input.value = desktop || limit<2 ? "1" : "2";
     minimum.input.value = "1";
     constrain();
     hint.textContent = desktop
@@ -1726,7 +1734,7 @@ function newPool(sources) {
     const encoded = JSON.stringify(spec);
     if (encoded !== lastBody) { lastBody = encoded; replay = key(); }
     const origin=panels.current();
-    const pool = await post("v1/sandbox-pools",spec,replay);
+    const pool = await post(spec.idle_replicas>8?"v1/workbench/sandbox-pools":"v1/sandbox-pools",spec,replay);
     session.throwIfAborted();
     await complete("已提交预热池 · " + short(pool.id),origin);
   }));
@@ -2013,6 +2021,8 @@ function settings() {
   const client=group("box",group("section-title",element("h2","MCP 客户端"),copyButton("复制配置",config)),
     element("p","客户端通过 GOLDENHOOP_API_TOKEN 登录。配置文件不含令牌。"),element("pre",config));
   const result=[group("settings-group",info,prefs)];
+  if(health.resource_policy===1&&access?.administrator)result.push(group("box",group("section-title",element("h2","资源策略"),
+    button("管理资源策略",editResourcePolicy)),element("p","系统按节点和存储余量计算可用资源。可为全局、用户或模板设置上限，并回收停用账号的资源。")));
   if (health.instances) {
     const technical=element("details","","workspace-history");
     technical.append(element("summary","执行服务详情"),table(["已接入服务","执行服务","运行环境","操作"],
@@ -2106,7 +2116,7 @@ const views = {
   projects:()=>center().view(),files:()=>workbench.storage(),
   archives:()=>workbench.archives(),volumes:()=>workbench.volumes(),images:()=>workbench.images(),
   network:()=>workbench.network(),connections:()=>workbench.connections(),client:()=>workbench.preferences(),sandbox:()=>workbench.detail(),
-  jobs:jobs.view,
+  jobs:async()=>{const [regular,disks]=await Promise.all([jobs.view(),health.resource_policy===1?workbench.diskJobs():null]);return disks?[disks,...regular]:regular;},
   overview, sandboxes:()=>workbench.list(location.hash==="#workspaces"?"desktop":undefined),
   workspaces:desktops,
   snapshots, templates:()=>workbench.templates(), cluster, pools:warmPools,

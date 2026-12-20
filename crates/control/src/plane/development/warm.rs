@@ -112,7 +112,8 @@ impl Unified {
         };
         let key = format!("workbench-pool-{}-{}", w.id, w.lease);
         let reply: Result<SandboxPoolClaim, _> = member
-            .submit(
+            .submit_scoped(
+                Some(w),
                 &format!("/v1/sandbox-pools/{pool}/claims"),
                 &key,
                 &json!({}),

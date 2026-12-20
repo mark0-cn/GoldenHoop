@@ -10,6 +10,18 @@ use super::{
 use chrono::{DateTime, Utc};
 use std::fs;
 mod job;
+mod policy;
+mod schedule;
+use goldenhoop_store::capacity::Budget;
+use std::collections::BTreeMap;
+use std::sync::RwLock;
+
+#[derive(Default, Clone)]
+pub(super) struct Index {
+    jobs: Arc<RwLock<Option<BTreeMap<Uuid, Job>>>>,
+    budget: Arc<RwLock<Budget>>,
+    authority: Arc<std::sync::OnceLock<goldenhoop_store::Store>>,
+}
 mod pod;
 
 pub(super) fn pinned(s: &str) -> bool {
@@ -39,7 +51,9 @@ impl CopyAction {
 #[serde(rename_all = "snake_case")]
 enum Step {
     Queued,
+    Allocating,
     Copying,
+    Attention,
     Verifying,
     Ready,
     Cleaning,
@@ -74,6 +88,20 @@ pub struct CopyView {
     phase: Step,
     pub created_at: DateTime<Utc>,
     pub completed_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub started_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub updated_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub deleted_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub attempts: u32,
+    #[serde(default)]
+    pub retries: u32,
+    #[serde(default)]
+    pub node: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    retry_from: Option<Step>,
     pub bytes: u64,
     pub written: Option<u64>,
     pub sha256: Option<String>,
@@ -82,6 +110,19 @@ pub struct CopyView {
 impl CopyView {
     fn active(&self) -> bool {
         !matches!(self.phase, Step::Ready | Step::Failed | Step::Deleted)
+    }
+    pub fn cleanup_waiting(&self) -> bool {
+        self.phase == Step::Attention
+            && matches!(self.retry_from, Some(Step::Cleaning | Step::Deleting))
+    }
+    pub fn failed(&self) -> bool {
+        self.phase == Step::Failed
+    }
+    pub fn complete(&self) -> bool {
+        self.phase == Step::Ready
+    }
+    pub fn needs_attention(&self) -> bool {
+        self.phase == Step::Attention
     }
     pub fn pending(&self) -> bool {
         self.active()
@@ -132,6 +173,15 @@ impl Job {
 
 impl Registry {
     /// True only on installations with an operator-pinned data mover.
+    pub fn set_copy_authority(&self, store: goldenhoop_store::Store) -> Result<()> {
+        if store.installation_id() != self.cluster.config.installation {
+            return Err(invalid("Installation mismatch"));
+        }
+        self.copies
+            .authority
+            .set(store)
+            .map_err(|_| conflict("Disk authority already bound"))
+    }
     pub fn copies_enabled(&self) -> bool {
         self.cluster.config.copy_image.is_some()
     }
@@ -146,7 +196,23 @@ impl Registry {
         Ok(j)
     }
     fn commit_job(&self, j: &Job) -> Result<()> {
-        atomic(&self.copy_path(j.view.id), j)
+        let mut current = j.clone();
+        current.view.updated_at = Some(Utc::now());
+        atomic(&self.copy_path(j.view.id), &current)?;
+        if let Some(index) = self
+            .copies
+            .jobs
+            .write()
+            .map_err(|_| unavailable("Disk index unavailable"))?
+            .as_mut()
+        {
+            if j.view.phase == Step::Deleted {
+                index.remove(&j.view.id);
+            } else {
+                index.insert(j.view.id, current);
+            }
+        }
+        Ok(())
     }
     fn ids(&self, prefix: &str) -> Result<Vec<Uuid>> {
         let mut ids = Vec::new();
@@ -165,6 +231,21 @@ impl Registry {
         Ok(ids)
     }
     fn jobs(&self) -> Result<Vec<Job>> {
+        // Only unfinished entries can be advanced by the worker. Reload
+        // these while the API write lock prevents racing a new enqueue.
+        if let Some(index) = self
+            .copies
+            .jobs
+            .write()
+            .map_err(|_| unavailable("Disk index unavailable"))?
+            .as_mut()
+        {
+            for j in index.values_mut().filter(|j| j.view.active()) {
+                *j = self.job(j.view.id)?;
+            }
+            index.retain(|_, j| j.view.phase != Step::Deleted);
+            return Ok(index.values().cloned().collect());
+        }
         self.ids("copy-")?
             .into_iter()
             .map(|id| self.job(id))
@@ -179,6 +260,7 @@ impl Registry {
             .filter(|j| j.actor == owner && j.view.phase != Step::Deleted)
             .map(|j| j.view)
             .collect();
+        v.retain(|j| j.phase != Step::Ready || self.current_result(j));
         v.sort_by_key(|j| std::cmp::Reverse(j.created_at));
         Ok(v)
     }
@@ -272,39 +354,7 @@ impl Registry {
             return Err(invalid("Use a restricted, display-only Windows version"));
         }
         let mut bytes = image.virtual_bytes.ok_or_else(missing)?;
-        let jobs = self.jobs()?;
-        if jobs.iter().filter(|j| j.view.active()).count() >= 2
-            || jobs.iter().any(|j| j.actor == r.actor && j.view.active())
-        {
-            return Err(conflict("Another offline copy is in progress"));
-        }
-        let owned = jobs
-            .iter()
-            .filter(|j| j.actor == r.actor && j.view.phase == Step::Ready);
-        let count = if r.action.creates_workspace() {
-            let mut count = 0;
-            for job in owned.filter(|j| j.view.action.creates_workspace()) {
-                if self.disk_path(job.view.project).try_exists().map_err(io)? {
-                    count += 1;
-                }
-            }
-            count
-        } else {
-            owned
-                .filter(|j| j.view.action == CopyAction::Snapshot)
-                .count()
-        };
-        if (r.action != CopyAction::SaveVersion
-            && count >= if r.action.creates_workspace() { 4 } else { 8 })
-            || self
-                .local_budget(&self.list()?)?
-                .is_some_and(|n| n < self.layer_limit(&image))
-        {
-            return Err(ApiError::new(
-                ErrorCode::QuotaExceeded,
-                "Insufficient disk budget or personal copy limit reached",
-            ));
-        }
+        self.admit_copy(&r, &image)?;
         let result_id = if r.action.creates_workspace() {
             if self.disk_path(r.project).try_exists().map_err(io)? || r.generation != 0 {
                 return Err(conflict("A fresh workspace is required"));
@@ -355,6 +405,13 @@ impl Registry {
                 phase: Step::Queued,
                 created_at: Utc::now(),
                 completed_at: None,
+                deleted_at: None,
+                started_at: None,
+                updated_at: None,
+                attempts: 0,
+                retries: 0,
+                node: None,
+                retry_from: None,
                 bytes,
                 written: None,
                 sha256: None,
@@ -366,7 +423,24 @@ impl Registry {
         Ok(job.view)
     }
     pub(super) fn resume_copies(&self) -> Result<()> {
-        for j in self.jobs()?.into_iter().filter(|j| j.view.active()) {
+        // Only the single-writer API keeps an in-memory index. A worker on
+        // another process still re-reads the durable filesystem for fencing.
+        let mut index = BTreeMap::new();
+        for job in self.jobs()? {
+            if job.view.phase == Step::Failed || self.still_retained(&job)? {
+                index.insert(job.view.id, job);
+            }
+        }
+        *self
+            .copies
+            .jobs
+            .write()
+            .map_err(|_| unavailable("Disk index unavailable"))? = Some(index);
+        for j in self
+            .jobs()?
+            .into_iter()
+            .filter(|j| j.view.active() && j.view.phase != Step::Attention)
+        {
             self.dispatch(j.view.id);
         }
         Ok(())

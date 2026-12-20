@@ -117,23 +117,24 @@ impl Workspace {
             && (settings.environment != "base"
                 || settings.network != Network::Offline
                 || !settings.cpu_millis.is_multiple_of(1000)
-                || settings.memory_mib != 512
+                || settings.memory_mib < 512
                 || settings.working_directory != "/workspace"
                 || req.workspace_mib.is_some()
-                || settings.ttl_seconds > 1200
                 || settings.idle_seconds != 0
                     && !(30..=settings.ttl_seconds.saturating_sub(120))
                         .contains(&u64::from(settings.idle_seconds))
-                || !matches!(settings.retention_seconds, 0 | 86400 | 604800))
+                || (settings.retention_seconds > 0
+                    && settings.retention_seconds
+                        < goldenhoop_protocol::DESKTOP_MIN_RETENTION_SECONDS))
         {
             return Err(Fault(
                 StatusCode::UNPROCESSABLE_ENTITY,
-                "Hibernation requires a compatible offline desktop and its fixed resource limits",
+                "Hibernation requires a compatible offline desktop with at least 512 MiB",
             ));
         }
         if req
             .workspace_mib
-            .is_some_and(|size| size == 0 || u64::from(size) > settings.memory_mib.min(4096))
+            .is_some_and(|size| size == 0 || u64::from(size) > settings.memory_mib)
         {
             return Err(invalid());
         }
@@ -172,9 +173,28 @@ impl Unified {
         });
         let command = ready(self.catalog_profile());
         let defaults = hub.defaults.borrow().clone();
+        let owner = self.dev_actor();
+        let store = self.store()?;
+        let plan = store.budget().await.map_err(|_| internal())?;
+        let mut totals = store.capacity_usage().await.map_err(|_| internal())?;
+        if let Ok(pool) = store.development_catalog() {
+            totals.include_project_usage(
+                goldenhoop_store::capacity::projects(&mut *pool.acquire().await?)
+                    .await
+                    .map_err(|_| internal())?,
+            );
+        }
+        let offer = |name: &str, profile: Option<&goldenhoop_protocol::RuntimeProfile>| {
+            super::super::resource::resource_view(&plan, &totals, owner, name, profile)
+        };
+        let history = goldenhoop_protocol::capacity::limit(
+            &plan.effective(owner, ""),
+            goldenhoop_protocol::capacity::Metric::Versions,
+            3,
+        );
         let mut options=self.dev_envs()?.into_iter().map(|name|{
             let paired=hub.displays.contains(&name) && command.is_some();
-            json!({"name":name,"ready":command.is_some(),"desktop":paired,
+            json!({"name":name,"ready":command.is_some(),"desktop":paired,"capacity":offer(&name,command),
                 "hibernate":name=="base" && desktop.is_some(),"online_resize": name!="base" && member.scheduled && command.is_some()})
         }).collect::<Vec<_>>();
         if let Some(registry) = &hub.qemu {
@@ -193,7 +213,13 @@ impl Unified {
                     continue;
                 }
                 let managed = image.spec.managed;
-                options.push(json!({"name":goldenhoop_protocol::qemu::environment(image.id),"title":image.spec.name,"os":image.spec.os,
+                let env = goldenhoop_protocol::qemu::environment(image.id);
+                let disk = if image.admin_only && registry.copies_enabled() {
+                    Some(registry.copy_capacity(owner, &image).map_err(vm::fault)?)
+                } else {
+                    None
+                };
+                options.push(json!({"name":env,"capacity":offer(&env,ready(image.profile())),"disk_capacity":disk,"title":image.spec.name,"os":image.spec.os,
                     "profile":image.profile(),"version_id":image.id,"image":image.reference().map_err(vm::fault)?,"qemu":true,"managed":managed,
                     "ready":ready(image.profile()).is_some(),"desktop":true,"hibernate":false,"online_resize":false,
                     "admin_only":image.admin_only && self.caller.is_none(),"assigned":image.admin_only && self.caller.is_some(),"disk_tasks":image.admin_only && registry.copies_enabled() && image.spec.os==goldenhoop_protocol::qemu::Guest::Windows,"can_snapshot":rights.is_some_and(|g|g.can_snapshot),"machine":!image.admin_only && registry.clones_enabled(),"virtual_bytes":image.virtual_bytes,"temporary_disk":"copy_on_write","commands":managed,"files":managed,"network":managed}));
@@ -201,7 +227,7 @@ impl Unified {
         }
         Ok(Json(json!({"environments":options,"can_create":self.dev_permit(true,Network::Offline).is_ok(),
             "service_connections":hub.vault.is_some() && self.dev_permit(true,Network::Allowlist).is_ok(),
-            "can_network":self.dev_permit(true,Network::Allowlist).is_ok(),"history":3,
+            "can_network":self.dev_permit(true,Network::Allowlist).is_ok(),"history":history,"desktop_capacity":offer("desktop",desktop),
             "max_archive_bytes":MAX_ARCHIVE,"allowlist":defaults.domains,"source_groups":defaults.groups(),
             "prewarm":profiles.iter().any(|p|p.capabilities.contains(&goldenhoop_protocol::Capability::WarmPool)),
             "command_limits":command.map(|p|p.max_resources.clone()),"desktop_limits":desktop.map(|p|p.max_resources.clone())})).into_response())
@@ -260,11 +286,9 @@ impl Unified {
                 }
                 _ => internal(),
             })?;
-        let _lock = hub.locks[id.as_bytes()[0] as usize % hub.locks.len()]
-            .try_lock()
-            .map_err(|_| {
-                Fault::conflict("Sandbox launch in progress. Use the same request to retry")
-            })?;
+        let _lock = hub.workspace_lock(id)?.try_lock_owned().map_err(|_| {
+            Fault::conflict("Sandbox launch in progress. Use the same request to retry")
+        })?;
         let mut w = hub.read(owner, id).await?;
         if w.original_lease == Some(w.lease)
             && (!w.ready || (!w.settings.startup.is_empty() && w.startup_execution.is_none()))
@@ -611,8 +635,24 @@ impl Unified {
                             "workspace_mib":w.workspace_mib,"retained_workspace_mib":w.retained_workspace_mib}))
                     }).buffered(4).try_collect::<Vec<_>>().await?;
                 let used = hub.archive_usage(owner).await?;
-                Ok(Json(json!({"items":items,"archive_bytes":used,"history":3,
-                    "archive_limit_bytes":goldenhoop_store::WORKSPACE_ARCHIVE_BUDGET}))
+                use goldenhoop_protocol::capacity::{MIB, Metric, limit};
+                let store = self.store()?;
+                let b = store.budget().await.map_err(|_| internal())?;
+                let c = b.effective(owner, "");
+                let projects = goldenhoop_store::capacity::projects(
+                    &mut *store
+                        .development_catalog()
+                        .map_err(|_| internal())?
+                        .acquire()
+                        .await?,
+                )
+                .await
+                .map_err(|_| internal())?;
+                let left = projects.left(&b, owner, "");
+                let legacy = goldenhoop_store::WORKSPACE_ARCHIVE_BUDGET as u64;
+                Ok(Json(json!({"items":items,"archive_bytes":used,"max_archive_bytes":MAX_ARCHIVE,"history":limit(&c,Metric::Versions,3),
+                    "archive_remaining_bytes":left.get(&Metric::ArchiveMib).map(|v|v*MIB),
+                    "archive_limit_bytes":limit(&c,Metric::ArchiveMib,legacy/MIB)*MIB}))
                 .into_response())
             }
             (&Method::GET, ["v1", "sandboxes", id, "binding"]) => {
@@ -625,8 +665,9 @@ impl Unified {
                 let id = Uuid::parse_str(id).map_err(|_| invalid())?;
                 let change: goldenhoop_protocol::SandboxVariables =
                     presets::json_body(req, 128 * 1024).await?;
-                let _lock = hub.locks[id.as_bytes()[0] as usize % hub.locks.len()]
-                    .try_lock()
+                let _lock = hub
+                    .workspace_lock(id)?
+                    .try_lock_owned()
                     .map_err(|_| Fault::conflict("Sandbox busy. Wait for the pending operation"))?;
                 let mut w = hub.read(owner, id).await?;
                 self.dev_permit(true, w.settings.network)?;
@@ -657,8 +698,9 @@ impl Unified {
                     .await
                     .map_err(|_| invalid())?;
                 let change: Action = serde_json::from_slice(&data).map_err(|_| invalid())?;
-                let _lock = hub.locks[id.as_bytes()[0] as usize % hub.locks.len()]
-                    .try_lock()
+                let _lock = hub
+                    .workspace_lock(id)?
+                    .try_lock_owned()
                     .map_err(|_| Fault::conflict("Sandbox busy. Wait for the pending operation"))?;
                 let w = hub.read(owner, id).await?;
                 self.apply_workspace_action(config, limit, hub, w, change)

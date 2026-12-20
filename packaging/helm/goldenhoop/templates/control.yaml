@@ -154,6 +154,13 @@ spec:
             {{- end }}
             {{- end }}
             {{- end }}
+            {{- if and $shared .Values.shared.storagePlan }}
+            {{- $s := .Values.shared.storagePlan }}
+            {{- if or (lt (int $s.postgres_mib) 1) (lt (int $s.object_mib) 1) (not (kindIs "bool" $s.shared_local_path)) }}
+              {{- fail "shared.storagePlan requires positive volume sizes in MiB and an explicit shared_local_path flag" }}
+            {{- end }}
+            - {name: GOLDENHOOP_STORAGE_PLAN, value: {{ $s | toJson | quote }}}
+            {{- end }}
             {{- if .Values.traceEndpoint }}
             - {name: OTEL_EXPORTER_OTLP_TRACES_ENDPOINT, value: {{ .Values.traceEndpoint | quote }}}
             {{- end }}

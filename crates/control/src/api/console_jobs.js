@@ -94,7 +94,7 @@ export function jobBoard({request,post,button,form,panels,complete,confirmAction
       pick.label.className="wb-switch";pick.label.append(element("span",describe(b)));
       return pick;
     });
-    const batchList=group("job-targets",element("strong","选择运行实例"),element("small","在每个选中的沙箱上独立执行一次计划。最多选择 16 个。"),...checks.map(c=>c.label));
+    const batchList=group("job-targets",element("strong","选择运行实例"),element("small","在每个选中的沙箱上独立提交一次计划。每个目标都会检查可用资源。"),...checks.map(c=>c.label));
     const chosen=()=>batch?checks.filter(v=>v.input.checked).map(v=>v.input.value):[target.input.value];
     const title=field("任务名称","","text",{placeholder:"例如：运行单元测试",maxLength:50});
     const project=field("项目","默认项目","text",{maxLength:48});
@@ -122,7 +122,7 @@ export function jobBoard({request,post,button,form,panels,complete,confirmAction
       group("resource-fields",frequency.label,runs.label),group("resource-fields",priority.label,gate.label),preempt,context],"提交任务",async()=>{
         const origin=panels.current();
         const ids=chosen();
-        if(!ids.length||ids.length>16)throw new Error("请选择 1 到 16 个运行实例。");
+        if(!ids.length)throw new Error("请至少选择一个运行实例。");
         const interval=Number(frequency.input.value);
         const spec={title:title.input.value.trim(),project:project.input.value.trim(),agent:agent.input.value.trim(),
           start_at:when.input.value?new Date(when.input.value).toISOString():null,interval_seconds:interval||null,runs:interval?Number(runs.input.value):1,

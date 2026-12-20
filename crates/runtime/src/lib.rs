@@ -5,6 +5,8 @@ use goldenhoop_protocol::*;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+#[cfg(target_os = "linux")]
+pub mod disk;
 mod sessions;
 pub use sessions::probe_sessions;
 mod operations;

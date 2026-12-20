@@ -163,6 +163,7 @@ impl Unified {
             }
             let member = self.dev_member()?;
             let backend = super::super::live::LiveMember {
+                lease: Default::default(),
                 member: member.clone(),
                 sandbox: id,
                 registry: self.routing.clone(),

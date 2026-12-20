@@ -62,6 +62,7 @@
 
 mod agent;
 mod artifacts;
+pub mod capacity;
 mod contexts;
 mod desktop;
 mod discovery;

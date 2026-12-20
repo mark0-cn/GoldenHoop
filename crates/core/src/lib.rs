@@ -304,7 +304,8 @@ pub fn validate_artifact(request: &CreateArtifact) -> Result<(), ApiError> {
     Ok(())
 }
 
-pub const MAX_SESSION_CONTROLS: u64 = 1024;
+/// Sequence numbers are durable identities. Only the unacknowledged input window is bounded.
+pub const MAX_SESSION_CONTROLS: u64 = u32::MAX as u64;
 pub const MAX_SESSION_INPUT_BYTES: usize = 64 * 1024;
 pub const MAX_SESSION_TOTAL_INPUT_BYTES: usize = 1024 * 1024;
 
@@ -380,7 +381,7 @@ pub fn validate_session_control(control: &SessionControl) -> Result<usize, ApiEr
     if !(1..=MAX_SESSION_CONTROLS).contains(&control.sequence) {
         return Err(ApiError::new(
             ErrorCode::InvalidRequest,
-            "session control sequence must be 1..1024",
+            "session control sequence must be a positive 32-bit integer",
         ));
     }
     match &control.action {

@@ -118,14 +118,24 @@ impl Store {
             return Ok(self.code_context(existing).await?.context);
         }
         running_source(&mut tx, sandbox).await?;
-        let row=sqlx::query("SELECT COUNT(*) AS history,COUNT(CASE WHEN cleanup!='complete' THEN 1 END) AS live FROM code_contexts WHERE sandbox_id=$1")
-            .bind(sandbox.to_string()).fetch_one(&mut *tx).await.map_err(db)?;
-        if row.try_get::<i64, _>("history").map_err(db)? >= 16
-            || row.try_get::<i64, _>("live").map_err(db)? >= 4
-        {
+        crate::capacity::check_retained(
+            &mut tx,
+            sandbox,
+            goldenhoop_protocol::capacity::Metric::Contexts,
+        )
+        .await?;
+        let live: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM code_contexts WHERE sandbox_id=$1 AND cleanup!='complete'",
+        )
+        .bind(sandbox.to_string())
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db)?;
+        // Four distinct Linux UIDs implement concurrent kernel isolation.
+        if live >= 4 {
             return Err(ApiError::new(
                 ErrorCode::QuotaExceeded,
-                "sandbox context history/identity budget is exhausted",
+                "all isolated context identities are in use",
             ));
         }
         let context = CodeContext {
@@ -217,17 +227,23 @@ impl Store {
             ));
         }
         running_source(&mut tx, stored.context.sandbox_id).await?;
-        let row=sqlx::query("SELECT COUNT(*) AS history,COUNT(CASE WHEN state='pending' AND settled=0 THEN 1 END) AS queued FROM code_runs WHERE context_id=$1")
-            .bind(context.to_string()).fetch_one(&mut *tx).await.map_err(db)?;
-        let total:i64=sqlx::query_scalar("SELECT COUNT(*) FROM code_runs r JOIN code_contexts c ON c.id=r.context_id WHERE c.sandbox_id=$1")
-            .bind(stored.context.sandbox_id.to_string()).fetch_one(&mut *tx).await.map_err(db)?;
-        if total >= 128
-            || row.try_get::<i64, _>("history").map_err(db)? >= 64
-            || row.try_get::<i64, _>("queued").map_err(db)? >= 8
-        {
+        crate::capacity::check_retained(
+            &mut tx,
+            stored.context.sandbox_id,
+            goldenhoop_protocol::capacity::Metric::CodeRuns,
+        )
+        .await?;
+        let queued: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM code_runs WHERE context_id=$1 AND state='pending' AND settled=0",
+        )
+        .bind(context.to_string())
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db)?;
+        if queued >= 8 {
             return Err(ApiError::new(
                 ErrorCode::QuotaExceeded,
-                "sandbox code history/context queue budget is exhausted",
+                "context command queue is full",
             ));
         }
         let events_after: i64 =

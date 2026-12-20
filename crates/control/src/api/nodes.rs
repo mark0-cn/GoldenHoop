@@ -52,7 +52,7 @@ impl NodeList {
             let ram_slots = ram.checked_div(request.memory_bytes).unwrap_or(0);
             total = total.saturating_add(cpu_slots.min(ram_slots));
         }
-        Some(total.min(u64::from(MAX_SANDBOX_POOL_IDLE)) as u32)
+        Some(total.min(u64::from(MAX_WORKBENCH_IDLE)) as u32)
     }
 }
 
@@ -76,6 +76,8 @@ pub(crate) async fn warm_inventory() -> NodeList {
 
 #[derive(serde::Serialize, utoipa::ToSchema)]
 struct Node {
+    #[serde(skip)]
+    identity: Option<Uuid>,
     #[serde(skip)]
     usage: Option<Usage>,
     #[serde(skip)]
@@ -230,6 +232,9 @@ fn observation(entry: &Value) -> Result<Node, ApiError> {
     });
     let metrics = usage.and_then(|(at, usage)| NodeMetrics::reported(usage, at));
     Ok(Node {
+        identity: entry["metadata"]["uid"]
+            .as_str()
+            .and_then(|s| s.parse().ok()),
         pressure_known,
         monitor_state: if metrics.is_some() {
             "active"
@@ -539,9 +544,153 @@ async fn inventory(
     Err(unavailable().into())
 }
 
+// Limit observations to routable, schedulable nodes with explicit pressure
+// signals. Never count the host-wide CPU figure as a Kubernetes entitlement.
+// Kubernetes emits canonical decimal SI quantities such as "1k" even
+// for integral extended resources. Never treat an advertised device count
+// as guaranteed concurrency, or a parse failure as infinite capacity.
+fn units(raw: &str) -> Option<u64> {
+    for (suffix, multiplier) in [
+        ("k", 1000u64),
+        ("M", 1_000_000),
+        ("G", 1_000_000_000),
+        ("Ki", 1024),
+        ("Mi", 1 << 20),
+        ("", 1),
+    ] {
+        if let Some(v) = raw.strip_suffix(suffix) {
+            return v.parse::<u64>().ok()?.checked_mul(multiplier);
+        }
+    }
+    None
+}
+fn cpu_millicores(raw: &str) -> Option<u64> {
+    if let Some(m) = raw.strip_suffix('m') {
+        return m.parse().ok();
+    }
+    raw.parse::<u64>().ok()?.checked_mul(1000)
+}
+fn memory_mebibytes(raw: &str) -> Option<u64> {
+    for (suffix, multiplier) in [
+        ("Ki", 1024u64),
+        ("Mi", 1 << 20),
+        ("Gi", 1 << 30),
+        ("Ti", 1 << 40),
+        ("K", 1000),
+        ("M", 1000000),
+        ("G", 1000000000),
+        ("T", 1000000000000),
+        ("", 1),
+    ] {
+        if let Some(v) = raw.strip_suffix(suffix) {
+            return v
+                .parse::<u64>()
+                .ok()?
+                .checked_mul(multiplier)
+                .map(|b| b >> 20);
+        }
+    }
+    None
+}
+/// Obtain a supply snapshot from the same pinned inventory as the console.
+/// No database transaction is held during cluster RPCs. A configured observer
+/// cannot silently fall back to an unverified node on a failed read.
+pub async fn monitored_supply() -> Result<Option<goldenhoop_protocol::capacity::Supply>, ApiError> {
+    let Json(nodes) = tokio::time::timeout(
+        Duration::from_secs(8),
+        inventory(false, &monitor::DesktopSource::Skip),
+    )
+    .await
+    .map_err(|_| unavailable())?
+    .map_err(|_| unavailable())?;
+    if !nodes.enabled {
+        return Ok(None);
+    }
+    let mut sample = goldenhoop_protocol::capacity::Supply {
+        sampled_at: chrono::Utc::now().timestamp(),
+        ..Default::default()
+    };
+    for node in nodes.items {
+        if !node.ready
+            || node.cordoned
+            || node.requires_toleration
+            || !node.pressure_known
+            || !node.pressure.is_empty()
+            || node.command_route != Some(true)
+            || !node.handlers.iter().any(|h| h == "runsc-loopback")
+        {
+            continue;
+        }
+        let Some(cpu) = node.cpu.as_deref().and_then(cpu_millicores) else {
+            continue;
+        };
+        let Some(memory) = node.memory.as_deref().and_then(memory_mebibytes) else {
+            continue;
+        };
+        let Some(pods) = node.pod_limit.as_deref().and_then(units) else {
+            continue;
+        };
+        if cpu == 0 || memory == 0 || pods == 0 {
+            continue;
+        }
+        let Some(uid) = node.identity else { continue };
+        let (free_cpu, free_memory) = if let Some(usage) = node.usage {
+            (
+                cpu.min(usage.cpu_limit.saturating_sub(usage.cpu)),
+                memory.min(usage.ram_limit.saturating_sub(usage.ram) >> 20),
+            )
+        } else if let Some(c) = node.estimate.filter(|s| sample_is_fresh(s.timestamp)) {
+            (
+                cpu.min(u64::from(c.cpu_millis) * u64::from(c.slots)),
+                memory.min(u64::from(c.memory_mib) * u64::from(c.slots)),
+            )
+        } else {
+            continue;
+        };
+        if sample
+            .hosts
+            .iter()
+            .any(|h| h.uid == uid || h.name == node.name)
+        {
+            return Err(unavailable());
+        }
+        sample.hosts.push(goldenhoop_protocol::capacity::NodeShape {
+            uid,
+            name: node.name,
+            cpu_millis: cpu,
+            memory_mib: memory,
+            desktop_pool: node.desktop_pool,
+            kvm_devices: node.kvm.as_deref().and_then(units).unwrap_or_default(),
+            slots: pods,
+        });
+        sample.nodes += 1;
+        sample.cpu_millis = sample.cpu_millis.saturating_add(cpu);
+        sample.memory_mib = sample.memory_mib.saturating_add(memory);
+        sample.pod_slots = sample.pod_slots.saturating_add(pods);
+        sample.observed_free_memory_mib =
+            sample.observed_free_memory_mib.saturating_add(free_memory);
+        sample.observed_free_cpu = sample.observed_free_cpu.saturating_add(free_cpu);
+    }
+    sample.blocked = sample.nodes == 0;
+    Ok(Some(sample))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn parse_allocatable_numeric_limits_without_rounding_up() {
+        assert_eq!(memory_mebibytes("24783756Ki"), Some(24202));
+        assert_eq!(memory_mebibytes("2Gi"), Some(2048));
+        assert_eq!(memory_mebibytes("24576000000"), Some(23437));
+        assert_eq!(memory_mebibytes("1.1Gi"), None);
+        assert_eq!(units("1k"), Some(1000));
+        assert_eq!(units("1m"), None);
+        assert_eq!(cpu_millicores("12"), Some(12000));
+        assert_eq!(cpu_millicores("875m"), Some(875));
+        assert_eq!(cpu_millicores("-1"), None);
+    }
+
     #[test]
     fn prepared_multi_node_inventory_uses_only_pinned_routes_in_the_matching_pool() {
         let a = Uuid::new_v4();

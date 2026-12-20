@@ -4,10 +4,7 @@ use ring::digest::{Context, SHA256};
 use std::{
     fs::{File, OpenOptions},
     io::{self, Read, Seek, SeekFrom, Write},
-    os::{
-        fd::AsRawFd,
-        unix::fs::{MetadataExt, OpenOptionsExt},
-    },
+    os::{fd::AsRawFd, unix::fs::OpenOptionsExt},
     path::Path,
 };
 
@@ -137,34 +134,9 @@ pub(crate) fn copy_to(
     copy_checked(input, output, Some(expected_sha), expected_size, || Ok(())).map(|(file, _)| file)
 }
 
-/// Clone data extents into a new inode when the local filesystem supports
-/// copy-on-write. Never share an inode, path, file permissions or write handle.
-fn clone_extents(input: &File, output: &File) -> io::Result<bool> {
-    let source = input.metadata()?;
-    let target = output.metadata()?;
-    if source.dev() != target.dev() {
-        return Ok(false);
-    }
-    if source.ino() == target.ino() || !source.is_file() || !target.is_file() || target.len() != 0 {
-        return Err(invalid(
-            "extent clone requires distinct files and an empty destination",
-        ));
-    }
-    // SAFETY: FICLONE takes an integer source fd, not a pointer. Both files
-    // are borrowed for the duration of this synchronous descriptor-only call.
-    if unsafe { libc::ioctl(output.as_raw_fd(), libc::FICLONE, input.as_raw_fd()) } == 0 {
-        return Ok(true);
-    }
-    let error = io::Error::last_os_error();
-    if matches!(
-        error.raw_os_error(),
-        Some(libc::EXDEV | libc::ENOTTY | libc::EOPNOTSUPP | libc::ENOSYS | libc::EINVAL)
-    ) && output.metadata()?.len() == 0
-    {
-        return Ok(false);
-    }
-    Err(error)
-}
+use goldenhoop_runtime::disk::clone_extents;
+#[cfg(test)]
+use std::os::unix::fs::MetadataExt;
 
 /// A frozen producer hashes its source. Restore supplies an independently
 /// pinned digest. Both modes read back and verify the exact independent

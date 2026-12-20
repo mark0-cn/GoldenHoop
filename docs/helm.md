@@ -170,6 +170,24 @@ Verify the original installation ID, `shared_control`, `build_revision` and read
 
 **Rollback** first stops ingress and both new Deployments. Confirm the old owner can safely claim the same state. Restore the original node route, data connections, operator and API with matching service enablement. When writes have occurred, reconcile them or recover a consistent backup in isolation before switching. Helm rollback alone cannot restore externally managed certificates, database rows, PVCs or node disks.
 
+## Storage and recovery checks
+
+On a shared installation, record the sizes of the two bound claims in `shared.storagePlan`. Use integer MiB for `postgres_mib` and `object_mib`. Set `shared_local_path` to true only after confirming the database, object store and registry use the same node filesystem. The console then distinguishes requested sizes from measured headroom. With independently enforced claims, leave half of each request for maintenance and metadata. Do not recreate a live stateful service to change its PVC declaration.
+
+For a stopped deployment, include the registry and mount all required immutable base disks, working disks and restore points read-only for the backup operator. Do not mount guest filesystems. Add one `system_disks` entry per logical disk UUID to the private recovery configuration. Pin `claim_uid`, absolute `source` and the SHA-256 of the **raw** bytes as `sha256`. Keep the project database, object store and the Firecracker records with the same recovery set.
+
+```yaml
+system_disks:
+  "<logical-disk-uuid>":
+    claim_uid: "<bound-pvc-uid>"
+    source: /private/readonly/disk.img
+    sha256: "<reviewed-raw-sha256>"
+```
+
+Run `goldenhoop backup create --quiesced --config "$PLAN"` after stopping all writers. Keep the returned ID. Run `goldenhoop backup drill "$ID" --config "$PLAN"` before switching versions. A restore into a **new** destination verifies each reconstructed file under `system-disks/<uuid>/disk.img`. Rebinding a new PVC, installing its credentials, verifying node placement and boot-testing each environment remain separate administrative operations. Keep an independent copy off the host.
+
+The batch schema upgrade is forward-only for the old binaries. Take a database backup before first start. If rollback is necessary, quiesce all writers and restore the matching database, deployment and disk receipts together. Never replay old Kubernetes object UIDs onto new disks.
+
 <a id="offline-system-disks"></a>
 ## Offline Windows disk copies
 

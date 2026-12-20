@@ -35,6 +35,7 @@ mod isolated;
 mod jobs;
 mod network_policy;
 pub(crate) mod nodes;
+pub use nodes::monitored_supply;
 mod observability;
 mod pools;
 mod previews;
@@ -53,6 +54,10 @@ mod wake;
 /// workers sharing the same control database and quota.
 #[derive(Clone, Copy)]
 pub struct SharedControl;
+/// Set only after the authenticated workbench has verified the envelope.
+/// HTTP headers cannot turn a legacy submission into an extended request.
+#[derive(Clone, Copy)]
+pub struct WorkbenchAdmission;
 
 struct App {
     admission: Arc<crate::admission::Admission>,
@@ -67,6 +72,7 @@ struct App {
     context_streams: Arc<tokio::sync::Semaphore>,
     event_streams: event_stream::Hub,
     transfers: Arc<tokio::sync::Semaphore>,
+    transfer_slots: usize,
     metrics: observability::CreateMetrics,
 }
 type AppState = Arc<App>;
@@ -129,6 +135,17 @@ pub fn router_with_desktop_mode(
                 "could not initialize private worker transport",
             )
         })?;
+    let shared = store.development_catalog().is_ok();
+    let transfer_slots = if shared {
+        file_stream::transfer_slots()
+    } else {
+        8
+    };
+    let desktop_slots = if shared {
+        (transfer_slots * 4).min(512)
+    } else {
+        16
+    };
     let app = Arc::new(App {
         admission: crate::admission::Admission::configured()?,
         store,
@@ -138,10 +155,11 @@ pub fn router_with_desktop_mode(
         previews: previews::Links::default(),
         live: crate::interactive::Hub::loopback(),
         session_sockets: Arc::new(tokio::sync::Semaphore::new(64)),
-        desktop_sockets: Arc::new(tokio::sync::Semaphore::new(16)),
+        desktop_sockets: Arc::new(tokio::sync::Semaphore::new(desktop_slots)),
         context_streams: Arc::new(tokio::sync::Semaphore::new(16)),
         event_streams: event_stream::Hub::default(),
-        transfers: Arc::new(tokio::sync::Semaphore::new(file_stream::TRANSFER_SLOTS)),
+        transfers: Arc::new(tokio::sync::Semaphore::new(transfer_slots)),
+        transfer_slots,
         metrics: observability::CreateMetrics::default(),
     });
     let routes = Router::new()
@@ -682,11 +700,19 @@ async fn create(
     axum::Extension(principal): axum::Extension<crate::security::Principal>,
     headers: HeaderMap,
     catalog: Option<axum::Extension<crate::qemu::Registry>>,
+    scope: Option<axum::Extension<goldenhoop_store::capacity::Scope>>,
     ApiJson(request): ApiJson<CreateSandbox>,
 ) -> Result<AdmissionResponse, HttpError> {
     check_public_disk(catalog.as_deref(), &request)?;
     let started = std::time::Instant::now();
-    let result = create_sandbox(&app, principal, headers, request).await;
+    let result = create_sandbox(
+        &app,
+        principal,
+        headers,
+        request,
+        scope.as_ref().map(|s| &s.0),
+    )
+    .await;
     app.metrics.observe(started.elapsed());
     result
 }
@@ -755,6 +781,7 @@ async fn create_sandbox(
     principal: crate::security::Principal,
     headers: HeaderMap,
     request: CreateSandbox,
+    scope: Option<&goldenhoop_store::capacity::Scope>,
 ) -> Result<AdmissionResponse, HttpError> {
     if request.network != NetworkPolicy::default() {
         principal.require(KeyPermission::Network)?;
@@ -769,7 +796,10 @@ async fn create_sandbox(
     }
     validate_desktop_policy(&request)?;
     let profile = profile(app, &request.profile, None).await?;
-    let (created, fresh) = app.store.admit_sandbox(&profile, &request, key).await?;
+    let (created, fresh) = app
+        .store
+        .admit_scoped(&profile, &request, key, scope)
+        .await?;
     Ok(admitted(created, fresh))
 }
 #[derive(Deserialize)]
@@ -1417,7 +1447,11 @@ async fn workspace_capacity(
     ApiPath(sandbox_id): ApiPath<Uuid>,
     ApiJson(request): ApiJson<WorkspaceResize>,
 ) -> Result<Json<WorkspaceCapacity>, HttpError> {
-    let value: WorkspaceCapacity = worker_call(
+    let ceiling = app
+        .store
+        .workspace_limit(sandbox_id, request.workspace_mib)
+        .await?;
+    let mut value: WorkspaceCapacity = worker_call(
         &app,
         "internal/workspace-capacity",
         &crate::InternalWorkspaceCall {
@@ -1436,6 +1470,9 @@ async fn workspace_capacity(
             "workspace measurement is inconsistent",
         )
         .into());
+    }
+    if let Some(max) = ceiling {
+        value.maximum_mib = value.maximum_mib.min(max.max(value.requested_mib));
     }
     Ok(Json(value))
 }

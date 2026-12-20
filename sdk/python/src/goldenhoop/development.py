@@ -290,12 +290,12 @@ class Development:
     def capacity(self, workspace_mib=None):
         """Observe a live directory or submit an absolute size in MiB. Requests never replace the sandbox."""
         sid = self._active()
-        if workspace_mib is not None and (type(workspace_mib) is not int or not 1 <= workspace_mib <= 4096):
-            raise ValueError("Use a positive whole number of MiB up to 4096")
+        if workspace_mib is not None and (type(workspace_mib) is not int or not 1 <= workspace_mib <= 262144):
+            raise ValueError("Use a positive whole number of MiB within the sandbox memory limit (at most 262144)")
         state = self.client._request("POST", self.path + "/resize",
                                      {"sandbox_id": sid, "workspace_mib": workspace_mib})
         if (state.get("sandbox_id") != sid
-                or not 0 < state["workspace_mib"] <= state["requested_mib"] <= state["maximum_mib"] <= 4096
+                or not 0 < state["workspace_mib"] <= state["requested_mib"] <= state["maximum_mib"] <= 262144
                 or (workspace_mib is not None and state["requested_mib"] != workspace_mib)):
             raise ProtocolError("Invalid live workspace measurement")
         return state

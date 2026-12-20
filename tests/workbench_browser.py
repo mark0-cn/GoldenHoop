@@ -96,6 +96,32 @@ def workbench_flows(browser, assets, origin, token):
             "/v1/jobs":{"items":[]},
             "/v1/artifacts":{"items":[]}
         }
+        if flags.get("policy_checks"):
+            responses["/healthz"]["resource_policy"]=1
+            responses["/v1/nodes"]={"enabled":False,"items":[]}
+            if path=="/v1/resource-policy":
+                assert admin
+                state=flags.setdefault("capacity",dict(installation_id=instance,revision=2,policy=dict(global_={},users={},templates={}),
+                    fresh=True,automatic=dict(cpu_millis=10000,memory_mib=19176,sandboxes=40,pids=10240,archive_mib=63000),
+                    observation=dict(sampled_at=1797787010,nodes=1,storage_known=True,free_mib=1123467),
+                    users=[dict(id=principal,email="dev@example.test",enabled=False)],
+                    templates=[dict(id="python",name="python"),dict(id=vm_ref,name="Windows 10")],
+                    reserved=dict(cpu_millis=1000,sandboxes=1,memory_mib=2048,pids=256),projects=dict(workspaces=2)))
+                if "global_" in state["policy"]:
+                    state["policy"]["global"]=state["policy"].pop("global_")
+                if req.method=="PUT":
+                    body=req.post_data_json
+                    assert body["installation_id"]==instance and body["expected_revision"]==state["revision"]
+                    state["revision"]+=1
+                    state["policy"]=body["policy"]
+                return route.fulfill(json=state)
+            if path=="/v1/resource-policy/disabled/"+principal:
+                return route.fulfill(json=dict(owner=principal,workspaces=[dict(id=logical,machine=True,archive_bytes=0,released=True,generation=3,version=1)],snapshots=[]))
+            if path=="/v1/sandboxes/catalog":
+                for t in templates:
+                    t["capacity"]=dict(limits=dict(cpu_millis=10000,memory_mib=18000,workspace_mib=12288,ttl_seconds=3600,versions=5),fresh=True,
+                        remaining=dict(cpu_millis=9000,memory_mib=16000,sandboxes=8,workspaces=4,batch=12,pids=2048),defaults=dict(cpu_millis=2000,memory_mib=2048,pids=256))
+                responses[path]["max_archive_bytes"]=256*1024**2
         if flags.get("show_vm"):
             signals=dict(machine="running",display="verified",guest="unverified",observed_at="2026-01-01T00:00:00Z")
             current_vm=dict(binding,environment=vm_ref,name="图形测试",desktop=True,persistence="temporary",
@@ -210,7 +236,52 @@ def workbench_flows(browser, assets, origin, token):
             assert page.evaluate("document.documentElement.scrollWidth<=innerWidth"), (width,page.url)
         page.set_viewport_size({"width":1366,"height":925})
     try:
+        flags["policy_checks"]=True
         connect()
+        page.evaluate("location.hash='settings'")
+        btn("管理资源策略").click()
+        panel=page.locator("#panel")
+        expect(panel.get_by_text("自动计算已启用",exact=True)).to_be_visible()
+        inp=panel.locator("#limit-sandboxes")
+        inp.fill("-2")
+        expect(inp).to_have_attribute("aria-invalid","true")
+        inp.fill("20")
+        expect(inp).to_have_attribute("aria-invalid","false")
+        for width in (1440,900,390,320):
+            page.set_viewport_size(dict(width=width,height=866))
+            assert panel.evaluate("p=>p.scrollWidth<=p.clientWidth"),width
+            if os.getenv("GH_DISK_VIEWS"):
+                page.screenshot(path=f".test-work/resource-{width}.png")
+        page.set_viewport_size(dict(width=1366,height=925))
+        scope_picker=panel.get_by_role("combobox",name="设置范围")
+        object_picker=panel.get_by_role("combobox",name="选择对象")
+        scope_picker.select_option("users")
+        object_picker.select_option(principal)
+        panel.locator("#limit-cpu_millis").fill("1.25")
+        btn("查看并回收资源").click()
+        expect(btn("删除工作区")).to_be_visible()
+        page.go_back()
+        expect(panel.locator("#limit-cpu_millis")).to_have_value("1.25")
+        scope_picker.select_option("templates")
+        object_picker.select_option(vm_ref)
+        panel.locator("summary").filter(has_text="Windows 系统盘").click()
+        panel.locator("#limit-working_disks").fill("3")
+        scope_picker.select_option("global")
+        expect(panel.locator("#limit-sandboxes")).to_have_value("20")
+        btn("保存策略").click()
+        expect(panel).not_to_be_visible()
+        assert flags["capacity"]["policy"]=={"global":{"sandboxes":20},"users":{principal:{"cpu_millis":1250}},"templates":{vm_ref:{"working_disks":3}}}
+        page.evaluate("location.hash='sandboxes'")
+        page.locator("#create").click()
+        panel.locator("summary").filter(has_text="资源与有效期").click()
+        panel.get_by_label("内存（GiB）",exact=True).fill("10")
+        panel.get_by_label("工作目录容量",exact=True).select_option("8192")
+        expect(panel.get_by_label("单次有效期",exact=True)).to_have_value("3600")
+        expect(panel.locator(".preview-plan")).to_contain_text("估计还能启动 1 台")
+        btn("取消").click()
+        expect(panel).not_to_be_visible()
+        del flags["policy_checks"]
+        for t in templates:t.pop("capacity",None)
         scope=page.evaluate("""async ([id,sid])=>{
           const {workspaceUI}=await import("./workbench.js");
           const binding={id,sandbox_id:sid,desktop_workspace_id:sid,generation:2,desktop:true,

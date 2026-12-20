@@ -140,7 +140,7 @@ export function workspaceUI(source){
     }
     const order=r=>r.state==="running"?0:retired.has(r.state)?3:transient.has(r.state)?1:2;
     rows.sort((a,b)=>order(a)-order(b)||(Date.parse(b.box?.created_at||b.work?.saved_at)||0)-(Date.parse(a.box?.created_at||a.work?.saved_at)||0));
-    return {rows,quota,diskTasks,limited:!boxes||!grant(),used:logical?.archive_bytes,archiveLimit:logical?.archive_limit_bytes};
+    return {rows,quota,diskTasks,limited:!boxes||!grant(),used:logical?.archive_bytes,archiveLimit:logical?.archive_limit_bytes,archiveRemaining:logical?.archive_remaining_bytes,archiveMax:logical?.max_archive_bytes,history:logical?.history};
   }
   // Recovery points belong to the same sandbox as its terminal and desktop.
   // Only native memory sessions can hibernate, even when other rows have a viewer.
@@ -291,7 +291,7 @@ export function workspaceUI(source){
     const actions=group("actions wb-quick");
     const add=(label,fn,kind)=>actions.append(button(label,fn,kind));
     if(r.job||r.unassigned||r.brokenDisk){
-      actions.append(element("small",r.job?"正在处理磁盘":r.brokenDisk?"请删除并重建":"已停止授权"));
+      actions.append(element("small",r.job?r.job.phase==="attention"?"磁盘任务需要处理":"正在处理磁盘":r.brokenDisk?"可在任务页重试":"已停止授权"));
     }else if(r.state==="running"){
       if(can("execute")&&(!r.viewer||hasViewer(r)))add(hasViewer(r)?"桌面":"终端",()=>hasViewer(r)?ctx.desktopAction(r.desktop,"connect"):go(r.id),"terminal-action");
       if(!r.viewer)add("文件",()=>go(r.id,"editor"));
@@ -319,7 +319,7 @@ export function workspaceUI(source){
     name.title=r.name;
     const identity=group("wb-identity",labelFor(r.environment),group("wb-title",name,element("small",
       (environmentNames[r.environment]||r.environment)+(r.graphical?" · 含桌面":"")+(r.work?.warm_pool?" · 预热":""))));
-    const state=r.job?group("wb-title",element("span","磁盘处理中","badge waiting in-progress")):r.brokenDisk?group("wb-title",element("span","准备失败","badge bad")):vmSignals(r,true)||group("wb-title",badge(r.state));
+    const state=r.job?group("wb-title",r.job.phase==="attention"?element("span","需要处理","badge bad"):element("span","磁盘处理中","badge waiting in-progress")):r.brokenDisk?group("wb-title",element("span","准备失败","badge bad")):vmSignals(r,true)||group("wb-title",badge(r.state));
     if(r.box?.reason&&!retired.has(r.state))state.append(element("small",r.box.reason,"error"));
     const alive=r.box&&r.box.cleanup!=="complete";
     const allocation=alive&&r.resources?r.resources.cpu_millis/1000+" 核 · "+bytes(r.resources.memory_bytes):
@@ -436,16 +436,16 @@ export function workspaceUI(source){
           eligible()&&!w.sandbox&&v.version!==records.version?button("恢复",()=>restore(v)):null)];
     });
     openPanel("保存记录 · "+w.settings.name,
-      element("p","保留最近 3 个版本，含项目和缓存。"+(w.sandbox?"停止后可以切换历史版本。":"选择恢复后，下次启动时生效。")),
+      element("p",(records.history===0?"策略已暂停保存新版本。":records.history?"保留最近 "+records.history+" 个版本，含项目和缓存。":"包含项目和缓存。")+(w.sandbox?"停止后可以切换历史版本。":"恢复会保留原记录，并在下次打开时生成一个新版本。")),
       table(["版本","保存时间","大小","操作"],rows,"还没有保存版本。启动后点击「保存版本」即可创建。"));
   }
   async function archives(){
-    const {rows,used,archiveLimit,diskTasks}=await inventory();
+    const {rows,used,archiveLimit,archiveRemaining,archiveMax,history,diskTasks}=await inventory();
     const managed=rows.filter(r=>r.mode==="files");
     const items=managed.map(r=>[r.name,r.work.version?"版本 "+r.work.version:"未保存",date(r.work.saved_at),badge(r.state),
       group("actions",button("历史版本",()=>versions(r.work)),
         button(r.state==="running"?"打开项目":"启动沙箱",()=>r.state==="running"?go(r.id):act(r,"open")))]);
-    return [group("wb-usage",icon("folder"),element("strong","项目归档用量"),element("span","我的归档 "+bytes(used)),element("span","实例上限 "+bytes(archiveLimit))),group("section-title",element("h2","项目归档"),element("small","保留最近三个版本。每个压缩包最多 256 MiB，包含项目和依赖缓存。")),
+    return [group("wb-usage",icon("folder"),element("strong","项目归档用量"),element("span","我的归档 "+bytes(used)),element("span","有效上限 "+bytes(archiveLimit)),archiveRemaining!=null?element("span","共享余量 "+bytes(archiveRemaining)):null),group("section-title",element("h2","项目归档"),element("small",(history===0?"暂停保存新版本。":history?"默认保留最近 "+history+" 版，具体以模板策略为准。":"")+(archiveMax?"单个压缩包最多 "+bytes(archiveMax)+"。":"")+"包含项目和依赖缓存。")),
       table(["沙箱","选中版本","保存时间","状态","操作"],items,"保存项目文件后，可在这里切换历史版本。"),taskList(ctx,diskTasks,"points",rows)].filter(Boolean);
   }
   async function volumes(){
@@ -554,7 +554,7 @@ export function workspaceUI(source){
     if(stamp!==generation||!connected())return [];
     const record=rows.find(r=>r.id===uuid(id)||r.box?.id===id);
     if(!record)return [group("box wb-stack",element("p","找不到此沙箱，可能已经移除或无权访问。"),links("返回沙箱","sandboxes"))];
-    if(record.job||record.unassigned||record.brokenDisk)return [group("box wb-stack",element("p",record.job?"正在处理磁盘，完成后才能启动。":record.unassigned?"此版本已停止授权，请联系管理员。":"工作盘未准备成功，请返回列表重建。"),links("返回沙箱","sandboxes"))];
+    if(record.job||record.unassigned||record.brokenDisk)return [group("box wb-stack",element("p",record.job?"正在处理磁盘，完成后才能启动。":record.unassigned?"此版本已停止授权，请联系管理员。":"工作盘未准备成功，请到任务页重试。"),links("返回沙箱","sandboxes"))];
     requested=record;
     if(active?.id===record.id&&active.dirty()&&(active.sid!==record.box?.id||active.state!==record.state)){
       notice("运行实例已变化。请先复制尚未保存的修改，然后重新打开沙箱。",true);
@@ -578,5 +578,5 @@ export function workspaceUI(source){
   unload=e=>{if(active?.dirty()){e.preventDefault();e.returnValue=true}};
   window.addEventListener("beforeunload",unload);
   Object.assign(ctx,{go,toList,can,admin,exec,refreshIfHome,config,act,connect,devTools,versions,vars,hasViewer,inventory,launch,optional});
-  return {list,inventory,recovery,storage,archives,volumes,templates,images,network:()=>networkPage(ctx),connections:()=>connectionPage(ctx),preferences,account,integrations,installer:()=>agentInstaller(ctx),detail,create:launch,approveNavigation,leaveUnless,mounted,dispose};
+  return {diskJobs:async()=>taskList(ctx,await loadTasks(ctx),"jobs"),list,inventory,recovery,storage,archives,volumes,templates,images,network:()=>networkPage(ctx),connections:()=>connectionPage(ctx),preferences,account,integrations,installer:()=>agentInstaller(ctx),detail,create:launch,approveNavigation,leaveUnless,mounted,dispose};
 }

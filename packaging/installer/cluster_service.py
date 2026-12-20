@@ -236,6 +236,14 @@ def observer_environment(c, spec, plan):
               and not (endpoint.username or endpoint.password or endpoint.query or endpoint.fragment),
               "Expected the reviewed Kubernetes API server")
     extra = {}
+    if "storagePlanFile" in spec:
+        source = Path(c.protected_file(spec["storagePlanFile"],private=True))
+        storage = json.loads(source.read_bytes())
+        c.require(set(storage) == {"postgres_mib","object_mib","shared_local_path"} and
+                  type(storage["shared_local_path"]) is bool and
+                  all(type(storage[k]) is int and 0 < storage[k] <= 2**30 for k in ("postgres_mib","object_mib")),
+                  "Invalid data volume plan")
+        extra["GOLDENHOOP_STORAGE_PLAN"] = c.canonical(storage).decode("ascii")
     if "command_placement" in plan:
         extra["GOLDENHOOP_COMMAND_PLACEMENT"] = c.canonical(plan["command_placement"]).decode("ascii")
     return {**extra,"GOLDENHOOP_NODE_OBSERVER_DIR":str(folder),
@@ -277,6 +285,8 @@ def shared_control(c, spec, plan):
               and cfg["images"]["local-firecracker"] == vm["image"]
               and vm["image"] == "sha256:" + vm["desktop_rootfs_sha256"],
               "Desktop image or Kubernetes node identity differs from the control inventory")
+    if "storagePlanFile" in spec:
+        paths["storagePlanFile"] = Path(c.protected_file(spec["storagePlanFile"],private=True))
     if "credentialKeyFile" in spec:
         vault = Path(c.protected_file(spec["credentialKeyFile"], private=True))
         c.require(vault.stat().st_size == 32 and all(vault != p for p in paths.values())
@@ -291,6 +301,7 @@ def inspect(c, path, scope, plan, *, port_check=True):
     spec = json.loads(Path(c.protected_file(str(path),private=True)).read_bytes())
     choices = [FIELDS, FIELDS | SHARED_FILES, FIELDS | SHARED_FILES | {"credentialKeyFile"}]
     choices += [base | {"qemuConfig"} for base in choices if SHARED_FILES.issubset(base)]
+    choices += [base | {"storagePlanFile"} for base in choices if SHARED_FILES.issubset(base)]
     c.require(isinstance(spec,dict) and any(set(spec) in (base,base | {"nodeObserverDir","clusterUid"}) for base in choices)
               and all(isinstance(s,str) and s.isprintable() for s in spec.values()),
               "Service JSON requires precisely: " + ", ".join(sorted(FIELDS)))

@@ -49,7 +49,7 @@ use uuid::Uuid;
 pub const PROFILE: &str = "local-firecracker";
 pub const FIXED_BOOT_BINDING_KEY: &str = "goldenhoop.io/node-vm-binding";
 /// Per-VM host memory reserved above the configured guest RAM.
-pub const VM_HOST_MEMORY_OVERHEAD_MIB: u32 = 256;
+pub const VM_HOST_MEMORY_OVERHEAD_MIB: u32 = goldenhoop_protocol::capacity::VMM_OVERHEAD_MIB;
 
 /// Manager evidence for a fixed-image boot whose dispatch response can be lost.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

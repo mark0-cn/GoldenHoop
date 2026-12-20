@@ -1,5 +1,5 @@
 use super::*;
-use goldenhoop_core::{MAX_SESSION_TOTAL_INPUT_BYTES, validate_session_control};
+use goldenhoop_core::validate_session_control;
 use sha2::{Digest, Sha256};
 use terminal::Pty;
 
@@ -14,8 +14,8 @@ pub(super) enum InputSink {
 #[derive(Default)]
 pub(super) struct SessionInput {
     pub sink: Option<InputSink>,
-    receipts: Vec<(String, SessionControlReceipt)>,
-    used_bytes: usize,
+    receipts: VecDeque<(String, SessionControlReceipt)>,
+    through: u64,
     poisoned: bool,
 }
 
@@ -25,7 +25,7 @@ impl Agent {
         id: Uuid,
         control: SessionControl,
     ) -> Result<AgentResponse, ApiError> {
-        let input_bytes = validate_session_control(&control)?;
+        validate_session_control(&control)?;
         let digest = format!(
             "{:x}",
             Sha256::digest(serde_json::to_vec(&control).map_err(internal)?)
@@ -38,7 +38,19 @@ impl Agent {
             )
         })?;
         let mut input = controls.lock().await;
-        let index = (control.sequence - 1) as usize;
+        // Old acknowledged input is durable in the control plane. Never
+        // redispatch a sequence that has aged out of the local retry window.
+        let index = control
+            .sequence
+            .checked_sub(1)
+            .and_then(|n| n.checked_sub(input.through))
+            .and_then(|n| usize::try_from(n).ok())
+            .ok_or_else(|| {
+                ApiError::new(
+                    ErrorCode::Conflict,
+                    "input already acknowledged outside the guest window",
+                )
+            })?;
         if let Some((previous, receipt)) = input.receipts.get(index) {
             if previous != &digest {
                 return Err(ApiError::new(
@@ -60,13 +72,6 @@ impl Agent {
                 "session is not accepting controls",
             ));
         }
-        if input.used_bytes + input_bytes > MAX_SESSION_TOTAL_INPUT_BYTES {
-            return Err(ApiError::new(
-                ErrorCode::QuotaExceeded,
-                "session input budget exceeds 1 MiB",
-            ));
-        }
-        input.used_bytes += input_bytes;
         // Reserve identity before I/O. A timed-out/partial write is never retried.
         let mut receipt = SessionControlReceipt {
             execution_id: id,
@@ -75,7 +80,7 @@ impl Agent {
             observed_at: Utc::now(),
             error: None,
         };
-        input.receipts.push((digest, receipt.clone()));
+        input.receipts.push_back((digest, receipt.clone()));
         let applied = apply(&mut input, &control.action).await;
         match applied {
             Ok(()) => receipt.state = SessionControlState::Applied,
@@ -86,6 +91,10 @@ impl Agent {
         }
         receipt.observed_at = Utc::now();
         input.receipts[index].1 = receipt.clone();
+        if input.receipts.len() > 1024 {
+            input.receipts.pop_front();
+            input.through += 1;
+        }
         Ok(AgentResponse::SessionControl(receipt))
     }
 
@@ -108,6 +117,7 @@ impl Agent {
             .await;
         let receipt = sequence
             .checked_sub(1)
+            .and_then(|index| index.checked_sub(input.through))
             .and_then(|index| usize::try_from(index).ok())
             .and_then(|index| input.receipts.get(index))
             .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "session control not found"))?;

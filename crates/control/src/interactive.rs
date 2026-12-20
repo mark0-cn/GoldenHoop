@@ -36,6 +36,11 @@ mod tests;
 #[async_trait::async_trait]
 /// The authorized issuing principal and sandbox are fixed for the lifetime of a preview.
 pub trait Backend: Send + Sync {
+    /// Reserve shared capacity before returning a link. Standalone listeners
+    /// keep their own safety limits when no control plane is attached.
+    async fn admit(&self, _ttl: i64) -> Result<bool, ApiError> {
+        Ok(false)
+    }
     async fn rpc(&self, request: PreviewRequest) -> Result<PreviewResponse, ApiError>;
     async fn valid(&self) -> bool;
 }
@@ -189,6 +194,9 @@ impl Hub {
             nonce().as_str()
         ));
         let (shutdown, signal) = watch::channel(());
+        let shared = backend
+            .admit((expires_at - Utc::now()).num_seconds().max(0) + 1)
+            .await?;
         let live = Arc::new(Session {
             backend,
             authority,
@@ -203,7 +211,9 @@ impl Hub {
             cancelled: signal,
         });
         let mut map = self.lock()?;
-        if map.len() >= 64 || map.values().filter(|v| v.sandbox == sandbox).count() >= 8 {
+        if !shared
+            && (map.len() >= 64 || map.values().filter(|v| v.sandbox == sandbox).count() >= 8)
+        {
             return Err(ApiError::new(
                 ErrorCode::QuotaExceeded,
                 "interactive preview limit reached",

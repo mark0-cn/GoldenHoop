@@ -167,7 +167,7 @@ fn validate_receipt(id: Uuid, sequence: u64, receipt: &SessionControlReceipt) ->
     if receipt.execution_id != id
         || receipt.sequence != sequence
         || sequence == 0
-        || sequence > 1024
+        || sequence > u64::from(u32::MAX)
         || (matches!(
             receipt.state,
             SessionControlState::Applied | SessionControlState::Pending

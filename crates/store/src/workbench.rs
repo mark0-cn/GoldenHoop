@@ -35,17 +35,8 @@ impl Store {
         .execute(&mut *tx)
         .await
         .map_err(db)?;
-        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM workspaces WHERE owner=$1")
-            .bind(owner.to_string())
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(db)?;
-        if count >= 64 {
-            return Err(ApiError::new(
-                ErrorCode::QuotaExceeded,
-                "workspace limit reached",
-            ));
-        }
+        let template = crate::capacity::template_name(record)?;
+        crate::capacity::check_project(&mut tx, owner, &template, true, 0, 0).await?;
         let inserted=sqlx::query("INSERT INTO workspaces(id,owner,name,record) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING")
             .bind(id.to_string()).bind(owner.to_string()).bind(name).bind(record)
             .execute(&mut *tx).await.map_err(db)?;
@@ -83,7 +74,7 @@ impl Store {
     }
 
     /// Publish a checked, non-secret definition, with explicit authorization
-    /// for team updates supplied by the caller. Keep ten revisions per preset.
+    /// for team updates supplied by the caller. Retain revisions according to resource policy.
     pub async fn publish_sandbox_preset(
         &self,
         owner: Uuid,
@@ -115,19 +106,8 @@ impl Store {
         };
         let id = preset.id.to_string();
         let mut tx = self.begin_write().await?;
+        let keep = crate::capacity::check_preset(&mut tx, owner, &namespace, preset).await?;
         let updated = if preset.version == 1 {
-            let total: i64 =
-                sqlx::query_scalar("SELECT count(*) FROM sandbox_presets WHERE owner=$1")
-                    .bind(&namespace)
-                    .fetch_one(&mut *tx)
-                    .await
-                    .map_err(db)?;
-            if total >= 64 {
-                return Err(ApiError::new(
-                    ErrorCode::QuotaExceeded,
-                    "preset limit reached",
-                ));
-            }
             sqlx::query(
                 "INSERT INTO sandbox_presets(id,owner,name,version,payload)
                 VALUES($1,$2,$3,1,$4) ON CONFLICT DO NOTHING",
@@ -167,7 +147,7 @@ impl Store {
             .map_err(db)?;
         sqlx::query("DELETE FROM sandbox_preset_history WHERE id=$1 AND version<=$2")
             .bind(id)
-            .bind(preset.version - 10)
+            .bind(preset.version - keep)
             .execute(&mut *tx)
             .await
             .map_err(db)?;
@@ -233,18 +213,7 @@ impl Store {
             ));
         }
         let mut tx = self.begin_write().await?;
-        let total: i64 =
-            sqlx::query_scalar("SELECT count(*) FROM sandbox_connections WHERE owner=$1")
-                .bind(owner.to_string())
-                .fetch_one(&mut *tx)
-                .await
-                .map_err(db)?;
-        if total >= 32 {
-            return Err(ApiError::new(
-                ErrorCode::QuotaExceeded,
-                "service connection limit reached",
-            ));
-        }
+        crate::capacity::check_connection(&mut tx, owner).await?;
         let inserted=sqlx::query("INSERT INTO sandbox_connections(id,owner,name,metadata,sealed) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING")
             .bind(record.id.to_string()).bind(owner.to_string()).bind(&record.name).bind(payload)
             .bind(sealed).execute(&mut *tx).await.map_err(db)?;
@@ -371,26 +340,12 @@ impl Store {
             .execute(&mut *tx)
             .await
             .map_err(db)?;
-        let used: i64 =
-            sqlx::query_scalar("SELECT COALESCE(sum(length(archive)),0) FROM revisions")
-                .fetch_one(&mut *tx)
-                .await
-                .map_err(db)?;
         let size:Option<i64>=sqlx::query_scalar("SELECT CAST(length(r.archive) AS BIGINT) FROM revisions r JOIN workspaces w ON r.id=w.id
             WHERE w.id=$1 AND w.owner=$2 AND r.version=$3 AND r.sha=$4 AND encode(sha256(r.archive),'hex')=r.sha")
             .bind(source.to_string()).bind(&namespace).bind(spec.version).bind(&spec.sha256).fetch_optional(&mut *tx).await.map_err(db)?;
         let size = size.ok_or_else(|| not_found("saved version"))?;
-        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM workspaces WHERE owner=$1")
-            .bind(&namespace)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(db)?;
-        if used.saturating_add(size) > WORKSPACE_ARCHIVE_BUDGET || count >= 64 {
-            return Err(ApiError::new(
-                ErrorCode::QuotaExceeded,
-                "project archive limit reached",
-            ));
-        }
+        let template = crate::capacity::template_name(record)?;
+        crate::capacity::check_project(&mut tx, owner, &template, true, size as u64, 0).await?;
         let target_id = target.to_string();
         let inserted=sqlx::query("INSERT INTO workspaces(id,owner,name,record) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING")
             .bind(&target_id).bind(&namespace).bind(&spec.name).bind(record).execute(&mut *tx).await.map_err(db)?;

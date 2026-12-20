@@ -86,3 +86,25 @@ test("QEMU launch is pinned to the requested version and disk mode", async t=>{
   assert.deepEqual(await c.launchQemu(id,{desktop:true,persistence:"machine"},"same"),row);
   await assert.rejects(c.launchQemu(id,{persistence:"memory"},"same"),ProtocolError);
 });
+
+test("resource policies use the installation and exact revision", async t=>{
+  const installation=randomUUID();
+  const policy={global:{cpu_millis:4250},users:{},templates:{python:{sandboxes:0}}};
+  const server=createServer(async(req,res)=>{
+    assert.equal(req.url,"/tenant/v1/resource-policy");
+    if(req.method==="PUT"){
+      let text="";for await (const part of req)text+=part;
+      const change=JSON.parse(text);
+      assert.deepEqual(change.policy,policy);
+      assert.equal(change.expected_revision,2);
+    }
+    res.setHeader("content-type","application/json");
+    res.end(JSON.stringify({installation_id:installation,revision:req.method==="GET"?2:3,policy}));
+  });
+  await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
+  t.after(()=>server.close());
+  const c=new Client("http://127.0.0.1:"+server.address().port+"/tenant/","test-resource-policy");
+  assert.equal((await c.resourcePolicy()).revision,2);
+  assert.equal((await c.updateResourcePolicy(installation,2,policy)).revision,3);
+  await assert.rejects(c.updateResourcePolicy(randomUUID(),2,policy),ProtocolError);
+});

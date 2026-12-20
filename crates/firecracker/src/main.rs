@@ -9,6 +9,19 @@ struct Args {
 
 #[derive(Subcommand)]
 enum Action {
+    /// Calculate a native envelope. Does not inspect or change a running installation.
+    PlanCapacity {
+        #[arg(long)]
+        cpu_millis: u64,
+        #[arg(long)]
+        memory_mib: u64,
+        #[arg(long)]
+        free_mib: u64,
+        #[arg(long)]
+        rootfs_mib: u64,
+        #[arg(long)]
+        commands_only: bool,
+    },
     /// Foreground native installation service, independent of the API worker.
     Manage {
         #[arg(long)]
@@ -164,6 +177,23 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 #[tokio::main(flavor = "current_thread")]
 async fn run(action: Action) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     match action {
+        Action::PlanCapacity {
+            cpu_millis,
+            memory_mib,
+            free_mib,
+            rootfs_mib,
+            commands_only,
+        } => {
+            let data = goldenhoop_protocol::capacity::native_plan(
+                cpu_millis,
+                memory_mib,
+                free_mib,
+                rootfs_mib,
+                commands_only,
+            )
+            .ok_or("not enough unreserved CPU, memory or disk for one VM and a checkpoint")?;
+            println!("{data}");
+        }
         Action::Manage { config } => {
             #[cfg(target_os = "linux")]
             goldenhoop_firecracker::lifecycle::run_manager(config).await?;

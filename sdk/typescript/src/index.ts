@@ -79,7 +79,17 @@ export interface SandboxBinding {
 }
 export type SandboxAction = "restart"|"open"|"display"|"save"|"close"|"hibernate"|"resume"|"abandon"|"terminate"|"delete"|"discard";
 export type SandboxPreset = {id:Id;name:string;version:number;team:boolean;definition:LaunchSandbox};
-export type SandboxCatalog = {environments:{name:string;ready:boolean;desktop:boolean;hibernate:boolean;online_resize:boolean;qemu?:boolean;title?:string;os?:"linux"|"windows";managed?:boolean;machine?:boolean;profile?:string;image?:string}[];
+export type CapacityMetric = "sandboxes"|"cpu_millis"|"memory_mib"|"pids"|"workspaces"|"archive_mib"|"versions"|
+  "working_disks"|"snapshots"|"disk_mib"|"copies"|"workspace_mib"|"ttl_seconds"|"executions"|"presets"|
+  "connections"|"batch"|"warm_pools"|"warm_idle"|"viewers"|"jobs"|"artifacts"|"checkpoints"|"contexts"|
+  "code_runs"|"recipients"|"transfers"|"previews"|"native_templates"|"native_versions"|"revision_mib";
+export type CapacityLimits=Partial<Record<CapacityMetric,number>>;
+export type ResourcePolicy={global:CapacityLimits;users:Record<string,CapacityLimits>;templates:Record<string,CapacityLimits>};
+export type CapacityOffer={limits:CapacityLimits;remaining:CapacityLimits;fresh:boolean;revision:number;
+  defaults:{cpu_millis:number;memory_mib:number;pids:number;ttl_seconds:number};eligible_nodes:number|null;default_slots:number|null};
+export type ResourcePolicyReport={installation_id:Id;revision:number;policy:ResourcePolicy;automatic:CapacityLimits;
+  fresh:boolean;observation:Json|null;users:{id:Id;email:string;enabled:boolean}[];templates:{id:string;name:string}[]};
+export type SandboxCatalog = {desktop_capacity?:CapacityOffer;environments:{name:string;ready:boolean;capacity?:CapacityOffer;disk_capacity?:{working_disks:number;snapshots:number;unit_mib:number;available_mib:number;copies:number}|null;desktop:boolean;hibernate:boolean;online_resize:boolean;qemu?:boolean;title?:string;os?:"linux"|"windows";managed?:boolean;machine?:boolean;profile?:string;image?:string}[];
   can_create:boolean;can_network:boolean;service_connections:boolean;allowlist:string[];max_archive_bytes:number;history:number};
 export type SandboxItem = {binding:SandboxBinding;settings:Json;settings_revision:number;version:number;
   expires_at:string|null;workspace_mib:number|null;ready:boolean};
@@ -262,6 +272,18 @@ export class Client {
     }
   }
   /** Environment and network choices reflect the authenticated installation. */
+  async resourcePolicy(){
+    const value=await this.request<ResourcePolicyReport>("v1/resource-policy");
+    id(value.installation_id);
+    check(Number.isSafeInteger(value.revision)&&value.revision>=0&&!!value.policy,"Invalid policy response");
+    return value;
+  }
+  async updateResourcePolicy(installation:Id,expected:number,policy:ResourcePolicy){
+    check(Number.isSafeInteger(expected)&&expected>=0&&Number.isSafeInteger(expected+1),"Invalid policy revision");
+    const value=await this.request<ResourcePolicyReport>("v1/resource-policy","PUT",{installation_id:id(installation),expected_revision:expected,policy});
+    check(value.installation_id===installation&&value.revision===expected+1&&!!value.policy,"Unconfirmed resource policy");
+    return value;
+  }
   sandboxCatalog(){return this.request<SandboxCatalog>("v1/sandboxes/catalog");}
   async sandboxInventory(){
     const data=await this.request<{items:SandboxItem[]}>("v1/sandbox-inventory");
@@ -393,11 +415,11 @@ export class Client {
   }
   /** Observe the current tmpfs or request growth in MiB. Poll without a target until the node confirms it. */
   async developmentCapacity(workspace:Id,sandbox:Id,workspaceMiB?:number) {
-    if(workspaceMiB!==undefined)check(Number.isInteger(workspaceMiB)&&workspaceMiB>=1&&workspaceMiB<=4096,"Invalid workspace capacity");
+    if(workspaceMiB!==undefined)check(Number.isInteger(workspaceMiB)&&workspaceMiB>=1&&workspaceMiB<=262144,"Invalid workspace capacity");
     const state=await this.request<Wire.WorkspaceCapacity>("v1/dev-workspaces/"+id(workspace)+"/resize","POST",
       {sandbox_id:id(sandbox),workspace_mib:workspaceMiB});
     check(state.sandbox_id===sandbox && state.workspace_mib>0 && state.workspace_mib<=state.requested_mib &&
-      state.requested_mib<=state.maximum_mib && state.maximum_mib<=4096 &&
+      state.requested_mib<=state.maximum_mib && state.maximum_mib<=262144 &&
       (workspaceMiB===undefined||workspaceMiB===state.requested_mib),"Workspace measurement mismatch");
     return state;
   }
@@ -483,26 +505,26 @@ export class Client {
   quota() {return this.request<Wire.InstallationQuotaStatus|{aggregate:true;limits:Json;available:Json;used:Json}>("v1/quota");}
   activity(before?:string) {return this.request<{items:Wire.AuditRecord[];next_before:string|null}>("v1/activity"+(before?"?before="+encodeURIComponent(before):""));}
   async environmentBatch(name:string,replicas:number,key:string) {
-    check(/^[a-z0-9-]{1,64}$/.test(name) && Number.isInteger(replicas) && replicas>=1 && replicas<=16, "Invalid environment or replicas");
+    check(/^[a-z0-9-]{1,64}$/.test(name) && Number.isInteger(replicas) && replicas>=1 && replicas<=256, "Invalid environment or replicas");
     const batch=await this.#submit<Wire.SandboxBatch>("v1/environments/"+name+"/sandbox-batches","POST",{replicas},key);
     check(batch.members.length===replicas && batch.members.every(m=>m.sandbox.id===m.create_operation.resource_id),"Batch identity mismatch");
     return batch;
   }
   async environmentPool(name:string,replicas:number,key:string) {
-    check(/^[a-z0-9-]{1,64}$/.test(name) && Number.isInteger(replicas) && replicas>=1 && replicas<=8,"Invalid environment or replicas");
+    check(/^[a-z0-9-]{1,64}$/.test(name) && Number.isInteger(replicas) && replicas>=1 && replicas<=128,"Invalid environment or replicas");
     const pool=await this.#submit<Wire.SandboxPool>("v1/environments/"+name+"/sandbox-pools","POST",{replicas},key);
     check(pool.spec.idle_replicas===replicas,"Pool size mismatch");
     return pool;
   }
   createBatch(request:Wire.CreateSandboxBatch,key:string) {
-    return this.#submit<Wire.SandboxBatch>("v1/sandbox-batches","POST",request,key);
+    return this.#submit<Wire.SandboxBatch>(request.replicas>16?"v1/workbench/sandbox-batches":"v1/sandbox-batches","POST",request,key);
   }
   batches(after?:Id) {return this.request<Wire.SandboxBatchPage>(page("sandbox-batches",after));}
   batch(batch:Id) {return this.request<Wire.SandboxBatch>("v1/sandbox-batches/"+id(batch));}
   terminateBatch(batch:Id,key:string) {return this.#submit<Wire.SandboxBatch>("v1/sandbox-batches/"+id(batch),"DELETE",undefined,key);}
   pools(after?:Id) {return this.request<Wire.SandboxPoolPage>(page("sandbox-pools",after));}
   pool(pool:Id) {return this.request<Wire.SandboxPool>("v1/sandbox-pools/"+id(pool));}
-  createPool(request:Wire.CreateSandboxPool,key:string) {return this.#submit<Wire.SandboxPool>("v1/sandbox-pools","POST",request,key);}
+  createPool(request:Wire.CreateSandboxPool,key:string) {return this.#submit<Wire.SandboxPool>(request.idle_replicas>8?"v1/workbench/sandbox-pools":"v1/sandbox-pools","POST",request,key);}
   claimPool(pool:Id,key:string) {return this.#submit<Wire.SandboxPoolClaim>("v1/sandbox-pools/"+id(pool)+"/claims","POST",undefined,key);}
   retirePool(pool:Id,key:string) {return this.#submit<Wire.SandboxPool>("v1/sandbox-pools/"+id(pool),"DELETE",undefined,key);}
 

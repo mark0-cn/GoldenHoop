@@ -172,10 +172,15 @@ pub(crate) async fn router(
         member
             .profiles
             .extend([CONSOLE.to_string(), MANAGED.to_string()]);
-        registry.resume()?;
+        registry.set_copy_authority(store.clone())?;
+        registry.set_copy_budget(store.budget().await?)?;
         // External admission gets the published catalog only. The in-process
         // member above is separately fenced by workspace owner and lease.
         api = api.layer(axum::Extension(registry.clone()));
+    }
+    resource::start_observer(&store, &member, &hub).await?;
+    if let Some(registry) = &hub.qemu {
+        registry.resume()?;
     }
     let group = Unified {
         id,
@@ -197,6 +202,7 @@ pub(crate) async fn router(
         dev: Some(hub),
         live: None,
     });
+    development::reconcile_disks(&config).await?;
     let limit = Arc::new(Semaphore::new(256));
     Ok(downloads.fallback(move |req: Request<Body>| {
         let (group, api, config, limit) =
@@ -247,6 +253,30 @@ impl Unified {
         let parts: Vec<_> = path.trim_start_matches('/').split('/').collect();
         let get = req.method() == Method::GET;
         let post = req.method() == Method::POST;
+        // Keep the established endpoints and all their authorization and
+        // idempotency checks. Opt in explicitly to the wider workbench wire limits.
+        if post
+            && let [
+                "v1",
+                "workbench",
+                resource @ ("sandbox-batches" | "sandbox-pools"),
+            ] = parts.as_slice()
+        {
+            if req.uri().query().is_some() {
+                return Err(StatusCode::BAD_REQUEST);
+            }
+            *req.uri_mut() = Uri::from_static(if *resource == "sandbox-pools" {
+                "/v1/sandbox-pools"
+            } else {
+                "/v1/sandbox-batches"
+            });
+            req.extensions_mut()
+                .insert(goldenhoop_control::api::WorkbenchAdmission);
+            return Ok(api
+                .oneshot(req)
+                .await
+                .unwrap_or_else(|never| match never {}));
+        }
         let command = post
             && matches!(
                 parts.as_slice(),
@@ -273,7 +303,9 @@ impl Unified {
         let preview = post && matches!(parts.as_slice(), ["v1", "sandboxes", _, "preview"]);
         let rotate = post && matches!(parts.as_slice(), ["v1", "api-keys", _, "rotate"]);
         let images = matches!(parts.as_slice(), ["v1", "qemu", ..]);
-        let extension = images
+        let resource = matches!(parts.as_slice(), ["v1", "resource-policy", ..]);
+        let extension = resource
+            || images
             || agent_path
             || rotate
             || preview
@@ -307,6 +339,13 @@ impl Unified {
                 .any(|h| h.as_bytes() != self.id.to_string().as_bytes())
         {
             return Err(FORBIDDEN);
+        }
+        if resource {
+            if !self.authenticated(req.headers()) || req.uri().query().is_some() {
+                return Err(FORBIDDEN);
+            }
+            let hub = config.dev.as_ref().ok_or(UNAVAILABLE)?;
+            return Ok(self.resource_policy(hub, req, &parts[2..]).await);
         }
         if images {
             if !self.authenticated(req.headers()) || req.uri().query().is_some() {
@@ -450,7 +489,7 @@ impl Unified {
         }
         if private {
             let id = Uuid::parse_str(parts[2]).map_err(|_| FORBIDDEN)?;
-            if !get
+            if !(get || post)
                 || self.caller.as_ref().is_some_and(|k| {
                     !k.permissions.contains(&KeyPermission::Execute) || !k.resources.permits(id)
                 })
@@ -458,6 +497,44 @@ impl Unified {
                 return Err(FORBIDDEN);
             }
             self.members[0].get(&format!("/v1/sandboxes/{id}")).await?;
+            if post {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Permit {
+                    ttl: Option<i64>,
+                    release: Option<Uuid>,
+                }
+                let data = axum::body::to_bytes(req.into_body(), 1024)
+                    .await
+                    .map_err(|_| StatusCode::BAD_REQUEST)?;
+                let permit: Permit =
+                    serde_json::from_slice(&data).map_err(|_| StatusCode::BAD_REQUEST)?;
+                let ticket = match (permit.ttl, permit.release) {
+                    (Some(ttl), None) => {
+                        self.store()?
+                            .reserve_preview(id, ttl)
+                            .await
+                            .map_err(|e| match e.code {
+                                goldenhoop_protocol::ErrorCode::QuotaExceeded => {
+                                    StatusCode::TOO_MANY_REQUESTS
+                                }
+                                goldenhoop_protocol::ErrorCode::InvalidRequest => {
+                                    StatusCode::BAD_REQUEST
+                                }
+                                _ => UNAVAILABLE,
+                            })?
+                    }
+                    (None, Some(t)) => {
+                        self.store()?
+                            .release_preview(id, t)
+                            .await
+                            .map_err(|_| FORBIDDEN)?;
+                        None
+                    }
+                    _ => return Err(StatusCode::BAD_REQUEST),
+                };
+                return Ok(Json(ticket).into_response());
+            }
             return Ok(Json(self.caller).into_response());
         }
         if command {
@@ -490,6 +567,7 @@ impl Unified {
             "/healthz" => {
                 let mut health = self.inventory(config).await?;
                 health["shared_control"] = json!(true);
+                health["resource_policy"] = json!(1);
                 if let Some(revision) = option_env!("GOLDENHOOP_BUILD_REVISION") {
                     health["build_revision"] = json!(revision);
                 }
@@ -505,19 +583,26 @@ impl Unified {
                         .map(|p| &p.id)
                         .collect::<Vec<_>>()
                 );
-                health["instances"][0]["worker_ready"] = json!(
-                    self.members[0]
-                        .profiles
-                        .iter()
-                        .filter(|name| !goldenhoop_protocol::qemu::profile(name))
-                        .all(|name| {
-                            active.iter().any(|p| {
-                                p.id == *name
-                                    && p.availability
-                                        == goldenhoop_protocol::Availability::Available
-                            })
+                let missing_profiles = self.members[0]
+                    .profiles
+                    .iter()
+                    .filter(|id| {
+                        !active.iter().any(|p| {
+                            &p.id == *id
+                                && p.availability == goldenhoop_protocol::Availability::Available
                         })
-                );
+                    })
+                    .collect::<Vec<_>>();
+                health["profiles_missing"] = json!(missing_profiles);
+                health["worker_ready"] =
+                    json!(missing_profiles.is_empty() && !self.members[0].profiles.is_empty());
+                health["instances"][0]["worker_ready"] =
+                    json!(self.members[0].profiles.iter().all(|name| {
+                        active.iter().any(|p| {
+                            p.id == *name
+                                && p.availability == goldenhoop_protocol::Availability::Available
+                        })
+                    }));
                 Json(health).into_response()
             }
             "/v1/api-keys" => {
@@ -1022,6 +1107,36 @@ mod tests {
         let owner: Uuid = serde_json::from_value(id.clone()).unwrap();
         let other: Uuid = serde_json::from_value(other["user"]["id"].clone()).unwrap();
         disk_recipient_test(store, owner, other, token, viewer).await;
+        let extra = Uuid::new_v4();
+        let sha = "1".repeat(64);
+        let mut access = store.disk_access(extra, &sha).await.unwrap();
+        access.grants.push(goldenhoop_store::DiskGrant {
+            user_id: owner,
+            can_use: true,
+            can_snapshot: true,
+        });
+        store
+            .replace_disk_access(extra, &sha, access)
+            .await
+            .unwrap();
+        assert!(
+            store
+                .disk_grant(extra, &sha, owner)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        let path = format!("/v1/resource-policy/disabled/{owner}");
+        assert_eq!(
+            call(api, admin, Method::GET, &path, Value::Null).await.0,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            call(api, token, Method::GET, "/v1/resource-policy", Value::Null)
+                .await
+                .0,
+            FORBIDDEN
+        );
         let (_, new) = call(api, "", Method::POST, "/console/auth/login", credentials).await;
         let renewed = new["session"].as_str().unwrap();
         let (s, list) = call(
@@ -1045,6 +1160,46 @@ mod tests {
             .await
             .0,
             StatusCode::OK
+        );
+        assert!(
+            store
+                .disk_access(extra, &sha)
+                .await
+                .unwrap()
+                .grants
+                .is_empty()
+        );
+        let (status, resources) = call(api, admin, Method::GET, &path, Value::Null).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            resources["workspaces"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|w| w["id"] == pid && w.get("settings").is_none())
+        );
+        assert_eq!(
+            call(
+                api,
+                admin,
+                Method::POST,
+                "/console/auth/update",
+                json!({"id":id,"role":"developer","enabled":true})
+            )
+            .await
+            .0,
+            StatusCode::OK
+        );
+        assert!(
+            store
+                .disk_grant(extra, &sha, owner)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            call(api, admin, Method::GET, &path, Value::Null).await.0,
+            StatusCode::CONFLICT
         );
         for session in [token, renewed] {
             assert_eq!(
@@ -1294,6 +1449,164 @@ mod tests {
         }
     }
 
+    async fn test_resource_policy(api: &Router, store: &Store, admin: &str, guest: &str) {
+        use goldenhoop_protocol::capacity::Supply;
+        let path = "/v1/resource-policy";
+        assert_eq!(
+            call(api, guest, Method::GET, path, Value::Null).await.0,
+            FORBIDDEN
+        );
+        let now = chrono::Utc::now().timestamp();
+        store
+            .record_supply(
+                &Supply {
+                    nodes: 1,
+                    sampled_at: now,
+                    cpu_millis: 12000,
+                    memory_mib: 24000,
+                    observed_free_cpu: 12000,
+                    observed_free_memory_mib: 24000,
+                    pod_slots: 110,
+                    storage_known: true,
+                    free_mib: 1024 * 1024,
+                    ..Default::default()
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        let (s, view) = call(api, admin, Method::GET, path, Value::Null).await;
+        assert_eq!(s, StatusCode::OK, "{view}");
+        assert_eq!(view["automatic"]["cpu_millis"], 10000);
+        let input = json!({"installation_id":store.installation_id(),"expected_revision":view["revision"],
+            "policy":{"global":{"viewers":1},"users":{store.installation_id().to_string():{"workspaces":0}},"templates":{"python":{"sandboxes":0}}}});
+        let (s, after) = call(api, admin, Method::PUT, path, input.clone()).await;
+        assert_eq!(s, StatusCode::OK, "{after}");
+        assert_eq!(after["policy"], input["policy"]);
+        assert_eq!(
+            call(api, admin, Method::PUT, path, input.clone()).await.0,
+            StatusCode::OK
+        );
+        let mut stale = input.clone();
+        stale["policy"]["global"]["viewers"] = json!(2);
+        assert_eq!(
+            call(api, admin, Method::PUT, path, stale).await.0,
+            StatusCode::CONFLICT
+        );
+        let (_, catalog) = call(
+            api,
+            admin,
+            Method::GET,
+            "/v1/sandboxes/catalog",
+            Value::Null,
+        )
+        .await;
+        let py = catalog["environments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["name"] == "python")
+            .unwrap();
+        assert_eq!(py["capacity"]["remaining"]["sandboxes"], 0);
+        assert_eq!(py["capacity"]["remaining"]["workspaces"], 0);
+        let active = store.installation_quota().await.unwrap().used.sandboxes;
+        assert!(active >= 2);
+        let sid = Uuid::new_v4();
+        let mut dispatch = goldenhoop_store::disk_queue::Dispatch {
+            id: Uuid::new_v4(),
+            intent: Uuid::new_v4(),
+            actor: store.installation_id(),
+            project: sid,
+            phase: "queued".into(),
+            updated: now,
+            worker: None,
+            observed: None,
+            due: now,
+        };
+        store.record_disk_task(&dispatch, true).await.unwrap();
+        assert!(store.due_disks(now - 1, 8).await.unwrap().is_empty());
+        assert_eq!(store.due_disks(now, 8).await.unwrap(), [dispatch.clone()]);
+        dispatch.worker = Some(Uuid::new_v4());
+        dispatch.phase = "copying".into();
+        dispatch.observed = Some(now + 5);
+        store.record_disk_task(&dispatch, true).await.unwrap();
+        assert_eq!(
+            store
+                .disk_observations(store.installation_id())
+                .await
+                .unwrap(),
+            [dispatch.clone()]
+        );
+        assert!(store.disk_observations(sid).await.unwrap().is_empty());
+        let mut stale = dispatch.clone();
+        stale.intent = Uuid::new_v4();
+        assert!(store.record_disk_task(&stale, false).await.is_err());
+        dispatch.phase = "ready".into();
+        store.record_disk_task(&dispatch, false).await.unwrap();
+        assert!(store.due_disks(now + 60, 8).await.unwrap().is_empty());
+        let preview = store.reserve_preview(sid, 60).await.unwrap().unwrap();
+        assert!(
+            store
+                .release_preview(Uuid::new_v4(), preview)
+                .await
+                .is_err()
+        );
+        store.release_preview(sid, preview).await.unwrap();
+        assert_eq!(
+            store.capacity_usage().await.unwrap().installation.previews,
+            0
+        );
+        let viewer = store.reserve_viewer(sid).await.unwrap().unwrap();
+        assert_eq!(
+            store.reserve_viewer(Uuid::new_v4()).await.unwrap_err().code,
+            ErrorCode::QuotaExceeded
+        );
+        store.renew_viewer(viewer).await.unwrap();
+        store.release_viewer(viewer).await.unwrap();
+        assert!(store.renew_viewer(viewer).await.is_err());
+        assert!(store.reserve_viewer(sid).await.is_ok());
+        assert_eq!(
+            store.installation_quota().await.unwrap().used.sandboxes,
+            active
+        );
+        // Read a former small batch alongside a wider submission after the
+        // schema upgrade, and ensure the legacy endpoint is still bounded.
+        let mut sample = CreateSandbox::new(
+            "kubernetes-gvisor",
+            format!("example.org/agent@sha256:{}", "a".repeat(64)),
+        );
+        sample.resources = ResourceLimits {
+            cpu_millis: 250,
+            memory_bytes: 256 << 20,
+            pids: 64,
+        };
+        let raw = json!({"template":sample,"replicas":17});
+        assert_eq!(
+            call(api, admin, Method::POST, "/v1/sandbox-batches", raw.clone())
+                .await
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+        let (s, b) = call(
+            api,
+            admin,
+            Method::POST,
+            "/v1/workbench/sandbox-batches",
+            raw,
+        )
+        .await;
+        assert_eq!(s, StatusCode::ACCEPTED, "{b}");
+        assert_eq!(b["members"].as_array().unwrap().len(), 17);
+        assert_eq!(
+            store
+                .sandbox_batch(serde_json::from_value(b["id"].clone()).unwrap())
+                .await
+                .unwrap()
+                .members
+                .len(),
+            17
+        );
+    }
     #[tokio::test]
     #[ignore = "requires a disposable PostgreSQL database"]
     async fn single_authority_roundtrip() {
@@ -1606,6 +1919,7 @@ mod tests {
         // Both private disk cases admit pending sandbox records in this
         // disposable database, after the empty and restored quota assertions.
         account_isolation(&api, &admin, &store).await;
+        test_resource_policy(&api, &store, &admin, &key.token).await;
         store.close().await;
         node.close().await;
         kube.close().await;

@@ -22,6 +22,7 @@ struct BlobConfig {
 }
 #[derive(Clone)]
 pub struct Registry {
+    pub(super) copies: super::copies::Index,
     pub(super) cluster: Cluster,
     pub(super) blobs: BlobStore,
 }
@@ -161,6 +162,7 @@ impl Registry {
         let blobs = Self::initialize(&config)?;
         Ok(Self {
             cluster: Cluster::new(config)?,
+            copies: Default::default(),
             blobs,
         })
     }

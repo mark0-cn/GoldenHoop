@@ -13,14 +13,21 @@ use tokio::sync::OwnedSemaphorePermit;
 pub(super) mod resumable;
 
 const DIGEST: &str = "x-content-sha256";
-pub(super) const TRANSFER_SLOTS: usize = 8;
+/// The semaphore is an independent process backstop for buffers. Policy
+/// accounts for the shared installation, owner and template.
+pub(super) fn transfer_slots() -> usize {
+    std::thread::available_parallelism().map_or(8, |n| n.get().saturating_mul(4).clamp(8, 256))
+}
 
 struct Transfer {
     app: AppState,
     sandbox: Uuid,
     id: Uuid,
     active: bool,
-    slot: Option<OwnedSemaphorePermit>,
+    slot: Option<(
+        OwnedSemaphorePermit,
+        Option<goldenhoop_store::capacity::Transient>,
+    )>,
 }
 
 fn invalid(message: &'static str) -> ApiError {
@@ -42,19 +49,20 @@ fn valid_digest(value: &str) -> bool {
 }
 
 impl Transfer {
-    fn new(app: AppState, sandbox: Uuid) -> Result<Self, ApiError> {
+    async fn new(app: AppState, sandbox: Uuid) -> Result<Self, ApiError> {
         let slot = app.transfers.clone().try_acquire_owned().map_err(|_| {
             ApiError::new(
                 ErrorCode::QuotaExceeded,
                 "all workspace transfer slots are busy",
             )
         })?;
+        let quota = app.store.reserve_transfer(sandbox).await?;
         Ok(Self {
             app,
             sandbox,
             id: Uuid::new_v4(),
             active: true,
-            slot: Some(slot),
+            slot: Some((slot, quota)),
         })
     }
 
@@ -188,7 +196,7 @@ pub(super) async fn upload(
     if length.is_some_and(|n| n > WORKSPACE_FILE_LIMIT) {
         return Err(invalid("file exceeds 16 MiB transfer limit").into());
     }
-    let mut transfer = Transfer::new(app, sandbox)?;
+    let mut transfer = Transfer::new(app, sandbox).await?;
     if !matches!(
         transfer
             .control(FileTransfer::Upload {
@@ -310,7 +318,7 @@ pub(super) async fn download(
     if !(1..=WORKSPACE_FILE_LIMIT).contains(&max_bytes) {
         return Err(invalid("file read limit must be 1..16777216").into());
     }
-    let mut transfer = Transfer::new(app, sandbox)?;
+    let mut transfer = Transfer::new(app, sandbox).await?;
     let info = transfer
         .control(FileTransfer::Download {
             path: query.path,

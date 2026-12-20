@@ -19,6 +19,24 @@ async fn body<T: serde::de::DeserializeOwned>(r: Request<Body>) -> Result<T, Api
 #[serde(deny_unknown_fields)]
 struct Review {
     sha256: String,
+    confirmed_clean_sha256: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Distribution {
+    sha256: String,
+    revision: u64,
+    grants: Vec<goldenhoop_store::DiskGrant>,
+    confirmed_clean_sha256: Option<String>,
+}
+fn reviewed(sha: &str, claim: Option<&str>) -> Result<(), ApiError> {
+    if qemu::digest(sha) && claim == Some(sha) {
+        return Ok(());
+    }
+    Err(ApiError::new(
+        ErrorCode::Forbidden,
+        "Confirm that this exact version was cleared for distribution",
+    ))
 }
 async fn handle(
     vm: &Registry,
@@ -78,11 +96,30 @@ async fn handle(
                 return Ok(Json(access).into_response());
             }
             Method::PUT => {
-                let raw = axum::body::to_bytes(req.into_body(), 65536)
+                let raw = axum::body::to_bytes(req.into_body(), 1024 * 1024)
                     .await
                     .map_err(|_| bad())?;
-                let next = serde_json::from_slice(&raw).map_err(|_| bad())?;
-                store.replace_disk_access(id, sha, next).await?
+                let next: Distribution = serde_json::from_slice(&raw).map_err(|_| bad())?;
+                let before = store.disk_access(id, sha).await?;
+                let expands = next.grants.iter().any(|g| {
+                    !before.grants.iter().any(|v| {
+                        v.user_id == g.user_id && v.can_use && (!g.can_snapshot || v.can_snapshot)
+                    })
+                });
+                if expands && img.spec.os == qemu::Guest::Windows {
+                    reviewed(sha, next.confirmed_clean_sha256.as_deref())?;
+                }
+                store
+                    .replace_disk_access(
+                        id,
+                        sha,
+                        goldenhoop_store::DiskAccess {
+                            revision: next.revision,
+                            sha256: next.sha256,
+                            grants: next.grants,
+                        },
+                    )
+                    .await?
             }
             _ => return Err(bad()),
         };
@@ -127,6 +164,18 @@ async fn handle(
         }
         (Method::POST, [action @ ("publish" | "retire")]) => {
             let review: Review = body(req).await?;
+            if *action == "publish"
+                && vm
+                    .list()?
+                    .into_iter()
+                    .find(|i| i.id == id)
+                    .ok_or_else(bad)?
+                    .spec
+                    .os
+                    == qemu::Guest::Windows
+            {
+                reviewed(&review.sha256, review.confirmed_clean_sha256.as_deref())?;
+            }
             let list = store.disk_access(id, &review.sha256).await?;
             if !list.grants.is_empty() {
                 return Err(ApiError::new(
@@ -198,5 +247,16 @@ impl Unified {
         out.headers_mut()
             .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn clearance_cannot_be_reused_for_another_version() {
+        let digest = "a".repeat(64);
+        assert!(super::reviewed(&digest, None).is_err());
+        assert!(super::reviewed(&digest, Some(&"b".repeat(64))).is_err());
+        assert!(super::reviewed(&digest, Some(&digest)).is_ok());
     }
 }

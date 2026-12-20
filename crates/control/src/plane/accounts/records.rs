@@ -224,6 +224,14 @@ impl Accounts {
         let mut tx = self.write().await?;
         let mut a: Account = lookup(&mut tx, &user(req.id)).await?.ok_or_else(invalid)?;
         if a.role != req.role || a.enabled != req.enabled {
+            if (!req.enabled || req.role == Role::Viewer)
+                && Store::revoke_disk_assignments(&mut tx, a.id)
+                    .await
+                    .map_err(|_| unavailable())?
+                    > 0
+            {
+                event(&mut tx, "disk_grants_revoked", &a.email).await?;
+            }
             a.role = req.role;
             a.enabled = req.enabled;
             a.revision += 1;

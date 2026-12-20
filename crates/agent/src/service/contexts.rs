@@ -12,7 +12,6 @@ pub(super) struct Contexts {
     items: Mutex<HashMap<Uuid, Arc<Context>>>,
     slots: Mutex<[Option<Uuid>; 4]>,
     private: tempfile::TempDir,
-    runs: AtomicUsize,
 }
 impl Contexts {
     pub(super) fn new() -> std::io::Result<Self> {
@@ -25,7 +24,6 @@ impl Contexts {
             items: Mutex::new(HashMap::new()),
             slots: Mutex::new([None; 4]),
             private,
-            runs: AtomicUsize::new(0),
         })
     }
 }
@@ -46,8 +44,10 @@ pub(super) struct Context {
     background_truncated: AtomicBool,
 }
 pub(super) struct CodeJob {
-    spec: CodeRunSpec,
-    encoded_spec: Vec<u8>,
+    code: Mutex<Option<String>>,
+    timeout: u64,
+    max_output: u64,
+    encoded_spec: [u8; 32],
     pub(super) record: Mutex<CodeRun>,
     output_bytes: AtomicU64,
     truncated: AtomicBool,
@@ -103,12 +103,6 @@ impl Agent {
             }
             return Ok(AgentResponse::CodeContext(
                 context.record.lock().await.clone(),
-            ));
-        }
-        if items.len() >= 16 {
-            return Err(ApiError::new(
-                ErrorCode::QuotaExceeded,
-                "context history limit reached",
             ));
         }
         let mut slots = self.contexts.slots.lock().await;
@@ -188,7 +182,9 @@ impl Agent {
             ));
         }
         let context = self.context(context_id).await?;
-        let encoded_spec = serde_json::to_vec(&spec).map_err(internal)?;
+        use sha2::{Digest, Sha256};
+        let encoded_spec: [u8; 32] =
+            Sha256::digest(serde_json::to_vec(&spec).map_err(internal)?).into();
         let mut jobs = context.jobs.lock().await;
         if let Some(job) = jobs.get(&id) {
             if job.encoded_spec != encoded_spec {
@@ -210,21 +206,9 @@ impl Agent {
                 "code context is not accepting runs",
             ));
         }
-        if jobs.len() >= 64 {
-            return Err(ApiError::new(
-                ErrorCode::QuotaExceeded,
-                "context run history limit reached",
-            ));
-        }
         let permit = context.input.try_reserve().map_err(|_| {
             ApiError::new(ErrorCode::QuotaExceeded, "context queue is full or closed")
         })?;
-        if !reserve(&self.contexts.runs, 1, 128) {
-            return Err(ApiError::new(
-                ErrorCode::QuotaExceeded,
-                "sandbox code-run history limit reached",
-            ));
-        }
         let record = CodeRun {
             id,
             context_id,
@@ -238,7 +222,9 @@ impl Agent {
             reason: None,
         };
         let job = Arc::new(CodeJob {
-            spec,
+            code: Mutex::new(Some(spec.code)),
+            timeout: spec.timeout_seconds,
+            max_output: spec.max_output_bytes,
             encoded_spec,
             record: Mutex::new(record.clone()),
             output_bytes: AtomicU64::new(0),
@@ -323,6 +309,7 @@ impl Agent {
         if record.finished_at.is_some() {
             return;
         }
+        job.code.lock().await.take();
         let mut value = record.clone();
         value.state = state;
         value.finished_at = Some(Utc::now());
@@ -384,7 +371,7 @@ impl Agent {
         let data = json!({"parent_id":message.parent_id(),"message_id":message.message_id(),"late":active.is_none(),"content":message.content()});
         let size = data.to_string().len() as u64;
         let (budget, limit, truncated) = match active {
-            Some(job) => (&job.output_bytes, job.spec.max_output_bytes, &job.truncated),
+            Some(job) => (&job.output_bytes, job.max_output, &job.truncated),
             None => (
                 &context.background_bytes,
                 1024 * 1024,
@@ -414,10 +401,16 @@ impl Agent {
     ) -> Result<String, Stop> {
         let id = job.record.lock().await.id;
         let parent = id.to_string();
-        let deadline = Instant::now() + Duration::from_secs(job.spec.timeout_seconds);
+        let code = job
+            .code
+            .lock()
+            .await
+            .take()
+            .ok_or_else(|| Stop::failed("code run already submitted".into()))?;
+        let deadline = Instant::now() + Duration::from_secs(job.timeout);
         let send = tokio::select! { biased;
             _ = context.close.cancelled() => return Err(Stop::closed()),
-            value = tokio::time::timeout_at(deadline.min(Instant::now()+Duration::from_secs(5)), peer.execute(id, &job.spec.code)) => value,
+            value = tokio::time::timeout_at(deadline.min(Instant::now()+Duration::from_secs(5)), peer.execute(id, &code)) => value,
         };
         match send {
             Ok(Ok(())) => {}
