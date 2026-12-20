@@ -160,6 +160,6 @@ pub fn routes() -> Router {
         )
         .route(
             "/console/provision.js",
-            get(move || async move { asset(javascript, include_str!("desktop_provision.js")) }),
+            get(move || async move { asset(javascript, super::desktop_viewer::PROVISION_JS) }),
         )
 }

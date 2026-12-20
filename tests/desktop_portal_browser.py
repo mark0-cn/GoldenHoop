@@ -337,6 +337,13 @@ def inventory_flows(page, server_url, token):
     assert "private" not in text and "#skill" not in text and token not in text
 
 
+def provision_asset(assets):
+    """Mirror the common desktop asset served by both portal routes."""
+    first_view = (assets / "desktop_first_view.sh").read_bytes()
+    assert b"`" not in first_view and b"${" not in first_view
+    return b"const firstView = String.raw`" + first_view + b"`;\n" + (assets / "desktop_provision.js").read_bytes()
+
+
 def console_states(browser, assets, server_url, token):
     """Exercise the same Cloud desktops route on cluster, starting and ready instances."""
     from playwright.sync_api import expect
@@ -372,6 +379,8 @@ def console_states(browser, assets, server_url, token):
         if url.path.startswith("/console/"):
             path = assets / files[url.path[len("/console/"):]]
             mime = {".js": "text/javascript", ".css": "text/css", ".html": "text/html"}[path.suffix]
+            if path.name == "desktop_provision.js":
+                return route.fulfill(body=provision_asset(assets), content_type=mime)
             if path.name == "console.css":
                 return route.fulfill(body=path.read_bytes()+b"\n"+(assets/"console_workbench.css").read_bytes(),content_type=mime)
             return route.fulfill(path=path, content_type=mime + "; charset=utf-8")
@@ -495,7 +504,7 @@ def exercise(channel):
         def do_GET(self):
             f = self.path.removeprefix("/desktop/")
             if self.path == "/desktop/provision.js":
-                return self.reply((assets / "desktop_provision.js").read_bytes(), mime="application/javascript")
+                return self.reply(provision_asset(assets), mime="application/javascript")
             if self.path.startswith("/desktop/") and f in static:
                 ext, mime = static[f]
                 return self.reply((assets / ("desktop_portal." + ext)).read_bytes(), mime=mime)

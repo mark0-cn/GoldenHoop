@@ -13,18 +13,7 @@ const HELPER: &str = "/usr/local/bin/goldenhoop-desktop";
 // This pinned image starts a pristine probe editor. Touch it only during
 // first enrollment, before an untrusted command or viewer has access.
 const PROBE_IMAGE: &str = "sha256:8b08ed14c67b290f2dc83d4c1a24affa61feb9815cf3bb6269874cbb468cb6b3";
-const FIRST_VIEW: &str = r#"export DISPLAY=:1 XAUTHORITY=/tmp/goldenhoop-desktop/Xauthority
-for n in $(seq 1 250); do
-  if test -S /tmp/goldenhoop-desktop/applications.sock; then
-    windows=$(xdotool search --onlyvisible --class '^Mousepad$' || true)
-    if [ "$(printf '%s' "$windows"|wc -w)" -eq 1 ] && [ "$(xdotool getwindowname "$windows")" = "Untitled 1 - Mousepad" ]; then
-      xdotool windowminimize --sync "$windows"
-    fi
-    exit 0
-  fi
-  sleep 0.1
-done
-exit 1"#;
+const FIRST_VIEW: &str = include_str!("../../api/desktop_first_view.sh");
 
 impl Unified {
     pub(super) fn check_display(&self, config: &Config, s: &Settings) -> Result<(), Fault> {
@@ -183,7 +172,11 @@ impl Unified {
             exec.id
         };
         let deadline = Instant::now() + Duration::from_secs(90);
-        let mut first_view = memory && member.images.get(MEMORY).is_some_and(|v| v == PROBE_IMAGE);
+        let mut first_view = memory
+            && w.generation == 1
+            && !w.ready
+            && w.startup_execution.is_none()
+            && member.images.get(MEMORY).is_some_and(|v| v == PROBE_IMAGE);
         loop {
             let execution: Execution = member
                 .exchange(Method::GET, &format!("/v1/executions/{id}"), None)
