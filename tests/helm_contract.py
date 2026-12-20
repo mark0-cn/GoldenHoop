@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 import subprocess
+import sys
 
 import yaml
 
@@ -65,7 +66,9 @@ def main():
     shared += ["--set", "replicas=1"]
     for invalid in ("shared.nodeAddress=10.1.2.999", "shared.nodeAddress=1.2.3.4",
                     "shared.nodeTLSName=invalid:9999", "shared.desktopImage=latest",
-                    "shared.operatorSecret=", "shared.s3Service=evil.invalid inject"):
+                    "shared.operatorSecret=", "shared.s3Service=evil.invalid inject",
+                    "shared.registryClaim=../external", "shared.operatorSecret=goldenhoop-api",
+                    "shared.nodeTLSName=postgres.data.svc", "shared.nodeName=node..invalid"):
         render(*shared, "--set-string", invalid, valid=False)
     for enable_qemu in (False, True):
         opts = ["--set-string", "shared.registryClaim=registry"] if enable_qemu else []
@@ -93,6 +96,11 @@ def main():
         op = objects["Deployment", "trial-gh-operator"]["spec"]["template"]["spec"]
         assert op["automountServiceAccountToken"] is False
         assert [v["secret"]["secretName"] for v in op["volumes"]] == ["operator"]
+    alternate = render(*shared, "--set-string", "shared.nodeAddress=10.1.2.4")
+    checksum = "checksum/gateway"
+    assert alternate["Deployment", "trial-gh"]["spec"]["template"]["metadata"]["annotations"][checksum] != (
+        spec["template"]["metadata"]["annotations"][checksum])
+    subprocess.run([sys.executable, "-B", str(ROOT / "tests/helm_shared_tools.py")], check=True, timeout=30)
     monitoring = ROOT / "packaging/monitoring"
     alerts = yaml.safe_load((monitoring / "alerts.yaml").read_text())
     rules = alerts["groups"][0]["rules"]

@@ -246,7 +246,7 @@ gVisor/Kata 要以安装专用的身份启动 operator，并在执行节点运�
 
 在「运行概览」调整一次配额即可。普通沙箱、开发沙箱、云电脑和闲置预热实例共用上限。终止后要等资源回收完成才归还名额。桌面还受 KVM 节点实际容量限制。桌面休眠记录保留在 PostgreSQL，磁盘和内存快照仍依赖原节点存储。数据库备份无法代替快照备份。
 
-这个模式使用一个 API 和两个同机执行进程。每种执行角色同时只有一个活动进程。进程失联后，另一类任务继续使用自己的执行器。管理员可检查 `/healthz` 中的 `shared_control`、`profiles_ready` 和 `/v1/quota` 中的安装 ID。两项运行环境都就绪时应看到 `kubernetes-gvisor` 和 `local-firecracker`。后者是桌面执行器的内部标识，仍须通过 Kubernetes 调度检查。
+向导会在同一台主机上启动一个 API 和两个执行进程。要把 API、Kubernetes worker 和 Operator 放到集群中运行，同时保留桌面调度，请按[单节点统一工作台](helm.zh-CN.md#单节点统一工作台)操作。每种执行角色同时只有一个活动进程。进程失联后，另一类任务继续使用自己的执行器。管理员可检查 `/healthz` 中的 `shared_control`、`profiles_ready` 和 `/v1/quota` 中的安装 ID。两项运行环境都就绪时应看到 `kubernetes-gvisor` 和 `local-firecracker`。后者是桌面执行器的内部标识，仍须通过 Kubernetes 调度检查。
 
 **已有安装**请先验证备份并排空任务。原独立桌面和网关的 SQLite 记录不会自动导入，原密钥也不会扩大权限。不要将旧安装的 ID 直接改成新 ID。首次以分角色模式运行后，数据库会拒绝旧式独占 Worker。回退需要恢复切换前相互匹配的服务、元数据和节点存储。
 

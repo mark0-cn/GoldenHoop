@@ -1,11 +1,16 @@
 {{- $name := printf "%s-gh" .Release.Name -}}
 {{- $shared := .Values.shared.enabled -}}
 {{- if $shared -}}
+{{- if gt (len .Release.Name) 44 }}{{ fail "shared release name exceeds 44 characters" }}{{ end -}}
 {{- if ne (int .Values.replicas) 1 }}{{ fail "shared control requires one replica and Recreate" }}{{ end -}}
 {{- if not (regexMatch "^sha256:[a-f0-9]{64}$" .Values.shared.desktopImage) }}{{ fail "pin shared.desktopImage to the approved desktop digest" }}{{ end -}}
 {{- if not (regexMatch "^[a-f0-9]{40}$" .Values.shared.build) }}{{ fail "set shared.build to the verified source revision" }}{{ end -}}
-{{- range $n := list .Values.shared.nodeName .Values.shared.operatorSecret -}}
-{{- if not (regexMatch "^[a-z0-9]([.a-z0-9-]*[a-z0-9])?$" $n) }}{{ fail "provide the shared node and operator Secret" }}{{ end -}}
+{{- $secrets := list .Values.apiSecret .Values.workerSecret .Values.storageSecret .Values.tlsSecret .Values.shared.operatorSecret -}}
+{{- if ne (len (uniq $secrets)) 5 }}{{ fail "shared roles must use separate Secrets" }}{{ end -}}
+{{- $names := append $secrets .Values.shared.nodeName -}}
+{{- if .Values.shared.registryClaim }}{{ $names = append $names .Values.shared.registryClaim }}{{ end -}}
+{{- range $n := $names -}}
+{{- if or (gt (len $n) 253) (not (regexMatch "^[a-z0-9]([a-z0-9-]*[a-z0-9])?([.][a-z0-9]([a-z0-9-]*[a-z0-9])?)*$" $n)) }}{{ fail "invalid shared node, Secret or claim name" }}{{ end -}}
 {{- end -}}
 {{- end -}}
 {{- $image := required "Set image to the digest-pinned Kubernetes control image" .Values.image -}}
@@ -50,7 +55,7 @@ spec:
       labels:
         app.kubernetes.io/instance: {{ $name }}
       annotations:
-        checksum/gateway: {{ include (print $.Template.BasePath "/gateway.yaml") . | sha256sum }}
+        checksum/gateway: {{ include (print $.Template.BasePath (ternary "/shared.yaml" "/gateway.yaml" $shared)) . | sha256sum }}
     spec:
       automountServiceAccountToken: false
       {{- if .Values.observeNodes }}

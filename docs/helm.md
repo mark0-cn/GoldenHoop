@@ -2,6 +2,10 @@
 
 [简体中文](helm.zh-CN.md)
 
+If your projects need desktops or the QEMU provider, use the [shared workbench](#shared-workbench-on-one-kvm-node). The default chart below serves command workloads and disables the desktop endpoint.
+
+## Command workloads with standby workers
+
 Use the [Kubernetes installation guide](kubernetes-installation.md) to prepare
 the dedicated workload namespace, approved runtime, node routes, operator,
 PostgreSQL metadata and allocation journal, and S3 store. Use a separate
@@ -77,3 +81,91 @@ interrupts the node's authenticated route during a running command. The
 receipt binds the chart digest, the old and new control Pods, the original
 workload Pod, the original execution and confirmed CRI collection. This
 drill covers a temporary loss of the node route with the underlying Pod intact.
+
+## Shared workbench on one KVM node
+
+Choose this mode for a single project list, sign-in and quota across development environments and resumable desktops. The API and Kubernetes worker share **one** Pod. A second Deployment runs the operator. The node router, desktop worker, Firecracker manager and public HTTPS entry stay on the node. Replacing the Pod briefly interrupts requests. It cannot fail over to a second machine.
+
+### Prepare the existing installation
+
+1. Start with the [scheduled sandbox and desktop installation](kubernetes-installation.md#share-one-control-plane-across-sandboxes-and-desktops). Verify the installation ID, node name and UID, desktop digest, workload namespace, private IPv4 address and Kubernetes API address. Check KVM, systemd 254+, cgroup v2 and a working reservation. The offline helper below expects the installer’s default loopback ports, one approved gVisor node and dedicated PostgreSQL and S3. An external database or a multi-node pool requires its own reviewed routing.
+2. Preserve the same project IDs, service credential key and access grants. Back up PostgreSQL, the allocation journal, object data, registry, node disks, memory checkpoints, K3s data and matching keys. Restore an isolated copy before the switch. A node-bound registry requires a private writable claim on the selected node. Check its capacity separately from the VM disks. Only enable whole-machine retention after a successful CSI clone test.
+3. Use the same reviewed revision for both executables and the chart. On a trusted Linux amd64 builder with a merged `/usr` tree, binutils, CA certificates and the supported Rust toolchain, run the commands below. Use an empty, private working directory outside the checkout for the output.
+
+```bash
+export GOLDENHOOP_BUILD_REVISION="$(git rev-parse HEAD)"
+cargo build --release --locked -p goldenhoop-control --bin goldenhoopd --features kubernetes
+cargo build --release --locked -p goldenhoop-kubernetes --bin goldenhoop-kube-operator --features runtime
+```
+
+Place those two binaries, `haproxy`, `viewer.json` and the published `goldenhoop-<platform>-<sha256>[.exe]` clients listed in `control.json` in `$INPUT`. Supply the approved `SHA256SUMS` with two spaces between the digest and each basename. Never use a directory containing installation keys as the build context. Keep the builder’s system packages pinned. The relay needs HAProxy with TLS, DNS and health-check support.
+
+```bash
+python3 packaging/helm/build_shared_images.py --input "$INPUT" --output "$WORK/images" \
+  --revision "$GOLDENHOOP_BUILD_REVISION" --repository "$REGISTRY/goldenhoop"
+```
+
+Import `control.tar` and `transport.tar` into the node’s Kubernetes containerd namespace or publish them to the reviewed registry. Verify the manifest digests against `images.json`. Check pull access in **both** namespaces. Set `PROXY_IMAGE` to `proxyImage` from this file.
+
+### Prepare the links and role credentials
+
+Run as the installer owner on the original node, with Python 3.10+, PyYAML and `umask 077`. Set `WORK` to an absolute directory with mode 0700. Use absolute input paths under `PRIVATE_ROOT`. `OPERATOR_CONFIG` is the scoped reservation kubeconfig. Never give workloads or the operator an administrator kubeconfig. The examples use release `lab` and namespaces `control` and `data`. Match `DATA_INSTANCE` to the existing storage Pods’ `app.kubernetes.io/instance` label. Confirm the names `postgres` and `s3` select the intended Pods.
+
+```bash
+python3 packaging/helm/project_shared.py --private-root "$PRIVATE_ROOT" \
+  --service "$SERVICE" --exit-routes "$EXIT_ROUTES" --operator-kubeconfig "$OPERATOR_CONFIG" \
+  --installation "$INSTALLATION_ID" --api-server "$APISERVER" --node-name "$NODE" \
+  --node-uid "$NODE_UID" --node-address "$NODE_IP" --output "$WORK/roles"
+python3 packaging/helm/render_transport.py --release lab --control-namespace control \
+  --data-namespace data --data-instance "$DATA_INSTANCE" --node-address "$NODE_IP" \
+  --dns "$CLUSTER_DNS_IP" --proxy-image "$PROXY_IMAGE" --output "$WORK/links"
+```
+
+Both tools prepare files offline. Review the output privately. Use a new versioned Secret name whenever an input changes. The Pod copies configuration into private memory on startup.
+
+| Destination | Required inputs |
+| --- | --- |
+| Control namespace | One Secret per directory in `roles`. Set `apiSecret`, `workerSecret`, `storageSecret` and `shared.operatorSecret` to the respective names. Use `observeNodes=false` without a verified observer identity. |
+| `tlsSecret` in control | `server.pem`, `ingress-ca.crt`, `desktop-ca.crt`, `desktop-client.pem`, `storage-ca.crt` and `storage-client.pem`. |
+| `postgres-private-tls` and `s3-private-tls` in data | Each needs its own `server.pem`, `storage-ca.crt` and `link.cfg` from the corresponding generated `.cfg` file. |
+| Node service | `host.cfg` and six systemd credentials. Use `WorkingDirectory=%d` with `ingress-ca.crt`, `ingress-client.pem`, `desktop-ca.crt`, `desktop.pem`, `storage-ca.crt` and `host-storage-client.pem`. |
+
+Use separate trust roots for ingress, desktop and storage. Each PEM contains its certificate chain and private key. Match server DNS SANs to `names.json`, including the custom cluster suffix if set. Keep CA keys outside the Pods. Validate each config with `haproxy -c` in its actual mount layout. Require client certificates and verify that an unauthenticated connection fails. The PostgreSQL and S3 clients retain their loopback URLs. HAProxy verifies the remote certificate and DNS name on each cross-Pod link.
+
+### Cut over and verify
+
+1. Review `transport.json` and the two strategic merge patches. Validate with server dry-run. Apply the private Services and NetworkPolicies, then patch each existing StatefulSet with `kubectl -n data patch statefulset NAME --type=strategic --patch-file FILE`. Wait for each rollout. Verify its PVC identity and the database or S3 health. Check existing policies for broader ingress. Never expose the raw storage ports to workloads.
+2. Drain requests, confirm zero pending allocations and stop the original API, both workers, operator and storage port forwards. Retain their configuration. Bind the authenticated node route to `$NODE_IP:18443`. Limit it and the desktop link on 18444 to the trusted paths. Run the unprivileged host HAProxy with the reviewed `host.cfg`. It serves local clients on 17893, 17432 and 17900. Start the node worker with the same placement, Firecracker manager and storage configuration, adding `worker --shared-worker --runtime firecracker --desktop-rpc-port 17894` to the corresponding daemon options. Never start a second desktop owner.
+3. Prepare `$WORK/values.yaml` with the following fields. Use actual digest and ID values. Set `shared.registryClaim` only for a configured QEMU provider. Preserve its registry under `/registry/data`. Use a separate claim from PostgreSQL and S3.
+
+```yaml
+image: "<control repository>@sha256:<digest>"
+proxyImage: "<transport repository>@sha256:<digest>"
+replicas: 1
+apiSecret: lab-api-v1
+workerSecret: lab-worker-v1
+storageSecret: lab-s3-v1
+tlsSecret: lab-transport-v1
+shared:
+  enabled: true
+  build: "<40 lowercase hex characters from GOLDENHOOP_BUILD_REVISION>"
+  operatorSecret: lab-operator-v1
+  nodeName: "<registered hostname label>"
+  nodeUID: "<registered Kubernetes node UID>"
+  nodeAddress: "<private IPv4>"
+  desktopImage: "sha256:<approved rootfs digest>"
+  nodeTLSName: desktop.gh.internal
+  postgresService: postgres-private.data.svc.cluster.local
+  s3Service: s3-private.data.svc.cluster.local
+  registryClaim: ""
+```
+
+```bash
+helm upgrade --install lab packaging/helm/goldenhoop -n control -f "$WORK/values.yaml" --wait --timeout 15m
+kubectl -n control rollout status deployment/lab-gh
+kubectl -n control rollout status deployment/lab-gh-operator
+```
+
+Verify the original installation ID, `shared_control`, `build_revision` and ready profiles via the authenticated API. Reconnect from the original HTTPS address. Test a disposable project, version restore, desktop sleep and wake, browser preview and resource collection. Recycle the control Pod while idle and repeat a request. A brief 503 is expected until the local worker registration matches the database. Resume requests only after all checks pass. Keep versioned node settings and an encrypted recovery copy of credentials. Remove temporary plaintext projections.
+
+**Rollback** first stops ingress and both new Deployments. Confirm the old owner can safely claim the same state. Restore the original node route, data connections, operator and API with matching service enablement. When writes have occurred, reconcile them or recover a consistent backup in isolation before switching. Helm rollback alone cannot restore externally managed certificates, database rows, PVCs or node disks.

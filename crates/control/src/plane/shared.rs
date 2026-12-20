@@ -94,19 +94,6 @@ fn validate_build(embedded: Option<&str>, expected: Option<&str>) -> Result<(), 
     Ok(())
 }
 
-#[cfg(test)]
-mod deployment_tests {
-    #[test]
-    fn only_an_exact_revision_activates_a_pinned_control() {
-        let id = "a".repeat(40);
-        assert!(super::validate_build(None, None).is_ok());
-        assert!(super::validate_build(Some(&id), Some(&id)).is_ok());
-        assert!(super::validate_build(None, Some(&id)).is_err());
-        assert!(super::validate_build(Some(&id), Some(&"b".repeat(40))).is_err());
-        assert!(super::validate_build(Some("main"), Some("main")).is_err());
-    }
-}
-
 pub(crate) async fn router(
     api: Router,
     store: goldenhoop_store::Store,
@@ -585,6 +572,16 @@ pub(crate) async fn preview(
 }
 #[cfg(all(test, feature = "kubernetes"))]
 mod tests {
+    #[test]
+    fn only_an_exact_revision_activates_a_pinned_control() {
+        let id = "a".repeat(40);
+        assert!(super::validate_build(None, None).is_ok());
+        assert!(super::validate_build(Some(&id), Some(&id)).is_ok());
+        assert!(super::validate_build(None, Some(&id)).is_err());
+        assert!(super::validate_build(Some(&id), Some(&"b".repeat(40))).is_err());
+        assert!(super::validate_build(Some("main"), Some("main")).is_err());
+    }
+
     use super::*;
     use goldenhoop_protocol::*;
     use goldenhoop_store::{Store, WorkerRegistration, WorkerRole};

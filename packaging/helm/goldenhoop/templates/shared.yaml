@@ -6,7 +6,7 @@
 {{- fail "shared transport requires explicit DNS names without ports" -}}
 {{- end -}}
 {{- end -}}
-{{- if eq $s.postgresService $s.s3Service }}{{ fail "dedicate a private service to each data backend" }}{{ end -}}
+{{- if ne (len (uniq (list $s.postgresService $s.s3Service $s.nodeTLSName))) 3 }}{{ fail "provide distinct private names for each backend" }}{{ end -}}
 {{- if not (regexMatch "^(10[.][0-9]+|172[.](1[6-9]|2[0-9]|3[01])|192[.]168)[.][0-9]+[.][0-9]+$" $s.nodeAddress) }}{{ fail "shared.nodeAddress must be a private IPv4 address" }}{{ end -}}
 {{- range $part := splitList "." $s.nodeAddress -}}
 {{- if or (gt (len $part) 3) (gt (atoi $part) 255) (regexMatch "^0." $part) }}{{ fail "invalid node address" }}{{ end -}}
