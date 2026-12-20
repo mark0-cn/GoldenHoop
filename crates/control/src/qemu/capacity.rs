@@ -34,6 +34,20 @@ fn remaining(image: &Image) -> u64 {
 }
 
 impl Registry {
+    pub(super) fn layer_limit(&self, image: &Image) -> u64 {
+        image
+            .virtual_bytes
+            .unwrap_or_else(|| self.max_disk_size())
+            .div_ceil(GIB)
+            .saturating_mul(GIB)
+    }
+    fn growth_budget(&self, images: &[Image]) -> Result<u64> {
+        let counts = self.layer_counts(images)?;
+        Ok(images.iter().fold(0u64, |total, image| {
+            let count = counts.get(&image.id).copied().unwrap_or_default();
+            total.saturating_add(count.saturating_mul(self.layer_limit(image)))
+        }))
+    }
     /// Count whole file reservations, including uploads paused between parts.
     pub fn staging_usage(images: &[Image]) -> u64 {
         images
@@ -49,11 +63,11 @@ impl Registry {
         };
         let free = fs2::available_space(self.root()).map_err(io)?;
         Ok(Some(
-            images
-                .iter()
-                .fold(free.saturating_sub(reserve * GIB), |n, i| {
-                    n.saturating_sub(remaining(i))
-                }),
+            images.iter().fold(
+                free.saturating_sub(reserve * GIB)
+                    .saturating_sub(self.growth_budget(images)?),
+                |n, i| n.saturating_sub(remaining(i)),
+            ),
         ))
     }
     pub(super) fn check_free(&self, image: &Image, existing: &[Image]) -> Result<()> {
@@ -81,6 +95,47 @@ impl Registry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reserve_overlay_growth_per_live_run_without_counting_retained_or_released_disks() {
+        let (_dir, registry) = crate::qemu::tests::isolated();
+        let image_id = Uuid::new_v4();
+        let image = Image {
+            id: image_id,
+            phase: Phase::Published,
+            spec: Import {
+                name: "gold".into(),
+                format: Format::Raw,
+                os: Guest::Windows,
+                firmware: Firmware::Bios,
+                bus: Bus::Sata,
+                managed: false,
+                bytes: GIB,
+                sha256: None,
+            },
+            virtual_bytes: Some(40 * GIB),
+            received: GIB,
+            sha256: Some("a".repeat(64)),
+            created_at: chrono::Utc::now(),
+            detail: None,
+        };
+        for i in 0..4 {
+            let id = Uuid::new_v4();
+            let binding = json!({"id":id,"intent":Uuid::new_v4(),"image":image.reference().unwrap(),
+                "profile":image.profile(),"vmi":Uuid::new_v4(),"released":i==2,
+                "disk":if i==3{Some((Uuid::new_v4(),Uuid::new_v4()))}else{None}});
+            super::super::registry::atomic(
+                &registry.root().join(format!("run-{id}.json")),
+                &binding,
+            )
+            .unwrap();
+        }
+        let versions = vec![image];
+        assert_eq!(registry.layer_counts(&versions).unwrap()[&image_id], 2);
+        assert_eq!(registry.growth_budget(&versions).unwrap(), 80 * GIB);
+        assert_eq!(registry.local_budget(&versions).unwrap(), None);
+        assert!(registry.layer_counts(&[]).is_err());
+    }
     #[test]
     fn storage_budget_counts_only_remaining_transfer_and_rounds_up_disk() {
         assert_eq!(allocation(10 * GIB, 40 * GIB, 0), 60 * GIB);

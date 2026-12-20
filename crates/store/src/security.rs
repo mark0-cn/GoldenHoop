@@ -1,5 +1,47 @@
 use super::*;
 mod agents;
+
+// Browser sessions persist an empty set, never an installation-wide grant.
+// Resolve current runs at authorization time, including a desktop's original
+// ticket anchor and its latest generation. A missing binding grants nothing.
+pub(crate) async fn browser_scope(
+    conn: &mut sqlx::AnyConnection,
+    key: &mut ApiKey,
+) -> Result<(), ApiError> {
+    let KeyResources::Sandboxes(ids) = &mut key.resources else {
+        return Ok(());
+    };
+    if !ids.is_empty() {
+        return Ok(());
+    }
+    let owner: Option<String> = sqlx::query_scalar("SELECT value FROM meta WHERE key=$1")
+        .bind(format!("browser-session-v1.{}", key.id))
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(db)?;
+    let Some(owner) = owner else { return Ok(()) };
+    let rows: Vec<String> = sqlx::query_scalar(
+        "SELECT w.sandbox FROM workspaces w WHERE w.owner=$1 AND w.sandbox IS NOT NULL
+         UNION SELECT d.sandbox_id FROM desktop_workspace_generations d
+         JOIN workspaces w ON w.sandbox=d.workspace_id WHERE w.owner=$1
+         AND NOT EXISTS (SELECT 1 FROM desktop_workspace_generations newer
+                         WHERE newer.workspace_id=d.workspace_id AND newer.generation>d.generation)"
+    ).bind(owner).fetch_all(conn).await.map_err(db)?;
+    for id in rows {
+        ids.insert(Uuid::parse_str(&id).map_err(|_| internal())?);
+    }
+    Ok(())
+}
+
+impl Store {
+    async fn resolve_browser_scope(&self, mut key: ApiKey) -> Result<ApiKey, ApiError> {
+        if matches!(&key.resources, KeyResources::Sandboxes(ids) if ids.is_empty()) {
+            let mut conn = self.pool.acquire().await.map_err(db)?;
+            browser_scope(&mut conn, &mut key).await?;
+        }
+        Ok(key)
+    }
+}
 pub use agents::AgentGrant;
 use subtle::ConstantTimeEq;
 type ConsoleSeal<'a> = dyn Fn(&ApiKeyIssued) -> Result<String, ApiError> + Sync + 'a;
@@ -321,7 +363,7 @@ impl Store {
             .await
             .map_err(db)?
             .ok_or_else(|| not_found("API key"))?;
-        decode(&payload)
+        self.resolve_browser_scope(decode(&payload)?).await
     }
 
     pub async fn authenticate_api_key(&self, token: &str) -> Result<ApiKey, ApiError> {
@@ -334,6 +376,7 @@ impl Store {
         let id = token
             .strip_prefix("ghk_")
             .or_else(|| token.strip_prefix("gha_"))
+            .or_else(|| token.strip_prefix("ghs_"))
             .and_then(|v| v.split_once('.'))
             .filter(|(id, secret)| {
                 id.len() == 32
@@ -365,7 +408,12 @@ impl Store {
         if key.revoked_at.is_some() || key.expires_at <= Utc::now() {
             return Err(invalid());
         }
-        Ok(key)
+        if token.starts_with("ghs_")
+            && !matches!(&key.resources, KeyResources::Sandboxes(ids) if ids.is_empty())
+        {
+            return Err(invalid());
+        }
+        self.resolve_browser_scope(key).await
     }
 
     pub async fn revoke_api_key(&self, id: Uuid, request_id: Uuid) -> Result<ApiKey, ApiError> {

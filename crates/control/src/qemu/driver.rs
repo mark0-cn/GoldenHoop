@@ -64,7 +64,7 @@ impl Cluster {
         let volume = if hw.writable {
             json!({"name":"system","persistentVolumeClaim":{"claimName":hw.source}})
         } else {
-            json!({"name":"system","ephemeral":{"persistentVolumeClaim":{"claimName":hw.source}}})
+            json!({"name":"system","ephemeral":{"persistentVolumeClaim":{"claimName":hw.source,"readOnly":true}}})
         };
         let mut v = json!({
             "apiVersion":"kubevirt.io/v1","kind":"VirtualMachineInstance",
@@ -141,6 +141,10 @@ pub(super) fn validate_plan(plan: &Value, actual: &Value) -> Result<()> {
         || (!devices["interfaces"].is_null() && devices["interfaces"] != json!([]))
         || volumes.as_array().is_none_or(|a| a.len() != 1)
         || disk["name"] != "system"
+        || (key == "ephemeral"
+            && (!disk["persistentVolumeClaim"].is_null()
+                || disk["ephemeral"]["persistentVolumeClaim"]["readOnly"] == false))
+        || (key == "persistentVolumeClaim" && !disk["ephemeral"].is_null())
         || devices["disks"].as_array().is_none_or(|a| a.len() != 1)
         || devices["disks"][0]["disk"]["bus"]
             != expected["domain"]["devices"]["disks"][0]["disk"]["bus"]
@@ -158,6 +162,57 @@ pub(super) fn validate_plan(plan: &Value, actual: &Value) -> Result<()> {
 }
 
 impl Registry {
+    /// Count per-image private overlays from the same durable receipts that
+    /// drive recovery. This includes in-progress launches, not allocated bytes.
+    /// Unknown ownership fails closed. No second counter survives collection.
+    pub fn layer_counts(&self, images: &[Image]) -> Result<HashMap<Uuid, u64>> {
+        let mut counts = HashMap::new();
+        let sources: HashMap<String, Uuid> = images
+            .iter()
+            .filter(|im| matches!(im.phase, Phase::Published | Phase::Retired))
+            .map(|im| Ok((im.reference()?, im.id)))
+            .collect::<Result<_>>()?;
+        for entry in std::fs::read_dir(self.root()).map_err(io)? {
+            let entry = entry.map_err(io)?;
+            let Some(id) = entry
+                .file_name()
+                .to_str()
+                .and_then(|s| s.strip_prefix("run-"))
+                .and_then(|s| s.strip_suffix(".json"))
+                .and_then(|s| s.parse::<Uuid>().ok())
+            else {
+                continue;
+            };
+            let binding: Binding = read(&self.binding_path(id))?;
+            if binding.id != id {
+                return Err(conflict("Unexpected QEMU binding owner"));
+            }
+            // The release bit is set only after KubeVirt confirms collection.
+            // Retained disks have their own PVC and do not use an overlay.
+            if !binding.released && binding.disk.is_none() {
+                let image = *sources.get(&binding.image).ok_or_else(missing)?;
+                *counts.entry(image).or_default() += 1;
+            }
+        }
+        Ok(counts)
+    }
+
+    fn check_layer(&self, image: &Image) -> Result<()> {
+        if self.cluster.config.local_free_reserve_gib.is_none() {
+            return Ok(());
+        }
+        let images = self.list()?;
+        if let Some(free) = self.local_budget(&images)?
+            && free < self.layer_limit(image)
+        {
+            return Err(ApiError::new(
+                ErrorCode::QuotaExceeded,
+                "Insufficient disk headroom for another private VM overlay",
+            ));
+        }
+        Ok(())
+    }
+
     fn disk_path(&self, id: Uuid) -> PathBuf {
         self.root().join(format!("disk-{id}.json"))
     }
@@ -436,7 +491,26 @@ impl RuntimeDriver for Driver {
                 probe: None,
                 display_verified: false,
             };
-            atomic(&path, &b)?;
+            if disk.is_none() && store.cluster.config.local_free_reserve_gib.is_some() {
+                // Serialize only the capacity check and receipt commit. A second
+                // launch waits off the executor, never for the other VM's boot.
+                let registry = store.clone();
+                let reserved = b.clone();
+                let destination = path.clone();
+                let template = image.clone();
+                tokio::task::spawn_blocking(move || {
+                    let _budget = super::registry::try_lock(
+                        &registry.root().join("registry.lock"),
+                        Duration::from_secs(5),
+                    )?;
+                    registry.check_layer(&template)?;
+                    atomic(&destination, &reserved)
+                })
+                .await
+                .map_err(|_| unavailable("VM allocation interrupted"))??;
+            } else {
+                atomic(&path, &b)?;
+            }
             b
         };
         if b.id != id

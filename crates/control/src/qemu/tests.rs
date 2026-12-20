@@ -133,6 +133,12 @@ fn identity_is_pinned_across_plan_admission_and_cleanup() {
         plan["spec"]["volumes"][0]["ephemeral"]["persistentVolumeClaim"]["claimName"],
         "source"
     );
+    let mut mixed = plan.clone();
+    mixed["spec"]["volumes"][0]["persistentVolumeClaim"] = json!({"claimName":"source"});
+    assert!(validate_plan(&plan, &mixed).is_err());
+    let mut writable = plan.clone();
+    writable["spec"]["volumes"][0]["ephemeral"]["persistentVolumeClaim"]["readOnly"] = json!(false);
+    assert!(validate_plan(&plan, &writable).is_err());
     let mut actual = plan.clone();
     actual["metadata"]["uid"] = json!(observed);
     assert_eq!(c.verify(&actual, "owned", id, intent).unwrap(), observed);

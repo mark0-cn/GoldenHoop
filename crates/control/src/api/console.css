@@ -30,10 +30,6 @@ input:focus, select:focus, button:focus-visible, a:focus-visible { outline: 3px 
 form, label { display: grid; gap: 7px; }
 form { gap: 17px; }
 label { font-size: 13px; font-weight: 550; }
-#login { min-height: 100vh; display: grid; place-items: center; padding: 22px; background: #ecf0ee; }
-#authenticate { width: min(425px, 100%); padding: 37px; border-radius: 17px; background: white; border: 1px solid var(--border); box-shadow: 0 12px 40px #182d2e0b; }
-#authenticate .brand { margin-bottom: 24px; }
-#endpoint { color: var(--muted); margin: -13px 0 8px; }
 .brand { display: flex; align-items: center; gap: 12px; font-size: 20px; font-weight: 720; letter-spacing: -.6px; }
 .mark { display: inline-block; width: 25px; height: 25px; border: 5px solid #ebb12f; border-radius: 50%; transform: rotate(-27deg) skew(-8deg); }
 .mark::after { content: ""; position: absolute; inset: 0 -9px -8px 4px; border: 3px solid #f9ca68; border-radius: 50%; }
@@ -521,3 +517,88 @@ form.dev-add {display:grid;align-items:end;grid-template-columns:minmax(0,1fr) a
 @media (max-width:480px) {form.dev-add{grid-template-columns:1fr}.dev-section,.dev-edit{padding:11px}}
 .dev-choice {padding:12px 14px;border-radius:8px;background:#eff8f4;border:1px solid #d7ebe3}
 .dev-choice[hidden] {display:none}
+
+/* Sign-in views share the same entry point as the workbench. */
+#login {
+  --login-muted:#516964;
+  min-height:100vh;min-height:100dvh;isolation:isolate;
+  display:grid;grid-template-rows:auto 1fr auto;position:relative;
+  padding:clamp(1.3rem,3.1vw,3.5rem) clamp(1.3rem,5vw,6rem);gap:2rem;
+  background:radial-gradient(ellipse at 20% 42%,#134c43 0,transparent 49%),
+    radial-gradient(ellipse at 95% 100%,#153e3b,transparent 60%),#0c2426;
+}
+#login::before {content:"";position:absolute;inset:0;z-index:-1;pointer-events:none;
+  background-image:linear-gradient(#a7f5d609 1px,transparent 1px),linear-gradient(90deg,#a7f5d609 1px,transparent 1px);
+  background-size:56px 56px;mask-image:radial-gradient(ellipse 70% 70% at 31% 43%,#000,transparent)}
+#login[hidden],#login [hidden],#userIdentity[hidden]{display:none}
+.login-brand {color:white;gap:1rem;font-size:1.42rem;justify-self:start}
+.login-brand .mark{margin-inline-end:3px}
+.login-wrap{display:grid;grid-template-columns:minmax(0,1fr) minmax(23rem,27.75rem);
+  align-items:center;gap:clamp(3rem,8vw,9rem);margin:auto;width:min(100%,68rem)}
+.login-intro{color:#f3fffa;max-width:32rem;justify-self:center;min-width:0}
+.login-art{width:100%;height:auto;display:block;margin:-1rem 0 1.2rem;filter:drop-shadow(0 15px 24px #03171742)}
+.login-intro h2{font-size:clamp(1.9rem,2.65vw,2.55rem);color:inherit;margin:0 0 .6rem;font-weight:690;letter-spacing:.01em}
+.login-intro p{font-size:1.05rem;color:#c0dcd5;margin:0;line-height:1.8;text-wrap:pretty}
+.login-card{border-radius:1.3rem;background:#fff;padding:clamp(1.65rem,3vw,2.6rem);min-width:0;
+  box-shadow:0 22px 58px #0616153d;line-height:1.55;color:#142e29}
+.login-card h1{font-size:1.68rem;margin:0;line-height:1.35;letter-spacing:-.025em}
+.login-card form {gap:1.16rem;margin:0;min-width:0}
+.login-card h1+small{margin-block-start:-.69rem}
+.login-card small,.login-card p{font-size:.9rem;color:var(--login-muted);line-height:1.65}
+.login-card small {overflow-wrap:anywhere}
+.login-card label,.auth-form label{gap:.48rem;font-weight:600;font-size:.91rem}
+.login-card input,.auth-form input,.auth-form select{padding:.72rem .88rem;font-size:max(16px,1rem,1em);min-height:48px;
+  border:1px solid #82958e;border-radius:.58rem;line-height:1.3;font-weight:400}
+.login-card input:focus,.auth-form input:focus{outline:3px solid #c0e8db;border-color:#11604c;outline-offset:0}
+.login-card button:focus-visible,.auth-form button:focus-visible{outline:3px solid #177865;outline-offset:3px}
+.login-card input:user-invalid,.auth-form input:user-invalid,.login-card input[aria-invalid=true]{border-color:#b53626}
+.login-card button,.auth-form button{font-size:.97rem;min-height:48px}
+.login-card .primary{font-weight:660;min-height:50px;border-radius:.65rem;color:#30240c;background:#ffca50;border-color:#f3ba38}
+.login-card .primary:hover{background:#ffc033}
+.login-modes{display:flex;border-bottom:1px solid #d5e0dc;margin-block-end:1.7rem;gap:1.8rem}
+.login-modes button,.login-card .auth-link,.auth-link {background:none;border:0;border-radius:0;color:#106455;padding-inline:0;line-height:1.4}
+.login-modes button {border-bottom:3px solid transparent;margin-block-end:-1px;color:#526561;font-weight:500}
+.login-modes button[aria-pressed=true]{border-bottom-color:#126555;font-weight:700;color:#0c4f44}
+.login-card .auth-link:hover,.auth-link:hover {text-decoration:underline;background:transparent}
+.login-links{display:flex;justify-content:space-between;flex-wrap:wrap;align-items:center;gap:.4rem;margin-top:.6rem}
+.login-links:empty,#loginStatus:empty{display:none}
+#loginError:not(:empty),#loginStatus:not(:empty){padding:.72rem .9rem;margin:.86rem 0 0;border-radius:.6rem;overflow-wrap:anywhere}
+#loginError:not(:empty){background:#fff2ed;color:#972d26}
+#loginStatus:not(:empty){background:#e7f6ee;color:#195c43}
+.password-field {position:relative;display:flex}
+.password-field input {padding-inline-end:3.15rem}
+.password-field button{position:absolute;inset-inline-end:0;inset-block:0;min-width:48px;display:grid;place-items:center;
+  border:none;color:#48675d;background:transparent;padding:0;min-height:0}
+.password-field button:hover{color:#115646;background:#1374570a}
+.password-field svg{display:block;width:20px;height:20px}
+.login-host{color:#b0cfc8;display:flex;align-items:center;gap:.45rem;justify-self:start;min-width:0}
+#endpoint{color:inherit;overflow-wrap:anywhere;font: .88rem/1.45 system-ui,sans-serif}
+.login-shield{display:inline-flex}
+#userIdentity {font-size:13px;overflow-wrap:anywhere;white-space:normal;line-height:1.5;padding:9px;text-align:left;color:#d6e8e3}
+.account-line{display:flex;gap:1rem;flex-wrap:wrap;align-items:center;justify-content:space-between}
+.account-line strong{overflow-wrap:anywhere}
+.auth-form {display:grid;gap:1rem}
+.auth-form label:has(input[type=checkbox]) {display:flex;align-items:center;gap:.6rem}
+.auth-form input[type=checkbox]{min-height:0;width:1.05rem;height:1.05rem}
+.directory .actions button{min-height:42px}
+.directory .actions,.directory .row{flex-wrap:wrap}
+.directory code{white-space:normal;overflow-wrap:anywhere}
+.account-settings{display:grid;gap:1rem;padding-top:1rem}
+.account-settings .columns{display:grid;gap:1rem;grid-template-columns:minmax(0,1.6fr) minmax(10rem,1fr)}
+#panel .auth-form button{min-height:46px}
+#panel .password-field button{min-height:0}
+@media(max-width:870px){
+  #login{gap:1.75rem}
+  .login-intro{display:none}
+  .login-wrap{display:block;width:min(100%,28rem)}
+  .login-host,.login-brand{justify-self:center}
+}
+@media(max-width:560px){
+  #login{padding:1.5rem 1rem;gap:1.5rem}
+  .login-card{padding:1.5rem 1.25rem;border-radius:1rem}
+  .account-settings .columns{grid-template-columns:1fr}
+  .login-brand{font-size:1.22rem}
+  .login-card h1{font-size:1.5rem}
+}
+.account-field{display:grid;gap:.45rem;min-width:0}
+#login :is(form,h1):focus:not(:focus-visible){outline:0}

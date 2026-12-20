@@ -25,7 +25,7 @@ export function workspaceUI(source){
   let active=null,requested=null,filter="current",query="",generation=0;
   const can=(permission)=>ctx.access?.administrator || ctx.access?.permissions?.includes(permission);
   const admin=()=>ctx.access?.administrator===true;
-  const grant=()=>ctx.access?.global_access!==false;
+  const grant=()=>ctx.access?.personal||ctx.access?.global_access!==false;
   const eligible=()=>grant()&&can("write")&&can("execute");
   const hasViewer=r=>r.desktop?.phase==="active"&&r.state==="running";
   const launch=(preset,initial)=>ctx.launchForm(ctx,preset,initial);
@@ -58,13 +58,29 @@ export function workspaceUI(source){
     return "base";
   }
   async function inventory(){
+    const personal=ctx.access?.personal;
+    const global=grant()&&!personal;
     const [logical,boxes,desktops,quota,projects]=await Promise.all([
       ctx.health.shared_control?request("v1/sandbox-inventory"):null,
-      grant()?optional(ctx.collection("v1/sandboxes")):[],grant()?optional(ctx.collection("v1/workspaces")):[],
-      grant()?optional(request("v1/quota")):null,
-      grant()&&ctx.profiles.some(p=>p.capabilities?.includes("managed_volumes"))?optional(ctx.collection("v1/projects")):null
+      global?optional(ctx.collection("v1/sandboxes")):[],global?optional(ctx.collection("v1/workspaces")):[],
+      global?optional(request("v1/quota")):null,
+      global&&ctx.profiles.some(p=>p.capabilities?.includes("managed_volumes"))?optional(ctx.collection("v1/projects")):null
     ]);
-    if(!grant()){
+    if(personal){
+      const mine=logical?.items||[];
+      for(let i=0;i<mine.length;i+=6){
+        await Promise.all(mine.slice(i,i+6).map(async({binding:b})=>{
+          if(b.sandbox_id){
+            const box=await optional(request("v1/sandboxes/"+uuid(b.sandbox_id)));
+            if(box&&box.id===b.sandbox_id)boxes.push(box);
+          }
+          if(b.desktop_workspace_id&&can("execute")){
+            const d=await optional(request("v1/workspaces/"+uuid(b.desktop_workspace_id)+"/desktop"));
+            if(d&&d.workspace_id===b.desktop_workspace_id)desktops.push(d);
+          }
+        }));
+      }
+    }else if(!grant()){
       const permitted=logical?.permitted_sandbox_ids||[];
       for(let i=0;i<permitted.length;i+=6){
         const subset=await Promise.all(permitted.slice(i,i+6).map(async id=>{
@@ -320,6 +336,10 @@ export function workspaceUI(source){
         const first=!interim.length&&!query&&filter==="current";
         result=group("box wb-empty",icon(first?"box":"folder"),element("h2",first?(rows.length?"开始新的工作":"开始第一个沙箱"):"没有匹配的沙箱"),
           element("p",first?"导入已有项目，或从开发环境和图形桌面开始。":"试试其他状态或清空搜索内容。"));
+        if(first&&ctx.access?.personal&&!eligible()){
+          result.replaceChildren(icon("box"),element("h2","当前账号为只读"),
+            element("p","这里只显示属于你的项目。需要创建沙箱或运行代码，请联系管理员授予开发权限。"));
+        }
         if(eligible()&&first)result.append(cards(ctx,null,id=>launch(id)));
         else if(!first)result.append(button("查看全部",()=>{filter="current";query=input.input.value="";display()}));
       }
@@ -410,7 +430,13 @@ export function workspaceUI(source){
   }
   async function storage(){
     if(!ctx.health.shared_control)return ctx.center().fileCenter();
-    const [items,data]=await Promise.all([optional(ctx.collection("v1/artifacts")),inventory()]);
+    const [items,data]=await Promise.all([ctx.access?.personal?[]:optional(ctx.collection("v1/artifacts")),inventory()]);
+    if(ctx.access?.personal){
+      for(const r of data.rows)if(r.box){
+        const own=await optional(ctx.collection("v1/artifacts?sandbox_id="+uuid(r.box.id)));
+        items.push(...(own||[]));
+      }
+    }
     const outputs=(items||[]).filter(a=>a.state==="available");
     const active=data.rows.filter(r=>r.state==="running"&&r.box&&!r.viewer);
     const summary=group("wb-usage",icon("folder"),element("strong","已保存制品"),
@@ -473,7 +499,7 @@ export function workspaceUI(source){
       element("small","进行中的任务会单独更新，切换页面不会取消操作。"))];
   }
   function account(){
-    openPanel("帮助与偏好设置",...preferences(),group("actions",links("Agent 接入","skill"),links("模板库","templates"),
+    openPanel("帮助与偏好设置",...preferences(),group("actions",ctx.access?.personal?button("修改密码",()=>document.getElementById("userIdentity").click()):links("Agent 接入","skill"),links("模板库","templates"),
       admin()?links("系统管理","overview"):null),element("small","关闭页面不等于停止沙箱。有效期结束前请保存项目或休眠。"));
   }
   async function integrations(nodes){

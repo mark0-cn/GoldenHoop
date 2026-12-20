@@ -565,6 +565,8 @@ def exercise(channel):
                     url = f"http://127.0.0.1:{server.server_port}/desktop/"
                     console_states(browser, assets, url.removesuffix("desktop/"), token)
                     from workbench_browser import workbench_flows
+                    from console_access_browser import access_flows
+                    access_flows(browser, assets)
                     workbench_flows(browser, assets, url.removesuffix("desktop/"), token)
                     page.goto(url)
                     status = page.locator("#status")

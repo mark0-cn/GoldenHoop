@@ -9,16 +9,58 @@
   <script type="module" src="app.js"></script>
 </head>
 <body>
-<section id="login">
-  <form id="authenticate" method="post">
-    <div class="brand"><span class="mark"></span>GoldenHoop</div>
-    <h1>连接控制台</h1>
-    <code id="endpoint"></code>
-    <label>实例 API 令牌<input type="password" id="secret" autocomplete="off" spellcheck="false" required></label>
-    <button class="primary" disabled>连接实例</button>
-    <small>令牌只在当前页面的内存中使用。刷新后需要重新连接。</small>
-    <p id="loginError" role="alert"></p>
-  </form>
+<section id="login" aria-label="登录 GoldenHoop">
+  <div class="login-brand brand"><span class="mark" aria-hidden="true"></span>GoldenHoop</div>
+  <div class="login-wrap">
+    <div class="login-intro">
+      <svg class="login-art" viewBox="0 0 470 290" fill="none" aria-hidden="true">
+        <defs>
+          <linearGradient id="surface" x1="80" y1="60" x2="394" y2="251" gradientUnits="userSpaceOnUse"><stop stop-color="#259283"/><stop offset="1" stop-color="#125046"/></linearGradient>
+          <linearGradient id="chip" x1="153" y1="60" x2="323" y2="171" gradientUnits="userSpaceOnUse"><stop stop-color="#18473e"/><stop offset="1" stop-color="#09221f"/></linearGradient>
+          <linearGradient id="rim"><stop stop-color="#a2ead7"/><stop offset="1" stop-color="#3e9b87"/></linearGradient>
+          <linearGradient id="hoop"><stop stop-color="#f6b533"/><stop offset=".55" stop-color="#ffe6a0"/><stop offset="1" stop-color="#ffc441"/></linearGradient>
+          <path id="tier" d="m85 116 147-67q4-2 8 0l147 67q6 3 0 6l-147 69q-4 2-8 0L85 122q-6-3 0-6Z"/>
+          <g id="slab"><path d="M81 119v12l151 72q4 2 8 0l151-72v-12L236 188Z" fill="#103d38" stroke="#58bfa8"/><use href="#tier" fill="url(#surface)" stroke="url(#rim)" stroke-width="1.6"/><path d="M236 193v11M119 146l14 7m6 3 8 4" stroke="#92e2cf" stroke-width="2"/></g>
+        </defs>
+        <g stroke="#6ab6a7" opacity=".58" stroke-linecap="round" stroke-dasharray="3 6">
+          <path d="M26 184v-48l104-49m210 133 100-48v-60l-68-32M37 206l85 39M250 37l64-27 100 47M24 111l75-36v-27"/>
+          <path d="M99 57 65 73m300 169 50-25v-17M204 265l30 14 64-30"/>
+        </g>
+        <g fill="#84e0c8" stroke="#215c50" stroke-width="4"><circle cx="26" cy="184" r="6"/><circle cx="440" cy="112" r="6"/><circle cx="99" cy="48" r="6"/></g>
+        <use href="#slab" y="51" opacity=".65"/>
+        <use href="#slab" y="26" opacity=".9"/>
+        <use href="#slab"/>
+        <use href="#tier" transform="translate(36 18) scale(.85)" stroke="#abecdb" stroke-opacity=".55"/>
+        <use href="#tier" transform="translate(87 44) scale(.63)" fill="url(#chip)" stroke="#beeede" stroke-width="2"/>
+        <g stroke="url(#hoop)" stroke-width="8" transform="translate(235 118) rotate(-12)">
+          <ellipse cx="-11" rx="26" ry="21"/><ellipse cx="11" rx="26" ry="21" transform="rotate(38 11 0)"/>
+        </g>
+        <g stroke-linecap="round"><path d="M310 179l18-8m8-4 9-4m8-4 7-3" stroke="#ffcf67" stroke-width="3"/>
+          <path d="M148 63V23m139 195v45m105-83 31 15" stroke="#ffda77" opacity=".6"/>
+          <g fill="#ffcd5c"><circle cx="148" cy="23" r="3.5"/><circle cx="287" cy="263" r="3.5"/><circle cx="423" cy="195" r="3.5"/></g>
+        </g>
+      </svg>
+      <h2>远程开发工作台</h2>
+      <p>在隔离的沙箱里编写代码、运行任务，随时回到你的桌面。</p>
+    </div>
+    <div class="login-card">
+      <div id="loginModes" class="login-modes" hidden aria-label="登录方式" role="group">
+        <button type="button" id="useEmail" aria-pressed="true">邮箱登录</button>
+        <button type="button" id="useToken" aria-pressed="false">令牌登录</button>
+      </div>
+      <div id="emailArea" hidden></div>
+      <form id="authenticate" method="post">
+        <h1>连接控制台</h1>
+        <label for="secret">实例 API 令牌<input type="password" id="secret" placeholder="粘贴访问令牌" autocomplete="off" autocapitalize="none" spellcheck="false" required></label>
+        <button class="primary" disabled>连接实例</button>
+        <small>令牌只在当前页面使用，刷新或关闭后需重新登录。</small>
+      </form>
+      <p id="loginError" role="alert"></p>
+      <p id="loginStatus" role="status"></p>
+      <noscript>请启用 JavaScript 后使用工作台。</noscript>
+    </div>
+  </div>
+  <span class="login-host"><span class="login-shield" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 2 3 6v6c0 5 5 8 9 10 4-2 9-5 9-10V6Z"/><path d="m8 12 3 3 5-6"/></svg></span><code id="endpoint"></code></span>
 </section>
 <div id="shell" hidden>
   <aside>
@@ -34,7 +76,7 @@
       <a href="#skill" data-icon="plug">Agent 接入</a>
       <a href="#overview" id="adminNav" data-icon="settings" hidden>系统管理</a>
     </nav>
-    <footer><code id="version"></code><button type="button" id="logout">断开连接</button></footer>
+    <footer><button type="button" id="userIdentity" hidden></button><code id="version"></code><button type="button" id="logout">断开连接</button></footer>
   </aside>
   <main>
     <header class="workbench-header"><div class="page-title"><h1 id="heading" tabindex="-1"></h1><small id="identity"></small><span id="switch" hidden></span></div>

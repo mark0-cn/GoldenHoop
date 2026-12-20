@@ -74,7 +74,7 @@ pub(super) fn bearer(headers: &HeaderMap) -> Option<&str> {
     let (scheme, token) = all.next()?.to_str().ok()?.split_once(' ')?;
     (all.next().is_none()
         && scheme.eq_ignore_ascii_case("bearer")
-        && (token.starts_with("ghk_") || token.starts_with("gha_"))
+        && (token.starts_with("ghk_") || token.starts_with("gha_") || token.starts_with("ghs_"))
         && token.len() <= 512)
         .then_some(token)
 }

@@ -223,7 +223,9 @@ impl Unified {
     }
     pub(super) fn dev_permit(&self, edit: bool, net: Network) -> Result<(), Fault> {
         if self.caller.as_ref().is_some_and(|k| {
-            k.resources != KeyResources::All
+            // A verified browser identity can use only its own logical catalog.
+            // Its runtime key remains restricted to the owner's active runs.
+            (k.resources != KeyResources::All && self.principal.is_none())
                 || !k.permissions.contains(&KeyPermission::Read)
                 || (edit
                     && (!k.permissions.contains(&KeyPermission::Write)

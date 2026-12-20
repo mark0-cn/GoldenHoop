@@ -201,7 +201,7 @@ impl Config {
             if path == "/console/instances.json" {
                 return Ok((
                     [(header::CACHE_CONTROL, "no-store")],
-                    Json(serde_json::json!({"unified":true})),
+                    Json(serde_json::json!({"unified":true,"accounts":true})),
                 )
                     .into_response());
             }

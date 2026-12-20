@@ -18,6 +18,13 @@ import { boxName, catalog, imageChoices, imageName, imagePicker, optionList, qua
 const byId = id => document.getElementById(id);
 const root = new URL("../", location.href);
 const instanceLabels = {cluster:"集群沙箱",desktop:"云电脑",sandbox:"单机沙箱"};
+let accountsAvailable=false;
+let loginProof=null;
+if(/^#(activate|reset)=[a-f0-9]{32}\.[a-f0-9]{64}$/.test(location.hash)){
+  const [action,code]=location.hash.slice(1).split("=");
+  loginProof={action,code};
+  history.replaceState(null,"",location.pathname);
+}
 const gateway = await gatewayInstances();
 async function gatewayInstances() {
   if (location.protocol !== "https:" || !/^\/(i\/\d+\/)?$/.test(root.pathname)) return [];
@@ -27,8 +34,9 @@ async function gatewayInstances() {
     if (!response.ok) return [];
     const items = await response.json();
     if (items?.unified === true) {
-      byId("secret").placeholder = "输入统一管理员令牌";
-      byId("secret").parentElement.firstChild.textContent = "统一管理员令牌";
+      accountsAvailable=items.accounts===true;
+      byId("secret").placeholder = "管理员令牌或 API 密钥";
+      byId("secret").parentElement.firstChild.textContent = "访问令牌";
       byId("authenticate").querySelector("h1").textContent = "连接统一控制台";
       return [];
     }
@@ -271,6 +279,7 @@ async function request(path, { method="GET", body, key, stream=false, signal, pa
   const signals = [lifetime.signal, signal || AbortSignal.timeout(30000)];
   const response = await fetch(url, {method, headers, body:partHash?body:JSON.stringify(body), redirect:"error",
     credentials:"omit", cache:"no-store", referrerPolicy:"no-referrer", signal:AbortSignal.any(signals)});
+  if(response.status===401 && currentUser && headers.Authorization==="Bearer "+token)disconnect("登录已失效，请重新登录。");
   if (response.ok && stream) return response;
   if (response.status === 204) return null;
   const result = await response.json().catch(() => null);
@@ -297,7 +306,7 @@ async function collection(path) {
   do {
     const params = new URLSearchParams({limit:50});
     if (cursor) params.set("after", cursor);
-    const result = await request(path + "?" + params);
+    const result = await request(path + (path.includes("?")?"&":"?") + params);
     check(Array.isArray(result.items), "列表格式无效。");
     items.push(...result.items);
     if (result.next_cursor) {
@@ -2093,6 +2102,7 @@ function center(){
       approved:health.instances?.flatMap(m=>Object.entries(m.images||{}))||[]})});
 }
 const views = {
+  users:()=>accountModule.directory(accountContext()),
   projects:()=>center().view(),files:()=>workbench.storage(),
   archives:()=>workbench.archives(),volumes:()=>workbench.volumes(),images:()=>workbench.images(),
   network:()=>workbench.network(),connections:()=>workbench.connections(),client:()=>workbench.preferences(),sandbox:()=>workbench.detail(),
@@ -2128,7 +2138,7 @@ async function refresh(quiet=false) {
   clearTimeout(timer);
   const view = ++activeView;
   const route = location.hash.slice(1);
-  const {name,blocked}=navigation(route,access,health);
+  const {name,blocked}=navigation(route,access,health,!!accountSignIn);
   if(!quiet)workbench?.leaveUnless(route);
   byId("shell").classList.toggle("in-sandbox",name==="sandbox");
   const create = byId("create");
@@ -2162,7 +2172,9 @@ async function refresh(quiet=false) {
         hideCreate = !/^sha256:[0-9a-f]{64}$/.test(defaults?.image);
       }
     }
-    create.hidden=hideCreate||access?.global_access===false||access?.actions?.some(a=>a.id==="sandbox_create"&&a.authorized===false);
+    create.hidden=hideCreate||(access?.personal?
+      !access.actions?.some(a=>a.id==="sandbox_launch"&&a.authorized):
+      access?.global_access===false||access?.actions?.some(a=>a.id==="sandbox_create"&&a.authorized===false));
     const revision=/^[a-f0-9]{40}$/.test(identity.build_revision)?identity.build_revision:"";
     byId("version").textContent = "v" + identity.version + (revision ? " · "+revision.slice(0,8) : "");
     byId("version").title = revision;
@@ -2193,7 +2205,66 @@ async function refresh(quiet=false) {
   }
 }
 
-function disconnect() {
+let accountModule,accountSignIn,currentUser;
+let sessionEnd;
+function accountContext(){
+  const caller=token,session=lifetime.signal;
+  return {identity:currentUser,openPanel,panels,button,group,table,copyButton,confirmAction,notice,refresh,disconnect,
+    async call(action,data){
+      session.throwIfAborted();
+      try{
+        const result=await accountModule.authRequest(action,data,caller);
+        session.throwIfAborted();return result;
+      }catch(err){
+        if(caller===token&&currentUser&&err.status===401)disconnect("登录已失效，请重新登录。");
+        throw err;
+      }
+    }
+  };
+}
+async function enterConsole(login){
+  const scope=lifetime.signal;
+  token=login.session;
+  currentUser=login.user;
+  try{
+    check(window.isSecureContext,"远程连接控制台需要 HTTPS。");
+    const identity=await request("healthz");
+    scope.throwIfAborted();
+    uuid(identity.installation_id);
+    const capabilities=await request("v1/capabilities").catch(error=>{if(currentUser||error.status===401)throw error;return null});
+    scope.throwIfAborted();
+    health=identity;
+    access=capabilities?.installation_id===identity.installation_id?capabilities:null;
+    if(currentUser){
+      check(access&&!access.administrator,"账号权限校验失败，请重新登录。");
+      access.personal=true;
+      if(!["sandboxes","sandbox","templates","files","archives","client",""].includes(location.hash.slice(1).split("/")[0])){
+        history.replaceState(null,"","#sandboxes");
+      }
+      sessionEnd=setTimeout(()=>disconnect("本次登录已到期，请重新登录。"),Math.max(1,Date.parse(login.expires_at)-Date.now()));
+    }
+    const who=byId("userIdentity");who.hidden=!currentUser;
+    if(currentUser){
+      who.textContent=currentUser.email+" · "+(currentUser.role==="developer"?"开发者":"只读");
+      who.title="修改密码";who.onclick=()=>accountModule.changePassword(accountContext());
+    }
+    byId("logout").textContent=currentUser?"退出登录":"断开连接";
+    workbench=makeWorkbench();
+    byId("shell").hidden=false;byId("login").hidden=true;
+    await refresh();
+  }catch(error){
+    if(!scope.aborted)disconnect();
+    throw error;
+  }
+}
+
+function disconnect(hint="") {
+  clearTimeout(sessionEnd);
+  if(currentUser&&token)accountModule.authRequest("logout",{},token,true).catch(()=>{});
+  currentUser=null;
+  byId("userIdentity").replaceChildren();byId("userIdentity").hidden=true;
+  byId("userIdentity").onclick=null;
+  accountSignIn?.reset(typeof hint==="string"?hint:"");
   jobs.reset();
   panels.reset();
   workbench?.dispose();workbench=null;access=null;operations.clear();
@@ -2228,20 +2299,12 @@ byId("authenticate").onsubmit = async event => {
   submit.disabled = true;
   submit.setAttribute("aria-busy","true");
   submit.textContent="正在连接…";
-  token = byId("secret").value.trim();
+  const accessToken = byId("secret").value.trim();
   byId("secret").value = "";
   try {
-    check(window.isSecureContext,"远程连接控制台需要 HTTPS。");
-    health = await request("healthz");
-    uuid(health.installation_id);
-    access=await request("v1/capabilities").catch(error=>{if(error.status===401)throw error;return null});
-    if(access&&access.installation_id!==health.installation_id)access=null;
-    workbench=makeWorkbench();
-    byId("shell").hidden = false;
-    byId("login").hidden = true;
-    await refresh();
+    await enterConsole({session:accessToken});
   } catch (error) {
-    disconnect();
+    if(accountSignIn)byId("useToken").click();
     byId("loginError").textContent = error.status===401?"令牌不匹配，请核对当前登录入口和令牌。":userMessage(error);
   } finally { submit.disabled = false;submit.removeAttribute("aria-busy");submit.textContent="连接控制台"; }
 };
@@ -2260,8 +2323,18 @@ if (gateway.length) {
   const switcher = group("login-switch",element("small","两个实例使用独立令牌，请核对转发端口。"),other);
   byId("authenticate").append(switcher);
 }
+if(accountsAvailable){
+  try{
+    accountModule=await import("./accounts.js");
+    const options=await accountModule.authRequest("options");
+    if(options.email_login)accountSignIn=accountModule.signIn(options,loginProof,enterConsole);
+  }catch{
+    byId("loginStatus").textContent="邮箱登录暂不可用，仍可使用访问令牌。";
+  }
+}
+loginProof=null;
 byId("account").onclick=()=>workbench?.account();
-byId("logout").onclick = disconnect;
+byId("logout").onclick = ()=>{disconnect();history.replaceState(null,"",location.pathname)};
 byId("refresh").onclick = event => perform(event.currentTarget,async ()=>{
   if (await refresh()) notice(byId("heading").textContent+"已刷新");
 });
@@ -2271,4 +2344,4 @@ window.addEventListener("hashchange", async () => {
   if(workbench&&!await workbench.approveNavigation(route))return;
   if(route===location.hash.slice(1))await refresh();
 });
-window.addEventListener("pagehide", disconnect);
+window.addEventListener("pagehide",()=>disconnect());

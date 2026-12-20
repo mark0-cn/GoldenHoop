@@ -163,7 +163,7 @@ impl Store {
     }
 
     pub async fn access_keys(&self) -> Result<Vec<ApiKey>, ApiError> {
-        let payloads: Vec<String> = sqlx::query_scalar("SELECT payload FROM api_keys ORDER BY id")
+        let payloads: Vec<String> = sqlx::query_scalar("SELECT payload FROM api_keys WHERE NOT EXISTS (SELECT 1 FROM meta m WHERE m.key='browser-session-v1.' || api_keys.id) ORDER BY id")
             .fetch_all(&self.pool)
             .await
             .map_err(db)?;

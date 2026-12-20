@@ -1,6 +1,7 @@
 //! Control API for project policy, environment planning and desktop lifecycle.
 //! The shared installation dispatches native routes in-process. Federated
 //! deployments use independently authenticated, installation-pinned members.
+mod accounts;
 mod activity;
 pub(super) mod development;
 mod keys;

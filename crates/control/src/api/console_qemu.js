@@ -219,7 +219,7 @@ export async function imageManager(ctx){
     const state=element("span",phases[im.phase]||"待核实","badge "+(pending?"waiting in-progress":im.phase==="published"?"good":im.phase==="failed"?"bad":"waiting"));
     const text=group("wb-stack",group("actions",element("strong",im.spec.name),state),
       element("small",sourceLabel(im)+" · "+date(im.created_at)),
-      element("small","已接收 "+bytes(im.received)+" / "+bytes(im.spec.bytes)+(im.virtual_bytes?" · 磁盘容量 "+bytes(im.virtual_bytes):"")));
+      element("small","已接收 "+bytes(im.received)+" / "+bytes(im.spec.bytes)+(im.virtual_bytes?" · 虚拟容量 "+bytes(im.virtual_bytes):"")));
     if(im.phase==="uploading"){
       const meter=element("progress");
       meter.setAttribute("aria-label",im.spec.name+" 已确认的上传进度");
@@ -239,6 +239,8 @@ export async function imageManager(ctx){
     if(im.phase==="failed")actions.append(button("重试验证",()=>op("verify",null,null,"已重新提交校验")));
     if(["review","retired"].includes(im.phase))actions.append(button("发布模板",()=>op("publish","请确认该系统盘允许共享，已清理账号、密钥和个人数据，并已验证启动。","确认发布","模板已发布"),"primary"));
     if(im.phase==="published"){
+      const count=data.private_layers?.[im.id];
+      text.append(element("small","临时实例共用一份只读基础盘，分别保存改动。"+(Number.isSafeInteger(count)?"当前有 "+count+" 个独立写入层。":"")));
       actions.append(button("创建沙箱",()=>ctx.launch("develop",{environment:"qemu-"+im.id.replaceAll("-",""),desktop:true,memory_mib:4096})),
         button("停用",()=>op("retire","停用后仍保留磁盘，暂停从此版本创建或重新启动沙箱。","确认停用","已停止新分配")));
     }else if(!pending&&im.phase!=="retired"||im.phase==="cancelling"){

@@ -8,6 +8,23 @@ Choose the CLI and SDK for your server version. The client can run on Windows. B
 
 For a preconfigured QEMU system disk, see [import and retention](#qemu-disks). You can inspect a local file without transferring it.
 
+<a name="console-accounts"></a>
+
+## Sign in to the shared workbench
+
+Use the shared HTTPS endpoint. Sign in with the installation administrator token and open **System administration → Accounts**. Members can then use their email and password. Standalone instances and older gateways retain their existing token sign-in.
+
+1. **Create account** generates a temporary password shown once and valid for 24 hours. Deliver it privately. Resetting the temporary password invalidates that account's previous sessions.
+2. On first sign-in, choose a password of 15 to 128 characters. Select the email at the bottom of the sidebar to change it later. Sessions last up to eight hours and are held only in the open page. Reloading or closing the page requires another sign-in.
+3. Accounts start with read-only access to their own projects. Choose **Grant developer access** to allow sandbox creation, code execution and desktop access. Sign in again after changing roles. Project ownership follows a stable account ID. Changing permissions or passwords and disabling an account invalidate existing sessions. Signing out leaves running sandboxes intact.
+4. Email accounts do not confer system administration, key issuance or network policy privileges. Existing API keys, the administrator token and paired Codex projects keep their scopes. Never use an email password as a CLI or MCP token.
+
+### Optional email delivery
+
+Administrators can create accounts without SMTP. Under **Registration and email**, configure the exact company email domain, SMTP host, sender and application password. Use TLS on 465 or STARTTLS on 587. The service requires the installation vault key to protect the credential. Enter a new credential when changing the host or sender.
+
+Save the configuration and test SMTP authentication. This test does not send mail. Enable self-registration only after confirming that recipients can reach the shared HTTPS address. A subdomain needs an exact match. New users confirm activation from their email. The sign-in screen offers password recovery when mail is configured. Each link is single-use and defaults to 15 minutes. Check the account event log for delivery failures. Existing activated accounts can sign in during a mail outage.
+
 <a name="project-work"></a>
 
 ## Move builds and dependency installation off your computer
@@ -145,6 +162,12 @@ goldenhoop qemu inspect ./system.qcow2
 ```
 
 Inspection reads the local file and reports the format, length, virtual capacity and SHA-256 digest. It sends no network requests. A separate boot test is required. Match the original firmware and disk controller. Use VirtIO only if the guest already contains the corresponding driver.
+
+### Sharing a disk across users
+
+Import a system disk once and reuse the published version. In temporary mode KubeVirt mounts the same read-only backing volume and gives each VM its own copy-on-write layer. Writes stay private to that VM. Collection removes the layer. Managed guests can save project files separately. Whole-machine retention requires a storage class capable of cloning and keeps a dedicated volume.
+
+The image page shows virtual capacity and the number of private layers. Launching three guests from one 40 GiB template does not allocate three full 40 GiB copies up front. Actual usage includes the base, private writes and runtime overhead. With the local free-space reserve enabled, admission budgets for potential growth, pending imports and reserved space without preallocating those bytes. A ReadWriteOnce base may constrain concurrent guests to the same node. See [KubeVirt ephemeral volumes](https://kubevirt.io/user-guide/storage/disks_and_volumes/#ephemeral) and [Kubernetes access modes](https://kubernetes.io/docs/concepts/storage/persistent-volumes/#access-modes).
 
 ### Import, verify and publish
 
