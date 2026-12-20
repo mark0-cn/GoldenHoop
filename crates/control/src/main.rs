@@ -173,6 +173,10 @@ enum Role {
             conflicts_with = "disable_desktop"
         )]
         control_config: Option<PathBuf>,
+        /// Private, loopback-only desktop relay in a shared control pod.
+        #[cfg(target_os = "linux")]
+        #[arg(long, requires = "control_config", value_parser = clap::value_parser!(u16).range(1024..))]
+        desktop_rpc_port: Option<u16>,
         #[arg(long, default_value = "127.0.0.1:8080")]
         bind: SocketAddr,
         /// Public browser origin trusted for desktop ticket exchange (HTTPS, or loopback HTTP).
@@ -206,6 +210,9 @@ enum Role {
         /// Join the shared Kubernetes control plane. The runtime fixes the worker role.
         #[arg(long, env = "GOLDENHOOP_SHARED_WORKER")]
         shared_worker: bool,
+        /// Pin the local desktop worker RPC port when bridging a shared API pod.
+        #[arg(long, requires = "shared_worker", value_parser = clap::value_parser!(u16).range(1024..))]
+        desktop_rpc_port: Option<u16>,
         /// Wait for the current PostgreSQL worker to release its advisory lock.
         #[arg(long)]
         standby: bool,
@@ -312,6 +319,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Role::Api {
             #[cfg(target_os = "linux")]
             control_config,
+            #[cfg(target_os = "linux")]
+            desktop_rpc_port,
             bind,
             desktop_origin,
             desktop_assets,
@@ -360,13 +369,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             if let Some(image) = desktop_image {
                 router = router.merge(api::desktop_portal_routes(&image)?);
             }
+            #[cfg(not(target_os = "linux"))]
+            let desktop_rpc_port: Option<u16> = None;
+            let local = std::env::var_os("GOLDENHOOP_POD_READY_DIR").map(|dir| {
+                metadata::LocalWorker::new(store.clone(), PathBuf::from(dir), desktop_rpc_port)
+            });
             #[cfg(target_os = "linux")]
             if let Some(path) = control_config {
-                if !cfg!(feature = "kubernetes")
-                    || !metadata.is_postgres()
-                    || std::env::var_os("GOLDENHOOP_POD_READY_DIR").is_some()
-                {
-                    return Err("shared control requires a Kubernetes build and a PostgreSQL API outside a single-worker pod".into());
+                if !cfg!(feature = "kubernetes") || !metadata.is_postgres() {
+                    return Err("shared control requires a Kubernetes build and PostgreSQL".into());
+                }
+                if local.is_some() != desktop_rpc_port.is_some() {
+                    return Err("shared pods must pin a private desktop relay port; host deployments must omit it".into());
+                }
+                if let Some(owner) = &local {
+                    // Only the elected pod may resume pending image imports.
+                    owner.wait_for_shared_owner().await?;
                 }
                 router = plane::shared::router(
                     router,
@@ -378,12 +396,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 )
                 .await?;
             }
-            if let Some(dir) = std::env::var_os("GOLDENHOOP_POD_READY_DIR") {
+            if let Some(owner) = local {
                 if !metadata.is_postgres() {
                     return Err("pod-local ownership requires PostgreSQL".into());
                 }
                 router = router.layer(axum::middleware::from_fn_with_state(
-                    (store.clone(), PathBuf::from(dir).join("active-worker")),
+                    owner,
                     metadata::require_local_worker,
                 ));
             }
@@ -403,6 +421,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Role::Worker {
             shared_worker,
+            desktop_rpc_port,
             standby,
             runtime,
             firecracker_config,
@@ -437,6 +456,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 (true,true,RuntimeSelection::Firecracker) if cfg!(all(target_os="linux",target_arch="x86_64",feature="kubernetes")) && std::env::var_os("GOLDENHOOP_DESKTOP_PLACEMENT").is_some()=>WorkerRole::DesktopNode,
                 _=>return Err("shared workers require PostgreSQL and either Kubernetes or a Kubernetes-scheduled Firecracker node".into()),
             };
+            if desktop_rpc_port.is_some() && role != WorkerRole::DesktopNode {
+                return Err(
+                    "a fixed desktop RPC port requires the shared Firecracker node role".into(),
+                );
+            }
             if metadata.is_postgres() && native && role != WorkerRole::DesktopNode {
                 return Err("local Firecracker image coordination requires SQLite metadata".into());
             }
@@ -499,7 +523,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             } else {
                 None
             };
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+            let listener = tokio::net::TcpListener::bind((
+                std::net::Ipv4Addr::LOCALHOST,
+                desktop_rpc_port.unwrap_or_default(),
+            ))
+            .await?;
             let worker = Worker::new(
                 store.clone(),
                 RuntimeSetup {

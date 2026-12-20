@@ -1,0 +1,131 @@
+{{- if .Values.shared.enabled -}}
+{{- $name := printf "%s-gh" .Release.Name -}}
+{{- $s := .Values.shared -}}
+{{- range $host := list $s.nodeTLSName $s.postgresService $s.s3Service -}}
+{{- if or (gt (len $host) 253) (not (regexMatch "^[a-z0-9]([a-z0-9-]*[a-z0-9])?([.][a-z0-9]([a-z0-9-]*[a-z0-9])?)+$" $host)) -}}
+{{- fail "shared transport requires explicit DNS names without ports" -}}
+{{- end -}}
+{{- end -}}
+{{- if ne (len (uniq (list $s.postgresService $s.s3Service $s.nodeTLSName))) 3 }}{{ fail "provide distinct private names for each backend" }}{{ end -}}
+{{- if not (regexMatch "^(10[.][0-9]+|172[.](1[6-9]|2[0-9]|3[01])|192[.]168)[.][0-9]+[.][0-9]+$" $s.nodeAddress) }}{{ fail "shared.nodeAddress must be a private IPv4 address" }}{{ end -}}
+{{- range $part := splitList "." $s.nodeAddress -}}
+{{- if or (gt (len $part) 3) (gt (atoi $part) 255) (regexMatch "^0." $part) }}{{ fail "invalid node address" }}{{ end -}}
+{{- end -}}
+{{- if and .Values.observeNodes (not (regexMatch "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$" $s.nodeUID)) }}{{ fail "shared observers require the registered node UID" }}{{ end -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}-gateway
+data:
+  local-node-uid: {{ $s.nodeUID | quote }}
+  haproxy.cfg: |
+    global
+      maxconn 2048
+      ssl-default-bind-options ssl-min-ver TLSv1.2
+      ssl-default-server-options ssl-min-ver TLSv1.2
+    defaults
+      mode tcp
+      timeout connect 5s
+      timeout client 1h
+      timeout server 1h
+      retries 0
+    resolvers cluster
+      parse-resolv-conf
+      hold valid 5s
+    frontend private-api
+      bind :8443 ssl crt /tls/server.pem ca-file /tls/ingress-ca.crt verify required
+      default_backend elected
+    backend elected
+      option httpchk GET /console/
+      http-check expect status 200
+      server api 127.0.0.1:17893 check inter 2s rise 1 fall 2
+    # Kubelet needs only the readiness result, never a cleartext route to the API.
+    frontend health
+      mode http
+      bind :9443
+      monitor-uri /readyz
+      monitor fail if { nbsrv(elected) lt 1 }
+      http-request deny deny_status 404
+    listen desktop-rpc
+      bind 127.0.0.1:17894
+      server node {{ $s.nodeAddress }}:18444 ssl verify required ca-file /tls/desktop-ca.crt crt /tls/desktop-client.pem verifyhost {{ $s.nodeTLSName }} sni str({{ $s.nodeTLSName }})
+    listen metadata
+      bind 127.0.0.1:17432
+      server postgres {{ $s.postgresService }}:15432 resolvers cluster init-addr libc,none ssl verify required ca-file /tls/storage-ca.crt crt /tls/storage-client.pem verifyhost {{ $s.postgresService }} sni str({{ $s.postgresService }})
+    listen artifacts
+      bind 127.0.0.1:17900
+      server s3 {{ $s.s3Service }}:19000 resolvers cluster init-addr libc,none ssl verify required ca-file /tls/storage-ca.crt crt /tls/storage-client.pem verifyhost {{ $s.s3Service }} sni str({{ $s.s3Service }})
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/instance: {{ $name }}
+  ports:
+    - {name: https, port: 443, targetPort: 8443}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}-ingress
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ $name }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - ipBlock:
+            cidr: {{ $s.nodeAddress }}/32
+      ports:
+        - {protocol: TCP, port: 8443}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}-operator
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ $name }}-operator
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: {{ $name }}-operator
+    spec:
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{ toYaml . | nindent 8 }}
+      {{- end }}
+      nodeSelector:
+        kubernetes.io/os: linux
+        kubernetes.io/arch: amd64
+        kubernetes.io/hostname: {{ $s.nodeName | quote }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: operator
+          image: {{ .Values.image | quote }}
+          command: ["/usr/local/bin/goldenhoop-kube-operator"]
+          args: ["run", "--scope", "/private/scope.json", "--kubeconfig", "/private/operator.kubeconfig",
+                 "--exit-routes", "/private/exit-routes.json"]
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities: {drop: ["ALL"]}
+          resources: {{ toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - {name: scope, mountPath: /private, readOnly: true}
+      volumes:
+        - name: scope
+          secret: {secretName: {{ $s.operatorSecret | quote }}, defaultMode: 288}
+{{- end }}

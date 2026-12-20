@@ -21,29 +21,11 @@ async function until(observe, timeoutMs = 120000) {
 }
 const statePath = id => "v1/workspaces/" + id + "/desktop-state";
 function state(request, id) { return request(statePath(id)).then(value => binding(value, id)); }
-// This immutable guest shipped a probe editor as part of its start sequence.
-// Only during first enrollment, minimize its pristine window before offering a
-// viewer. Never close a window, type into it, or touch a resumed desktop.
+// Only the pre-enrollment probe in this pinned image is eligible for firstView.
 const legacyImage="sha256:8b08ed14c67b290f2dc83d4c1a24affa61feb9815cf3bb6269874cbb468cb6b3";
-const minimizeProbe=`import os, pathlib, subprocess, time
-session=pathlib.Path("/tmp/goldenhoop-desktop")
-os.environ.update(DISPLAY=":1",XAUTHORITY=str(session/"Xauthority"))
-for _ in range(250):
-    if (session/"applications.sock").is_socket(): break
-    time.sleep(.1)
-else: raise RuntimeError("desktop service not ready")
-def x(*args):
-    return subprocess.run(["xdotool",*args],text=True,capture_output=True,timeout=4)
-windows=x("search","--onlyvisible","--class","^Mousepad$").stdout.splitlines()
-if len(windows)==1:
-    wid=windows[0]
-    name=x("getwindowname",wid).stdout.strip()
-    if name=="Untitled 1 - Mousepad":
-        x("windowminimize","--sync",wid).check_returncode()
-`;
 async function prepareFirstView(request,id) {
   const job=await request("v1/sandboxes/"+id+"/commands",{method:"POST",key:"desktop-first-view-"+id,
-    body:{argv:["/usr/bin/python3","-c",minimizeProbe],timeout_seconds:38,max_output_bytes:1024}});
+    body:{argv:["/bin/sh","-ceu",firstView,"first-view"],timeout_seconds:38,max_output_bytes:1024}});
   const eid=uuid(job.id);
   check(job.sandbox_id===id,"启动任务与云电脑不匹配。");
   await until(async ()=>{

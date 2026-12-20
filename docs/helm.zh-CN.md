@@ -2,6 +2,8 @@
 
 [English](helm.md) · [安装集群](interactive-installation.zh-CN.md#cluster) · [集群管理员指南](kubernetes-installation.zh-CN.md)
 
+需要桌面或 QEMU 虚拟机时，请直接看[单节点统一工作台](#单节点统一工作台)。默认配置只运行命令工作负载，并关闭桌面接口。
+
 已有可运行沙箱的 Kubernetes 集群，想让 API 和执行任务的后台服务（worker）也在集群里运行，可以用本页的方法。两者通过本机地址通信，Chart 会把它们放进同一个 Pod。默认启动两个副本，一个处理请求，另一个准备接手。
 
 ## 1. 准备命名空间和镜像
@@ -46,3 +48,91 @@ kubectl -n control get pods,services,pdb
 两个副本用 PostgreSQL 中同一把锁决定谁处理任务。备用副本先检查自身配置、实例 ID、分配记录库和 S3。只有拿到锁的副本才会执行沙箱启动检查。HAProxy 通过专用网络检查各副本，用 TLS 验证身份，把流量发给当前主副本。切换时若请求中断，用原来的请求键和参数找回结果。
 
 演练时使用独立测试集群。移除当前主 Pod，等待新副本的运行时就绪，再核对安装 ID、原先保留的文件、新任务和资源释放情况。若要检查错误配置的回退，再核对 `helm history` 与当前 Pod。开发环境可以用 Helm 3 和 PyYAML 运行 `python3 tests/helm_contract.py` 做离线检查。
+
+## 单节点统一工作台
+
+需要用同一套登录、项目和配额管理开发环境与可休眠桌面时，选择这套部署。API 和 Kubernetes worker 在**同一个 Pod** 中运行，Operator 单独部署。节点路由、桌面 worker、Firecracker 管理器和 HTTPS 入口保留在节点上。替换控制面 Pod 时访问会短暂中断。单节点发生故障时，需要先恢复节点。
+
+### 核对现有安装
+
+1. 先按[集群安装指南](kubernetes-installation.zh-CN.md)部署由 Kubernetes 调度的沙箱和桌面。核对安装 ID、节点名和 UID、桌面镜像摘要、工作负载命名空间、节点私网地址、集群 API 地址。确认 KVM、systemd 254 以上、cgroup v2 和桌面资源预留均可用。下方工具用于安装器的默认回环端口、单个已登记的 gVisor 节点和专用 PostgreSQL、S3。外部存储或多节点需另行核对连接路径。
+2. 沿用项目 ID、服务凭据加密密钥和已有授权。备份 PostgreSQL、分配日志、对象、镜像登记目录、节点磁盘、内存快照、K3s 数据及配套密钥，在隔离环境里检查恢复结果。使用 QEMU 时，登记目录需要所选节点上独立的可写持久卷。另算虚拟机磁盘容量。整机保留需要先验证 CSI 克隆。
+3. 两个程序和 Chart 使用同一个经过审核的提交。构建机需为采用合并 `/usr` 目录的 Linux amd64 系统，配备 binutils、CA 证书和项目要求的 Rust 工具链。输出目录使用源码目录以外的私有空目录。
+
+```bash
+export GOLDENHOOP_BUILD_REVISION="$(git rev-parse HEAD)"
+cargo build --release --locked -p goldenhoop-control --bin goldenhoopd --features kubernetes
+cargo build --release --locked -p goldenhoop-kubernetes --bin goldenhoop-kube-operator --features runtime
+```
+
+将这两个程序、`haproxy`、`viewer.json` 以及 `control.json` 中登记的 `goldenhoop-<平台>-<sha256>[.exe]` 客户端放入 `$INPUT`。提供核准的 `SHA256SUMS`，摘要与文件名之间用两个空格。构建目录中不得包含安装密钥。固定构建机系统软件版本，HAProxy 需支持 TLS、DNS 和健康检查。
+
+```bash
+python3 packaging/helm/build_shared_images.py --input "$INPUT" --output "$WORK/images" \
+  --revision "$GOLDENHOOP_BUILD_REVISION" --repository "$REGISTRY/goldenhoop"
+```
+
+将 `control.tar` 和 `transport.tar` 导入节点上 Kubernetes 使用的 containerd 命名空间，或发布到已批准的镜像仓库。逐一核对 `images.json` 中的镜像清单摘要。两个命名空间都要能读取镜像。把其中的 `proxyImage` 赋给 `PROXY_IMAGE`。
+
+### 准备连接与角色凭据
+
+在原节点上以安装目录的拥有者身份执行，准备 Python 3.10 以上、PyYAML，先执行 `umask 077`。`WORK` 为权限 0700 的绝对路径。私有输入均使用 `PRIVATE_ROOT` 下的绝对路径。`OPERATOR_CONFIG` 使用专门授予资源预留权限的 kubeconfig。不要把管理员 kubeconfig 交给工作负载或 Operator。下例的发布名为 `lab`，命名空间为 `control` 和 `data`。`DATA_INSTANCE` 取自存储 Pod 的 `app.kubernetes.io/instance` 标签，确认 `postgres` 和 `s3` 能选中预期的 Pod。
+
+```bash
+python3 packaging/helm/project_shared.py --private-root "$PRIVATE_ROOT" \
+  --service "$SERVICE" --exit-routes "$EXIT_ROUTES" --operator-kubeconfig "$OPERATOR_CONFIG" \
+  --installation "$INSTALLATION_ID" --api-server "$APISERVER" --node-name "$NODE" \
+  --node-uid "$NODE_UID" --node-address "$NODE_IP" --output "$WORK/roles"
+python3 packaging/helm/render_transport.py --release lab --control-namespace control \
+  --data-namespace data --data-instance "$DATA_INSTANCE" --node-address "$NODE_IP" \
+  --dns "$CLUSTER_DNS_IP" --proxy-image "$PROXY_IMAGE" --output "$WORK/links"
+```
+
+两条命令只在本地生成文件。私下检查输出内容。Pod 启动时会将配置复制到私有内存，轮换凭据时更换 Secret 名称触发更新。
+
+| 位置 | 需要准备的内容 |
+| --- | --- |
+| 控制面命名空间 | `roles` 中每个目录单独建一个 Secret，分别填写 `apiSecret`、`workerSecret`、`shared.operatorSecret` 和 `storageSecret`。无法核实节点观察身份时设置 `observeNodes=false`。 |
+| 控制面的 `tlsSecret` | `server.pem`、`ingress-ca.crt`、`desktop-ca.crt`、`desktop-client.pem`、`storage-ca.crt`、`storage-client.pem` |
+| 数据服务的 `postgres-private-tls` 和 `s3-private-tls` | 分别准备独立的 `server.pem` 和 `storage-ca.crt`，将对应的 `.cfg` 文件以 `link.cfg` 为键名放入。 |
+| 节点服务 | 使用 `host.cfg` 和 `WorkingDirectory=%d`，通过 systemd 加载 `ingress-ca.crt`、`ingress-client.pem`、`desktop-ca.crt`、`desktop.pem`、`storage-ca.crt`、`host-storage-client.pem`。 |
+
+入口、桌面、存储分别使用独立 CA。各 PEM 含证书链和私钥。服务端证书的 DNS 名称必须匹配 `names.json`，自定义集群域名时一并调整。CA 私钥留在 Pod 外。以实际挂载路径执行 `haproxy -c`。确认缺少客户端证书时连接会被拒绝。本机的 PostgreSQL 和 S3 地址保持不变，跨 Pod 连接由 HAProxy 验证证书及服务域名。
+
+### 切换和验收
+
+1. 核对 `transport.json` 和两份策略性合并补丁，在服务端预演。应用私有 Service、NetworkPolicy，逐个执行 `kubectl -n data patch statefulset NAME --type=strategic --patch-file FILE`。每次等待更新完成，核对 PVC 标识、数据库或 S3 的健康状态。检查其他网络策略是否额外放行了访问，工作负载不得直连原始存储端口。
+2. 暂停新请求，核实没有待处理分配，停止原 API、两个 worker、Operator 和存储端口转发。保存原配置。节点路由绑定 `$NODE_IP:18443`，该端口和桌面端口 18444 只允许受信连接。用低权限系统用户加载 `host.cfg`，在本机 17893、17432、17900 提供服务。保留桌面调度、Firecracker 管理器、存储配置，为节点执行服务指定 `worker --shared-worker --runtime firecracker --desktop-rpc-port 17894` 和原有参数。任何时候只能有一个活动的桌面执行服务。
+3. 准备 `$WORK/values.yaml`，将以下占位符替换成实际摘要和标识。仅在已配置 QEMU 时填写 `shared.registryClaim`，保留原登记目录的内容，挂载后应位于 `/registry/data`。该卷与 PostgreSQL、S3 的卷分开。
+
+```yaml
+image: "<control repository>@sha256:<digest>"
+proxyImage: "<transport repository>@sha256:<digest>"
+replicas: 1
+apiSecret: lab-api-v1
+workerSecret: lab-worker-v1
+storageSecret: lab-s3-v1
+tlsSecret: lab-transport-v1
+shared:
+  enabled: true
+  build: "<40 lowercase hex characters from GOLDENHOOP_BUILD_REVISION>"
+  operatorSecret: lab-operator-v1
+  nodeName: "<registered hostname label>"
+  nodeUID: "<registered Kubernetes node UID>"
+  nodeAddress: "<private IPv4>"
+  desktopImage: "sha256:<approved rootfs digest>"
+  nodeTLSName: desktop.gh.internal
+  postgresService: postgres-private.data.svc.cluster.local
+  s3Service: s3-private.data.svc.cluster.local
+  registryClaim: ""
+```
+
+```bash
+helm upgrade --install lab packaging/helm/goldenhoop -n control -f "$WORK/values.yaml" --wait --timeout 15m
+kubectl -n control rollout status deployment/lab-gh
+kubectl -n control rollout status deployment/lab-gh-operator
+```
+
+通过已认证接口核对安装 ID、`shared_control`、`build_revision` 和就绪的执行环境。用原 HTTPS 地址重新连接。用临时项目验证保存和恢复版本、桌面休眠与唤醒、浏览器预览及资源回收。空闲时替换控制面 Pod，重新发起请求。本地 worker 登记与数据库尚未匹配时，入口可能短暂返回 503。检查通过后再恢复流量。保留节点的版本配置和加密的凭据恢复副本，删除临时明文文件。
+
+**回退时**先停止入口和新部署的两个 Deployment，确认原服务能安全接管同一份数据，再恢复节点路由、存储连接、Operator、API 和对应的开机启动设置。若已产生新写入，先核对变更或在隔离环境恢复一致的备份。Helm 回退无法恢复外部证书、数据库记录、持久卷和节点磁盘。

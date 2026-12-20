@@ -47,6 +47,13 @@ def make_source(folder):
 
 
 class DesktopBundle(unittest.TestCase):
+    def test_package_rejects_an_obsolete_desktop_launcher(self):
+        reviewed = (ROOT / "images/microvm/desktop/desktop.py").read_bytes()
+        builder.verify_launcher(reviewed)
+        cached = reviewed.replace(b"wait_for(banner)", b"wait_for(observe)")
+        with self.assertRaisesRegex(ValueError, "desktop launcher"):
+            builder.verify_launcher(cached)
+
     @unittest.skipUnless(sys.platform == "linux", "uses the Linux downloader's file size limit")
     def test_checkpoint_download_cannot_exceed_the_local_ledger_size(self):
         with tempfile.TemporaryDirectory() as folder:

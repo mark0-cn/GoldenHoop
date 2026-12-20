@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 import subprocess
+import sys
 
 import yaml
 
@@ -51,6 +52,55 @@ def main():
     assert "/observer" not in json.dumps(single["Deployment", "trial-gh"])
     for invalid in ("replicas=0", "replicas=9", "image=control:latest", "proxyImage=proxy:latest"):
         render("--set-string", invalid, valid=False)
+    shared = [
+        "--set-string", "shared.nodeName=kvm-test,shared.operatorSecret=operator",
+        "--set-string", "shared.nodeUID=bb6311a2-cc6b-420c-a6d7-4ae05e623a78",
+        "--set-string", "shared.nodeAddress=10.1.2.3,shared.nodeTLSName=desktop.example.internal",
+        "--set-string", "shared.postgresService=postgres.data.svc,shared.s3Service=objects.data.svc",
+        "--set-string", "shared.desktopImage=sha256:" + "a" * 64,
+        "--set-string", "shared.build=" + "b" * 40,
+        "--set", "shared.enabled=true",
+    ]
+    # A second replica must not resume the same local image transactions.
+    render(*shared, valid=False)
+    shared += ["--set", "replicas=1"]
+    for invalid in ("shared.nodeAddress=10.1.2.999", "shared.nodeAddress=1.2.3.4",
+                    "shared.nodeTLSName=invalid:9999", "shared.desktopImage=latest",
+                    "shared.operatorSecret=", "shared.s3Service=evil.invalid inject",
+                    "shared.registryClaim=../external", "shared.operatorSecret=goldenhoop-api",
+                    "shared.nodeTLSName=postgres.data.svc", "shared.nodeName=node..invalid"):
+        render(*shared, "--set-string", invalid, valid=False)
+    for enable_qemu in (False, True):
+        opts = ["--set-string", "shared.registryClaim=registry"] if enable_qemu else []
+        objects = render(*shared, *opts)
+        assert ("Service", "trial-gh-peer") not in objects
+        assert objects["Service", "trial-gh"]["spec"]["type"] == "ClusterIP"
+        spec = objects["Deployment", "trial-gh"]["spec"]
+        assert spec["strategy"] == {"type": "Recreate"} and spec["replicas"] == 1
+        pod = spec["template"]["spec"]
+        assert not pod.get("hostNetwork") and all("hostPath" not in v for v in pod["volumes"])
+        containers = {v["name"]: v for v in pod["containers"]}
+        api = containers["api"]["args"]
+        assert "--disable-desktop" not in api and "--control-config" in api
+        assert api[api.index("--desktop-rpc-port")+1] == "17894"
+        assert "--shared-worker" in containers["worker"]["args"]
+        for name in ("worker", "api"):
+            c = containers[name]
+            assert ("GOLDENHOOP_QEMU_CONFIG" in str(c)) == enable_qemu
+            assert any(m["name"] == "registry" for m in c["volumeMounts"]) == enable_qemu
+        gateway = objects["ConfigMap", "trial-gh-gateway"]["data"]["haproxy.cfg"]
+        assert "bind :8443 ssl" in gateway and gateway.count("verify required") == 4
+        assert "bind 127.0.0.1:17894" in gateway and "verifyhost desktop.example.internal" in gateway
+        assert all(v["name"] not in ("registry", "worker-config", "api-config")
+                   for v in containers["gateway"]["volumeMounts"])
+        op = objects["Deployment", "trial-gh-operator"]["spec"]["template"]["spec"]
+        assert op["automountServiceAccountToken"] is False
+        assert [v["secret"]["secretName"] for v in op["volumes"]] == ["operator"]
+    alternate = render(*shared, "--set-string", "shared.nodeAddress=10.1.2.4")
+    checksum = "checksum/gateway"
+    assert alternate["Deployment", "trial-gh"]["spec"]["template"]["metadata"]["annotations"][checksum] != (
+        spec["template"]["metadata"]["annotations"][checksum])
+    subprocess.run([sys.executable, "-B", str(ROOT / "tests/helm_shared_tools.py")], check=True, timeout=30)
     monitoring = ROOT / "packaging/monitoring"
     alerts = yaml.safe_load((monitoring / "alerts.yaml").read_text())
     rules = alerts["groups"][0]["rules"]

@@ -139,12 +139,7 @@ pub fn desktop_portal_routes(image: &str) -> std::io::Result<Router> {
         )
         .route(
             "/desktop/provision.js",
-            get(|| async {
-                asset(
-                    "application/javascript; charset=utf-8",
-                    include_str!("desktop_provision.js"),
-                )
-            }),
+            get(|| async { asset("application/javascript; charset=utf-8", PROVISION_JS) }),
         )
         .route(
             "/desktop/defaults.json",
@@ -161,6 +156,14 @@ pub fn desktop_portal_routes(image: &str) -> std::io::Result<Router> {
             }),
         ))
 }
+
+// Both portals and the control plane use the very same initial desktop check.
+pub(super) const PROVISION_JS: &str = concat!(
+    "const firstView = String.raw`",
+    include_str!("desktop_first_view.sh"),
+    "`;\n",
+    include_str!("desktop_provision.js")
+);
 
 pub(super) fn asset(media_type: &'static str, body: &'static str) -> Response {
     let mut response = body.into_response();

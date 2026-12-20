@@ -129,26 +129,80 @@ impl Metadata {
     }
 }
 
-/// A standby API shares metadata with the active pod but cannot reach that
-/// pod's loopback RPC listener. Never forward work across that boundary.
+/// A pod may only serve requests through its own elected Kubernetes worker.
+/// The desktop worker stays on the KVM node. Both ends of the authenticated
+/// relay use the same fixed port on their respective loopback interfaces.
+#[derive(Clone)]
+pub(crate) struct LocalWorker {
+    store: Store,
+    marker: PathBuf,
+    desktop_port: Option<u16>,
+}
+
+fn permits_relay(profile: &str, endpoint: &str, port: u16) -> bool {
+    profile != "local-firecracker" || endpoint == format!("http://127.0.0.1:{port}")
+}
+
+impl LocalWorker {
+    pub(crate) fn new(store: Store, directory: PathBuf, desktop_port: Option<u16>) -> Self {
+        Self {
+            store,
+            marker: directory.join("active-worker"),
+            desktop_port,
+        }
+    }
+
+    async fn is_owner(&self) -> bool {
+        let active = async {
+            let id = tokio::fs::read_to_string(&self.marker).await.ok()?;
+            if let Some(port) = self.desktop_port {
+                let workers = self.store.registered_workers().await.ok()?;
+                let local = workers.iter().any(|w| {
+                    w.id.to_string() == id
+                        && w.profiles.iter().any(|p| p.id == "kubernetes-gvisor")
+                        && w.profiles
+                            .iter()
+                            .all(|p| WorkerRole::Kubernetes.accepts(&p.id))
+                });
+                // A missing desktop heartbeat makes only that runtime unavailable.
+                // A mismatched endpoint indicates a misconfigured trusted relay.
+                let routes = workers.iter().all(|w| {
+                    w.profiles
+                        .iter()
+                        .all(|p| permits_relay(&p.id, &w.endpoint, port))
+                });
+                return (local && routes).then_some(());
+            }
+            let worker = self.store.worker().await.ok()?;
+            (id == worker.id.to_string()).then_some(())
+        };
+        matches!(
+            tokio::time::timeout(Duration::from_secs(2), active).await,
+            Ok(Some(()))
+        )
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) async fn wait_for_shared_owner(&self) -> Result<(), Box<dyn Error>> {
+        tokio::time::timeout(Duration::from_secs(360), async {
+            while !self.is_owner().await {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+        })
+        .await
+        .map_err(|_| "no elected Kubernetes worker with matching desktop relay in this pod")?;
+        Ok(())
+    }
+}
+
 pub(crate) async fn require_local_worker(
-    axum::extract::State((store, path)): axum::extract::State<(Store, PathBuf)>,
+    axum::extract::State(owner): axum::extract::State<LocalWorker>,
     request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
-    if request.uri().path() != "/livez" {
-        let active = async {
-            let id = tokio::fs::read_to_string(path).await.ok()?;
-            let worker = store.worker().await.ok()?;
-            (id == worker.id.to_string()).then_some(())
-        };
-        if !matches!(
-            tokio::time::timeout(Duration::from_secs(2), active).await,
-            Ok(Some(()))
-        ) {
-            return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
-        }
+    if request.uri().path() != "/livez" && !owner.is_owner().await {
+        return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
     next.run(request).await
 }
@@ -222,6 +276,69 @@ async fn monitor_ownership<F: Future<Output = Result<(), ApiError>>>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn shared_api_fences_missing_and_replaced_pod_markers() {
+        use goldenhoop_protocol::{
+            Availability, Isolation, Placement, ResourceLimits, RuntimeProfile,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("pod.db")).await.unwrap();
+        let owner = LocalWorker::new(store.clone(), dir.path().to_path_buf(), Some(17894));
+        let mut registration = goldenhoop_store::WorkerRegistration {
+            id: uuid::Uuid::new_v4(),
+            endpoint: "http://127.0.0.1:23352".into(),
+            token: uuid::Uuid::new_v4().to_string(),
+            heartbeat: chrono::Utc::now(),
+            profiles: vec![RuntimeProfile {
+                id: "kubernetes-gvisor".into(),
+                isolation: Isolation::Gvisor,
+                placement: Placement::Kubernetes,
+                availability: Availability::Available,
+                capabilities: Default::default(),
+                code_languages: Default::default(),
+                max_resources: ResourceLimits {
+                    cpu_millis: 1000,
+                    memory_bytes: 1 << 30,
+                    pids: 256,
+                },
+                max_ttl_seconds: 3600,
+                reason: None,
+            }],
+        };
+        store.register_worker(&registration).await.unwrap();
+        assert!(!owner.is_owner().await);
+        std::fs::write(&owner.marker, registration.id.to_string()).unwrap();
+        assert!(owner.is_owner().await);
+        registration.id = uuid::Uuid::new_v4();
+        store.register_worker(&registration).await.unwrap();
+        assert!(!owner.is_owner().await);
+        registration.profiles[0].id = "local-firecracker".into();
+        std::fs::write(&owner.marker, registration.id.to_string()).unwrap();
+        store.register_worker(&registration).await.unwrap();
+        assert!(!owner.is_owner().await);
+        store.close().await;
+    }
+
+    #[test]
+    fn desktop_relay_is_bound_to_its_configured_loopback_port() {
+        let profile = "local-firecracker";
+        assert!(permits_relay(profile, "http://127.0.0.1:17894", 17894));
+        for endpoint in [
+            "http://localhost:17894",
+            "https://127.0.0.1:17894",
+            "http://127.0.0.1:17893",
+            "http://10.0.0.1:17894",
+            "http://127.0.0.1:17894/other",
+        ] {
+            assert!(!permits_relay(profile, endpoint, 17894));
+        }
+        assert!(permits_relay(
+            "kubernetes-qemu",
+            "http://127.0.0.1:41250",
+            17894
+        ));
+    }
 
     #[tokio::test]
     async fn a_probe_can_recover_before_confirmed_loss_fences_the_worker() {

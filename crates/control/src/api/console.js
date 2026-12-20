@@ -2163,7 +2163,9 @@ async function refresh(quiet=false) {
       }
     }
     create.hidden=hideCreate||access?.global_access===false||access?.actions?.some(a=>a.id==="sandbox_create"&&a.authorized===false);
-    byId("version").textContent = "v" + identity.version;
+    const revision=/^[a-f0-9]{40}$/.test(identity.build_revision)?identity.build_revision:"";
+    byId("version").textContent = "v" + identity.version + (revision ? " · "+revision.slice(0,8) : "");
+    byId("version").title = revision;
     const placement = health.instances ? "统一控制台" : profiles.some(p => p.placement === "kubernetes") ? "集群实例" :
       profile("local-firecracker")?.capabilities.includes("memory_snapshot") ? "桌面实例" : "当前实例";
     const partial=health.instances?.some(i=>i.online===false || i.worker_ready===false);

@@ -43,6 +43,13 @@ def check_upstream(pins, inputs, archive):
                         f"{name} differs from pinned upstream release")
 
 
+def verify_launcher(data):
+    # A cached disk from a previous revision can boot successfully yet start a
+    # probe editor before the user connects. Bind the launcher to this checkout.
+    require(data == (ROOT / "images/microvm/desktop/desktop.py").read_bytes(),
+            "desktop launcher differs from the reviewed source; rebuild the guest image")
+
+
 def packages(rootfs):
     # Read directly from the exact offline disk to be shipped, not a running container.
     def debug(command):
@@ -51,6 +58,7 @@ def packages(rootfs):
     for paths in (("/usr/local/bin/goldenhoop-desktop",), ("/usr/local/bin/goldenhoop-agent",),
                   ("/sbin/goldenhoop-init", "/usr/sbin/goldenhoop-init")):
         require(any(b"Type: regular" in debug("stat " + path) for path in paths), f"desktop disk lacks {paths[0]}")
+    verify_launcher(debug("cat /usr/local/bin/goldenhoop-desktop"))
     raw = debug("cat /var/lib/dpkg/status").decode()
     rows = []
     for stanza in raw.split("\n\n"):

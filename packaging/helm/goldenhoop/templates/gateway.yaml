@@ -1,3 +1,4 @@
+{{- if not .Values.shared.enabled -}}
 {{- $name := printf "%s-gh" .Release.Name -}}
 {{- $peer := printf "%s-peer.%s.svc.%s" $name .Release.Namespace .Values.clusterDomain -}}
 {{- if not (regexMatch "^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$" .Values.clusterDomain) }}{{ fail "invalid cluster DNS suffix" }}{{ end }}
@@ -55,3 +56,4 @@ spec:
     - name: https
       port: 443
       targetPort: 8443
+{{- end }}

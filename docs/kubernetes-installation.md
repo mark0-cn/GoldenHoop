@@ -256,7 +256,7 @@ On an Ubuntu 24.04 x86-64 KVM node, open **Kubernetes** in the installer and cho
 
 Edit quota once in the overview. Commands, development workloads, desktops and idle warm slots all reserve capacity until cleanup completes. Each desktop must also fit the KVM node. PostgreSQL holds the hibernation record. Memory and disk snapshots still require the original node storage. Back up the snapshot files as well.
 
-This mode runs one API and two execution processes on the same host. Each role has one active worker. If a worker disappears, the other role can continue. Check `shared_control` and `profiles_ready` in `/healthz` and the installation ID in `/v1/quota`. Expect both `kubernetes-gvisor` and `local-firecracker`. The latter names the node executor. The scheduler binding is still mandatory.
+The installer starts one API and two execution processes on the same host. To move the API, Kubernetes worker and operator into the cluster while retaining desktop scheduling, follow the [single-node Helm guide](helm.md#shared-workbench-on-one-kvm-node). Each role has one active worker. If a worker disappears, the other role can continue. Check `shared_control` and `profiles_ready` in `/healthz` and the installation ID in `/v1/quota`. Expect both `kubernetes-gvisor` and `local-firecracker`. The latter names the node executor. The scheduler binding is still mandatory.
 
 **Existing installations** should verify backups and drain workloads first. The installer does not import the old gateway and desktop SQLite records or extend old grants. Keep original installation IDs intact. Once scoped workers claim the database, it refuses an exclusive worker. Rollback requires matching pre-cutover services, metadata and node storage.
 

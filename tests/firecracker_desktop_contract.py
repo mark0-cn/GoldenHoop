@@ -293,6 +293,20 @@ def exercise(client, endpoint, token, cfg, complete, terminate, record, manager,
         'XAUTHORITY=/tmp/goldenhoop-desktop/Xauthority','xdotool','search','--onlyvisible',
         '--class','^Mousepad$'], timeout_seconds=10))
     assert pristine.execution['exit_code']==1 and not pristine.stdout.strip() and not pristine.stderr.strip()
+    # A minimized probe also passes the window check, yet prevents a future
+    # launch from activating the editor. Check the pristine guest process list.
+    processes = """from pathlib import Path
+for comm in Path('/proc').glob('[0-9]*/comm'):
+    try:
+        if comm.read_text().strip() == 'mousepad':
+            raise SystemExit('unexpected editor at startup')
+    except FileNotFoundError:
+        pass
+print('clean')
+"""
+    no_editor = client.run(source, Command(["/usr/bin/python3", "-c", processes], timeout_seconds=10))
+    assert no_editor.execution['exit_code'] == 0 and no_editor.execution['cleanup'] == 'complete'
+    assert no_editor.stdout.strip() == b'clean'
     desktop(source,'launch','mousepad')
     deadline = time.monotonic()+15
     while True:
