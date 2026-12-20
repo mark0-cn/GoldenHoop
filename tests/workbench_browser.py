@@ -103,6 +103,15 @@ def workbench_flows(browser, assets, origin, token):
             responses["/v1/sandboxes"]["items"]=[dict(box,profile=demo["profile"],image=demo["image"])]
             responses["/v1/workspaces"]["items"]=[dict(workspace_id=physical,sandbox_id=physical,phase="active",generation=1)]
             responses["/v1/sandboxes/"+logical+"/binding"]=current_vm
+        if flags.get("review"):
+            disk = dict(id=vm_id,phase="review",spec=dict(os="windows",format="qcow2",bus="sata",
+                firmware="bios",managed=False,name="Test desktop",bytes=1024),received=1024,
+                sha256="3"*64,created_at=expires,admin_only=flags.get("private",False))
+            responses["/v1/qemu/images"]["items"]=[disk]
+            if path=="/v1/qemu/images/"+vm_id+"/admin-review":
+                assert req.method=="POST" and req.post_data_json=={"sha256":"3"*64}
+                flags["private"]=True
+                return route.fulfill(json=dict(disk,admin_only=True))
         if path.startswith("/v1/qemu/images/"):
             issues.append("unexpected image upload")
             return route.abort()
@@ -374,6 +383,17 @@ def workbench_flows(browser, assets, origin, token):
         expect(panel.locator("progress")).to_be_hidden()
         fits()
         page.locator("#close").click()
+        page.evaluate("location.hash='templates'")
+        expect(main.locator(".wb-template").filter(has_text="Generic QEMU")).to_be_visible()
+        flags["review"]=True
+        page.evaluate("location.hash='images'")
+        btn("仅管理员试用").click()
+        page.locator("dialog.confirmation .confirm-action").click()
+        expect(btn("创建试用桌面")).to_be_visible()
+        expect(btn("向成员发布")).to_be_visible()
+        expect(btn("取消导入")).to_have_count(0)
+        assert flags["private"]
+        flags["review"]=False
         page.evaluate("location.hash='templates'")
         expect(main.locator(".wb-template").filter(has_text="Generic QEMU")).to_be_visible()
         flags["windows_profile"]="unavailable"

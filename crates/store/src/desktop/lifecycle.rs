@@ -175,6 +175,17 @@ impl Store {
         after: Option<Uuid>,
         limit: u32,
     ) -> Result<DesktopPage, ApiError> {
+        self.visible_desktops(after, limit, true).await
+    }
+
+    /// Hide private image trials before paginating a non-administrator's
+    /// desktop list so that even the cursor cannot identify a private run.
+    pub async fn visible_desktops(
+        &self,
+        after: Option<Uuid>,
+        limit: u32,
+        administrator: bool,
+    ) -> Result<DesktopPage, ApiError> {
         if !(1..=100).contains(&limit) {
             return Err(ApiError::new(
                 ErrorCode::InvalidRequest,
@@ -183,9 +194,12 @@ impl Store {
         }
         let anchors: Vec<String> = sqlx::query_scalar(
             "SELECT workspace_id FROM desktop_workspace_generations
-             WHERE generation=1 AND workspace_id>$1 ORDER BY workspace_id LIMIT $2",
+             WHERE generation=1 AND workspace_id>$1 AND ($2=1 OR NOT EXISTS
+               (SELECT 1 FROM meta WHERE key='private-review-v1.' || workspace_id))
+             ORDER BY workspace_id LIMIT $3",
         )
         .bind(after.map(|id| id.to_string()).unwrap_or_default())
+        .bind(i32::from(administrator))
         .bind(i64::from(limit) + 1)
         .fetch_all(&self.pool)
         .await

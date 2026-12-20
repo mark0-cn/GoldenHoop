@@ -216,7 +216,7 @@ export async function imageManager(ctx){
     const actions=group("actions");
     const pending=operational.has(im.phase);
     if(pending)wrap.dataset.live="true";
-    const state=element("span",phases[im.phase]||"待核实","badge "+(pending?"waiting in-progress":im.phase==="published"?"good":im.phase==="failed"?"bad":"waiting"));
+    const state=element("span",im.admin_only?"仅管理员试用":phases[im.phase]||"待核实","badge "+(pending?"waiting in-progress":im.phase==="published"?"good":im.phase==="failed"?"bad":"waiting"));
     const text=group("wb-stack",group("actions",element("strong",im.spec.name),state),
       element("small",sourceLabel(im)+" · "+date(im.created_at)),
       element("small","已接收 "+bytes(im.received)+" / "+bytes(im.spec.bytes)+(im.virtual_bytes?" · 虚拟容量 "+bytes(im.virtual_bytes):"")));
@@ -226,7 +226,7 @@ export async function imageManager(ctx){
       meter.max=im.spec.bytes;meter.value=im.received;text.append(meter);
     }
     if(im.phase==="booting")text.append(element("small",im.spec.managed?"等待系统启动和客体服务响应。":"等待虚拟机运行并验证显示连接。"));
-    if(im.phase==="review")text.append(element("small",im.spec.managed?"客体服务已响应。请另行核对登录和所需应用。":"显示通道已验证，系统启动和登录仍需在桌面中确认。"));
+    if(im.phase==="review"&&!im.admin_only)text.append(element("small",im.spec.managed?"客体服务已响应。请另行核对登录和所需应用。":"显示通道已验证，系统启动和登录仍需在桌面中确认。"));
     if(im.detail)text.append(element("small",im.detail,"error"));
     if(im.sha256)text.append(group("actions",element("code",im.sha256.slice(0,16)+"…"),ctx.copyButton("复制摘要",im.sha256)));
     async function op(action,question,label,message){
@@ -237,11 +237,15 @@ export async function imageManager(ctx){
     }
     if(im.phase==="uploading")actions.append(button("继续上传",()=>upload(ctx,data,im)));
     if(im.phase==="failed")actions.append(button("重试验证",()=>op("verify",null,null,"已重新提交校验")));
-    if(["review","retired"].includes(im.phase))actions.append(button("发布模板",()=>op("publish","请确认该系统盘允许共享，已清理账号、密钥和个人数据，并已验证启动。","确认发布","模板已发布"),"primary"));
-    if(im.phase==="published"){
+    if(["review","retired"].includes(im.phase)&&!im.spec.managed&&!im.admin_only)
+      actions.append(button("仅管理员试用",()=>op("admin-review","允许管理员创建离线临时桌面。其他成员和 API 密钥均不可使用，原始上传分片将释放。","开启试用","已开启管理员试用"),"primary"));
+    if(["review","retired"].includes(im.phase))
+      actions.append(button(im.admin_only?"向成员发布":"发布模板",()=>op("publish","发布后有创建权限的成员可以使用。请确认已验证系统启动、授权范围并清除磁盘内的个人数据和密钥。","确认发布","模板已发布"),im.admin_only?"":"primary"));
+    if(im.phase==="published"||im.admin_only){
+      if(im.admin_only)text.append(element("small","仅管理员可创建临时离线桌面。请检查系统内容和授权后再向成员发布。"));
       const count=data.private_layers?.[im.id];
       text.append(element("small","临时实例共用一份只读基础盘，分别保存改动。"+(Number.isSafeInteger(count)?"当前有 "+count+" 个独立写入层。":"")));
-      actions.append(button("创建沙箱",()=>ctx.launch("develop",{environment:"qemu-"+im.id.replaceAll("-",""),desktop:true,memory_mib:4096})),
+      actions.append(button(im.admin_only?"创建试用桌面":"创建沙箱",()=>ctx.launch("develop",{environment:"qemu-"+im.id.replaceAll("-",""),desktop:true,memory_mib:4096}),im.admin_only?"primary":""),
         button("停用",()=>op("retire","停用后仍保留磁盘，暂停从此版本创建或重新启动沙箱。","确认停用","已停止新分配")));
     }else if(!pending&&im.phase!=="retired"||im.phase==="cancelling"){
       actions.append(button("取消导入",()=>op("cancel","删除此次导入的分片和未发布的磁盘？","确认删除","导入记录已清理"),"danger"));

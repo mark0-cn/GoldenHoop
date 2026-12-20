@@ -565,7 +565,7 @@ impl Unified {
                 vms.list()
                     .map_err(|_| UNAVAILABLE)?
                     .into_iter()
-                    .filter(|i| i.phase == goldenhoop_protocol::qemu::Phase::Published)
+                    .filter(|i| i.selectable(self.caller.is_none()))
                     .map(|i| i.profile())
                     .collect::<HashSet<_>>()
             } else {

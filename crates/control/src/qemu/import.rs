@@ -327,9 +327,10 @@ impl Registry {
             return Err(conflict("Review the current image digest"));
         }
         if retire {
-            if !matches!(r.image.phase, Phase::Published | Phase::Retired) {
+            if !r.image.admin_only && !matches!(r.image.phase, Phase::Published | Phase::Retired) {
                 return Err(conflict("Not a published image"));
             }
+            r.image.admin_only = false;
             r.image.phase = Phase::Retired;
         } else {
             if !matches!(
@@ -342,16 +343,46 @@ impl Registry {
             }
             self.cluster.namespace().await?;
             self.verified_source(&r).await?;
-            self.clear_parts(&mut r).await?;
+            if !r.cleared {
+                self.clear_parts(&mut r).await?;
+            }
+            r.image.admin_only = false;
             r.image.phase = Phase::Published;
         }
+        self.write(&r)?;
+        Ok(r.image)
+    }
+    /// Keep the disk unpublished, but let its installation administrator
+    /// launch temporary, offline, display-only review copies. Replays of the
+    /// same digest reuse the same base volume and never expand visibility.
+    pub async fn admin_review(&self, id: Uuid, sha: &str) -> Result<Image> {
+        let _guard = self.guard(id)?;
+        let mut r = self.record(id)?;
+        if !digest(sha)
+            || r.image.sha256.as_deref() != Some(sha)
+            || !matches!(r.image.phase, Phase::Review | Phase::Retired)
+            || r.image.spec.managed
+            || r.trial_uid.is_some()
+            || r.pv_uid.is_none()
+        {
+            return Err(conflict(
+                "Only a verified unpublished console disk is eligible",
+            ));
+        }
+        self.cluster.namespace().await?;
+        self.verified_source(&r).await?;
+        if !r.cleared {
+            self.clear_parts(&mut r).await?;
+        }
+        r.image.phase = Phase::Review;
+        r.image.admin_only = true;
         self.write(&r)?;
         Ok(r.image)
     }
     pub async fn cancel(&self, id: Uuid) -> Result<Image> {
         let _guard = self.guard(id)?;
         let mut r = self.record(id)?;
-        if matches!(r.image.phase, Phase::Published | Phase::Retired) {
+        if r.image.admin_only || matches!(r.image.phase, Phase::Published | Phase::Retired) {
             return Err(conflict("Published disks must be retired, not cancelled"));
         }
         if r.image.phase == Phase::Cancelled {

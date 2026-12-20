@@ -168,13 +168,13 @@ impl Unified {
                 .list()
                 .map_err(vm::fault)?
                 .into_iter()
-                .filter(|i| i.phase == goldenhoop_protocol::qemu::Phase::Published)
+                .filter(|i| i.selectable(self.caller.is_none()))
             {
                 let managed = image.spec.managed;
                 options.push(json!({"name":goldenhoop_protocol::qemu::environment(image.id),"title":image.spec.name,"os":image.spec.os,
                     "profile":image.profile(),"image":image.reference().map_err(vm::fault)?,"qemu":true,"managed":managed,
                     "ready":ready(image.profile()).is_some(),"desktop":true,"hibernate":false,"online_resize":false,
-                    "machine":registry.clones_enabled(),"virtual_bytes":image.virtual_bytes,"temporary_disk":"copy_on_write","commands":managed,"files":managed,"network":managed}));
+                    "admin_only":image.admin_only,"machine":!image.admin_only && registry.clones_enabled(),"virtual_bytes":image.virtual_bytes,"temporary_disk":"copy_on_write","commands":managed,"files":managed,"network":managed}));
             }
         }
         Ok(Json(json!({"environments":options,"can_create":self.dev_permit(true,Network::Offline).is_ok(),

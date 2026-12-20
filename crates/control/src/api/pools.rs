@@ -11,8 +11,10 @@ use goldenhoop_store::POOL_CREATE_SCOPE;
 pub(super) async fn create(
     State(app): State<AppState>,
     headers: HeaderMap,
+    catalog: Option<axum::Extension<crate::qemu::Registry>>,
     ApiJson(spec): ApiJson<CreateSandboxPool>,
 ) -> Result<(StatusCode, Json<SandboxPool>), HttpError> {
+    check_public_disk(catalog.as_deref(), &spec.template)?;
     let key = idempotency_key(&headers)?;
     if let Some(id) = app
         .store

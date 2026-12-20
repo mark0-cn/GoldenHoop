@@ -512,6 +512,17 @@ pub async fn authenticate(
             return response;
         }
     };
+    // A global API key is still a delegated credential. This also covers
+    // viewer ticket exchange, direct workspace requests, and raw operations.
+    let error = if let (None, Some(_), Some(id)) = (&error, &principal.key, sandbox) {
+        match auth.store.private_review(id).await {
+            Ok(false) => None,
+            Ok(true) => Some(denied()),
+            Err(e) => Some(e),
+        }
+    } else {
+        error
+    };
     let mut event = principal.event(
         action,
         if error.is_some() {

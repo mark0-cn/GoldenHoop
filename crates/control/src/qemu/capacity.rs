@@ -3,10 +3,11 @@
 use super::*;
 
 fn pending(image: &Image) -> bool {
-    !matches!(
-        image.phase,
-        Phase::Published | Phase::Retired | Phase::Cancelled
-    )
+    !image.admin_only
+        && !matches!(
+            image.phase,
+            Phase::Published | Phase::Retired | Phase::Cancelled
+        )
 }
 
 // A complete (but unpublished) import already occupies space on disk. Its
@@ -103,6 +104,7 @@ mod tests {
         let image = Image {
             id: image_id,
             phase: Phase::Published,
+            admin_only: false,
             spec: Import {
                 name: "gold".into(),
                 format: Format::Raw,

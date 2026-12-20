@@ -681,8 +681,10 @@ async fn create(
     State(app): State<AppState>,
     axum::Extension(principal): axum::Extension<crate::security::Principal>,
     headers: HeaderMap,
+    catalog: Option<axum::Extension<crate::qemu::Registry>>,
     ApiJson(request): ApiJson<CreateSandbox>,
 ) -> Result<AdmissionResponse, HttpError> {
+    check_public_disk(catalog.as_deref(), &request)?;
     let started = std::time::Instant::now();
     let result = create_sandbox(&app, principal, headers, request).await;
     app.metrics.observe(started.elapsed());
@@ -693,8 +695,41 @@ async fn create(
     summary="List recent visible active sandboxes and counts for the dashboard",
     responses((status=200,description="Bounded rows and totals across the active set",body=SandboxOverview),
               (status="default",description="Read unavailable",body=ApiError)))]
-async fn sandbox_overview(State(app): State<AppState>) -> Result<Json<SandboxOverview>, HttpError> {
-    Ok(Json(app.store.sandbox_overview().await?))
+async fn sandbox_overview(
+    State(app): State<AppState>,
+    axum::Extension(p): axum::Extension<crate::security::Principal>,
+) -> Result<Json<SandboxOverview>, HttpError> {
+    let mut result = app.store.sandbox_overview().await?;
+    if p.key.is_some() {
+        result
+            .items
+            .retain(|row| !row.sandbox.metadata.contains_key(qemu::ADMIN_TRIAL));
+    }
+    Ok(Json(result))
+}
+
+// Check typed input after authentication. Raw requests, batches and warm
+// pools cannot opt into the private workbench review path using metadata.
+fn check_public_disk(
+    registry: Option<&crate::qemu::Registry>,
+    request: &CreateSandbox,
+) -> Result<(), ApiError> {
+    let Some(registry) = registry else {
+        return Ok(());
+    };
+    if request.metadata.contains_key(qemu::ADMIN_TRIAL)
+        || (qemu::profile(&request.profile)
+            && !request
+                .image
+                .split_once('@')
+                .is_some_and(|(env, _)| registry.published(env).is_ok()))
+    {
+        return Err(ApiError::new(
+            ErrorCode::Forbidden,
+            "Use a published QEMU template",
+        ));
+    }
+    Ok(())
 }
 
 type AdmissionResponse = (
@@ -751,12 +786,17 @@ struct PageQuery {
 )]
 async fn list(
     State(app): State<AppState>,
+    axum::Extension(principal): axum::Extension<crate::security::Principal>,
     ApiQuery(query): ApiQuery<PageQuery>,
 ) -> Result<Json<SandboxPage>, HttpError> {
     let mut page = app
         .store
         .list_sandboxes(query.after, query.limit.unwrap_or(100))
         .await?;
+    if principal.key.is_some() {
+        page.items
+            .retain(|s| !s.metadata.contains_key(qemu::ADMIN_TRIAL));
+    }
     for value in &mut page.items {
         app.store.redact_template_sandbox(value).await?;
     }

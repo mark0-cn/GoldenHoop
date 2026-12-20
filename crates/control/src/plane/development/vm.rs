@@ -23,8 +23,17 @@ impl Settings {
 }
 impl Hub {
     pub(super) fn vm_image(&self, s: &Settings) -> Result<model::Image, Fault> {
+        self.approved_vm(s, false)
+    }
+    fn approved_vm(&self, s: &Settings, admin: bool) -> Result<model::Image, Fault> {
         let provider = self.qemu.as_ref().ok_or_else(missing)?;
-        let image = provider.published(&s.environment).map_err(fault)?;
+        let image = provider.selected(&s.environment, admin).map_err(fault)?;
+        if image.admin_only && (s.prefer_warm || s.machine || !s.temporary || !admin) {
+            return Err(Fault(
+                FORBIDDEN,
+                "Private reviews require a new temporary desktop",
+            ));
+        }
         if s.memory
             || !s.cpu_millis.is_multiple_of(1000)
             || !s.connections.is_empty()
@@ -48,7 +57,7 @@ impl Hub {
 impl Unified {
     pub(super) fn check_environment(&self, hub: &Hub, s: &Settings) -> Result<(), Fault> {
         if s.vm() {
-            hub.vm_image(s)?;
+            hub.approved_vm(s, self.caller.is_none())?;
             return s.check(std::slice::from_ref(&s.environment));
         }
         if s.machine {
@@ -57,7 +66,7 @@ impl Unified {
         s.check(&self.dev_envs()?)
     }
     pub(super) async fn open_vm(&self, hub: &Hub, w: &mut Workspace) -> Result<(), Fault> {
-        let image = hub.vm_image(&w.settings)?;
+        let image = hub.approved_vm(&w.settings, self.caller.is_none() && w.owner == self.id)?;
         let member = self.dev_member()?;
         if w.sandbox.is_none() && w.settings.prefer_warm {
             self.try_warm(hub, w).await?
@@ -66,6 +75,10 @@ impl Unified {
             id
         } else {
             let mut spec = CreateSandbox::new(image.profile(), image.reference().map_err(fault)?);
+            if image.admin_only {
+                spec.metadata
+                    .insert(model::ADMIN_TRIAL.into(), w.id.to_string());
+            }
             spec.resources.cpu_millis = w.settings.cpu_millis;
             spec.resources.memory_bytes = w.settings.memory_mib << 20;
             spec.ttl_seconds = w.settings.ttl_seconds;

@@ -13,8 +13,10 @@ pub(super) async fn create(
     State(app): State<AppState>,
     axum::Extension(principal): axum::Extension<crate::security::Principal>,
     headers: HeaderMap,
+    catalog: Option<axum::Extension<crate::qemu::Registry>>,
     ApiJson(request): ApiJson<CreateSandboxBatch>,
 ) -> Result<(StatusCode, Json<SandboxBatch>), HttpError> {
+    check_public_disk(catalog.as_deref(), &request.template)?;
     if request.template.network != NetworkPolicy::default() {
         principal.require(KeyPermission::Network)?;
     }
