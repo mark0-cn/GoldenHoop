@@ -29,5 +29,11 @@ shared:
   postgresService: ""
   s3Service: ""
   registryClaim: ""
+  # Opt in only on a dedicated KubeVirt namespace with admission and network policy enforcement.
+  diskCopy:
+    enabled: false
+    namespace: ""
+    providerAccount: ""
+    installation: ""
   operatorSecret: ""
   build: ""

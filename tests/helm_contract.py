@@ -96,6 +96,25 @@ def main():
         op = objects["Deployment", "trial-gh-operator"]["spec"]["template"]["spec"]
         assert op["automountServiceAccountToken"] is False
         assert [v["secret"]["secretName"] for v in op["volumes"]] == ["operator"]
+    option = ["--set", "shared.diskCopy.enabled=true", "--set-string",
+              "shared.diskCopy.namespace=trial-vms,shared.diskCopy.providerAccount=vm-provider,shared.diskCopy.installation=eb6311a2-cc6b-420c-a6d7-4ae05e623a78"]
+    render(*shared, *option, valid=False)
+    option += ["--set-string", "shared.registryClaim=registry"]
+    for bad in ("shared.diskCopy.namespace=control", "shared.diskCopy.providerAccount=default",
+                "shared.diskCopy.installation=bad", "shared.diskCopy.namespace=kube-system"):
+        render(*shared, *option, "--set-string", bad, valid=False)
+    enabled = render(*shared, *option)
+    policy = "goldenhoop-copy-eb6311a2cc6b420ca6d74ae05e623a78"
+    assert enabled[("ValidatingAdmissionPolicy", policy)]["spec"]["failurePolicy"] == "Fail"
+    assert enabled[("ValidatingAdmissionPolicyBinding", policy)]["spec"]["validationActions"] == ["Deny"]
+    assert enabled[("ServiceAccount", "gh-system-copy")]["automountServiceAccountToken"] is False
+    assert enabled[("NetworkPolicy", "gh-system-copy")]["spec"]["egress"] == []
+    assert enabled[("Role", "gh-system-copy")]["rules"] == [
+        {"apiGroups":[""], "resources":["pods"], "verbs":["create","get","delete"]}]
+    assert enabled[("RoleBinding", "gh-system-copy")]["subjects"][0]["name"] == "vm-provider"
+    for container in enabled[("Deployment", "trial-gh")]["spec"]["template"]["spec"]["containers"]:
+        helpers = [e["value"] for e in container.get("env",[]) if e["name"] == "GOLDENHOOP_QEMU_COPY_IMAGE"]
+        assert helpers == ([container["image"]] if container["name"] in ("api", "worker") else [])
     alternate = render(*shared, "--set-string", "shared.nodeAddress=10.1.2.4")
     checksum = "checksum/gateway"
     assert alternate["Deployment", "trial-gh"]["spec"]["template"]["metadata"]["annotations"][checksum] != (

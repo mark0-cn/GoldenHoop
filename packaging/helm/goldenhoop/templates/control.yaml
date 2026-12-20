@@ -149,6 +149,9 @@ spec:
             - {name: GOLDENHOOP_EXPECTED_REVISION, value: {{ .Values.shared.build | quote }}}
             {{- if .Values.shared.registryClaim }}
             - {name: GOLDENHOOP_QEMU_CONFIG, value: /private/qemu.json}
+            {{- if .Values.shared.diskCopy.enabled }}
+            - {name: GOLDENHOOP_QEMU_COPY_IMAGE, value: {{ $image | quote }}}
+            {{- end }}
             {{- end }}
             {{- end }}
             {{- if .Values.traceEndpoint }}
@@ -200,6 +203,9 @@ spec:
             - {name: GOLDENHOOP_EXPECTED_REVISION, value: {{ .Values.shared.build | quote }}}
             {{- if .Values.shared.registryClaim }}
             - {name: GOLDENHOOP_QEMU_CONFIG, value: /private/qemu.json}
+            {{- if .Values.shared.diskCopy.enabled }}
+            - {name: GOLDENHOOP_QEMU_COPY_IMAGE, value: {{ $image | quote }}}
+            {{- end }}
             {{- end }}
             {{- end }}
             {{- if .Values.traceEndpoint }}

@@ -20,20 +20,48 @@ pub(crate) async fn browser_scope(
         .await
         .map_err(db)?;
     let Some(owner) = owner else { return Ok(()) };
-    let rows: Vec<String> = sqlx::query_scalar(
-        "SELECT w.sandbox FROM workspaces w WHERE w.owner=$1 AND w.sandbox IS NOT NULL
-         UNION SELECT d.sandbox_id FROM desktop_workspace_generations d
+    let rows: Vec<(String,String)> = sqlx::query_as(
+        "SELECT visible.sid,CASE WHEN m.key IS NOT NULL AND m.value=visible.project THEN s.request
+                                  WHEN m.key IS NOT NULL THEN 'denied' ELSE '' END
+         FROM (SELECT w.sandbox AS sid,w.id AS project FROM workspaces w WHERE w.owner=$1 AND w.sandbox IS NOT NULL
+         UNION SELECT d.sandbox_id,w.id FROM desktop_workspace_generations d
          JOIN workspaces w ON w.sandbox=d.workspace_id WHERE w.owner=$1
          AND NOT EXISTS (SELECT 1 FROM desktop_workspace_generations newer
-                         WHERE newer.workspace_id=d.workspace_id AND newer.generation>d.generation)"
-    ).bind(owner).fetch_all(conn).await.map_err(db)?;
-    for id in rows {
+                         WHERE newer.workspace_id=d.workspace_id AND newer.generation>d.generation)) AS visible
+         LEFT JOIN meta m ON m.key='private-review-v1.' || visible.sid
+         LEFT JOIN sandboxes s ON s.id=visible.sid"
+    ).bind(&owner).fetch_all(&mut *conn).await.map_err(db)?;
+    for (id, private) in rows {
+        if !private.is_empty() {
+            if private == "denied" {
+                continue;
+            }
+            let r: CreateSandbox = decode(&private)?;
+            let (env, sha) = r.image.split_once("@sha256:").ok_or_else(internal)?;
+            let image = qemu::version(env).ok_or_else(internal)?;
+            if crate::disk_access::grant(conn, image, sha, owner.parse().map_err(|_| internal())?)
+                .await?
+                .is_none()
+            {
+                continue;
+            }
+        }
         ids.insert(Uuid::parse_str(&id).map_err(|_| internal())?);
     }
     Ok(())
 }
 
 impl Store {
+    /// Check the durable session association. Only these keys have a dynamic
+    /// resource list which may change while unrelated runs remain connected.
+    pub async fn browser_session(&self, id: Uuid) -> Result<bool, ApiError> {
+        let owner: Option<String> = sqlx::query_scalar("SELECT value FROM meta WHERE key=$1")
+            .bind(format!("browser-session-v1.{id}"))
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(db)?;
+        Ok(owner.is_some_and(|v| v.parse::<Uuid>().is_ok_and(|id| !id.is_nil())))
+    }
     async fn resolve_browser_scope(&self, mut key: ApiKey) -> Result<ApiKey, ApiError> {
         if matches!(&key.resources, KeyResources::Sandboxes(ids) if ids.is_empty()) {
             let mut conn = self.pool.acquire().await.map_err(db)?;

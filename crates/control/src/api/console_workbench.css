@@ -298,3 +298,21 @@ button:disabled:not([aria-busy=true]){cursor:not-allowed}
 .vm-signals small{flex:1 1 19rem}
 .vm-state{min-width:8rem}
 .qemu-image progress{inline-size:min(100%,20rem);accent-color:var(--accent,#127566)}
+
+.disk-summary,.disk-roster,.disk-jobs{display:grid;min-width:0;gap:12px}
+.disk-roster{max-height:min(390px,44dvh);overflow-y:auto;overscroll-behavior:contain;padding:2px 4px 4px 0}
+.disk-summary{background:#f1f7f6;border-radius:10px;padding:14px;gap:5px;overflow-wrap:anywhere}
+.disk-recipient{margin:0;min-width:0;border:1px solid var(--line,#dce5e4);border-radius:10px;padding:8px 14px 11px}
+.disk-recipient legend{padding:0 5px;max-width:100%;font-weight:650;overflow-wrap:anywhere}
+.disk-rights,.disk-toggle{display:flex;align-items:center;gap:8px}
+.disk-rights{flex-wrap:wrap;gap:4px 28px}
+.disk-toggle input[type=checkbox]{margin:0;min-height:0;width:18px;height:18px;flex:none;accent-color:#116e60}
+.disk-toggle label{display:block;font-weight:500;cursor:pointer;margin:0;padding-block:9px}
+.disk-toggle input:disabled+label{color:#687780;cursor:default}
+.disk-recipient[hidden]{display:none}
+.disk-jobs .section-title,.disk-jobs h2{margin:0}
+.disk-job{padding:10px 0 0;border-top:1px solid var(--line,#dce5e4);flex-wrap:wrap;gap:10px}
+.disk-job>.wb-stack{min-width:0;gap:3px;overflow-wrap:anywhere}
+.disk-job>.actions{flex-wrap:wrap}
+.qemu-image>.actions{flex:1 1 22rem;justify-content:flex-end}
+@media(max-width:780px){.qemu-image>.actions{justify-content:flex-start}}

@@ -168,13 +168,21 @@ impl Unified {
                 .list()
                 .map_err(vm::fault)?
                 .into_iter()
-                .filter(|i| i.selectable(self.caller.is_none()))
+                .filter(|i| i.selectable(true))
             {
+                let rights = if image.admin_only {
+                    self.disk_permissions(&image).await?
+                } else {
+                    None
+                };
+                if image.admin_only && rights.is_none() {
+                    continue;
+                }
                 let managed = image.spec.managed;
                 options.push(json!({"name":goldenhoop_protocol::qemu::environment(image.id),"title":image.spec.name,"os":image.spec.os,
-                    "profile":image.profile(),"image":image.reference().map_err(vm::fault)?,"qemu":true,"managed":managed,
+                    "profile":image.profile(),"version_id":image.id,"image":image.reference().map_err(vm::fault)?,"qemu":true,"managed":managed,
                     "ready":ready(image.profile()).is_some(),"desktop":true,"hibernate":false,"online_resize":false,
-                    "admin_only":image.admin_only,"machine":!image.admin_only && registry.clones_enabled(),"virtual_bytes":image.virtual_bytes,"temporary_disk":"copy_on_write","commands":managed,"files":managed,"network":managed}));
+                    "admin_only":image.admin_only && self.caller.is_none(),"assigned":image.admin_only && self.caller.is_some(),"disk_tasks":image.admin_only && registry.copies_enabled() && image.spec.os==goldenhoop_protocol::qemu::Guest::Windows,"can_snapshot":rights.is_some_and(|g|g.can_snapshot),"machine":!image.admin_only && registry.clones_enabled(),"virtual_bytes":image.virtual_bytes,"temporary_disk":"copy_on_write","commands":managed,"files":managed,"network":managed}));
             }
         }
         Ok(Json(json!({"environments":options,"can_create":self.dev_permit(true,Network::Offline).is_ok(),
@@ -215,7 +223,7 @@ impl Unified {
         proposal
             .extra_hosts
             .retain(|h| !hub.defaults.borrow().domains.contains(h));
-        self.check_environment(hub, &proposal.settings)?;
+        self.check_environment(hub, &proposal.settings).await?;
         self.check_display(config, &proposal.settings)?;
         hub.check_connections(owner, &proposal.settings).await?;
         let id = self
@@ -368,6 +376,9 @@ impl Unified {
             hub.disconnect(expired);
             w.released();
             hub.update(&w).await?;
+        }
+        if w.settings.vm() && matches!(action, "restart" | "display" | "open") {
+            self.workspace_image(hub, &w.settings).await?;
         }
         if action == "restart" && w.settings.vm() {
             let sid = current.sandbox_id.ok_or_else(invalid)?;
@@ -540,6 +551,7 @@ impl Unified {
         }
         self.dev_permit(false, Network::Offline)?;
         match (req.method(), parts) {
+            (_, ["v1", "disk-tasks", rest @ ..]) => self.disk_route(config, hub, req, rest).await,
             (_, ["v1", "sandbox-connections", rest @ ..]) => self.connections(hub, req, rest).await,
             (_, ["v1", "sandbox-network"]) => self.software_sources(hub, req).await,
             (_, ["v1", "sandbox-presets", rest @ ..]) => self.presets(config, req, rest).await,
@@ -561,7 +573,12 @@ impl Unified {
                 let items=stream::iter(hub.list(owner).await?)
                     .map(|w|async move{
                         let binding=self.resolve_binding(hub,&w).await?;
-                        let vm=goldenhoop_protocol::qemu::version(&w.settings.environment).and_then(|_|hub.qemu.as_ref()?.version_info(&w.settings.environment).ok()).map(|image|json!({"title":image.spec.name,"os":image.spec.os,"managed":image.spec.managed}));
+                        let vm=if let Some(image)=goldenhoop_protocol::qemu::version(&w.settings.environment).and_then(|_|hub.qemu.as_ref()?.version_info(&w.settings.environment).ok()){
+                            let rights=if image.admin_only {self.disk_permissions(&image).await?}else{None};
+                            Some(json!({"title":image.spec.name,"os":image.spec.os,"managed":image.spec.managed,"restricted":image.admin_only,
+                                "can_use":image.selectable(rights.is_some()),"can_snapshot":rights.is_some_and(|r|r.can_snapshot),
+                                "version_id":image.id}))
+                        }else{None};
                         Ok::<_,Fault>(json!({"binding":binding,"vm":vm,"settings":w.settings,"settings_revision":w.settings_revision,"extra_hosts":w.extra_hosts,
                             "ready":w.ready,"warm_pool":w.warm_pool,"saved_at":w.saved_at,"version":w.version,"expires_at":w.expires_at,
                             "workspace_mib":w.workspace_mib,"retained_workspace_mib":w.retained_workspace_mib}))

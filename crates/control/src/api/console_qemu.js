@@ -1,6 +1,7 @@
 // File selection reads only a local 512-byte header. No upload occurs before submission.
 // Never persist the file handle, bearer or private path.
 import {element,group,bytes,date,field,select} from "./ui.js";
+import {assignments,loadTasks,taskList} from "./disks.js";
 
 const api="v1/qemu/images";
 const phases={uploading:"等待上传",verifying:"校验中",importing:"导入系统盘",booting:"试启动中",
@@ -210,16 +211,22 @@ export async function imageManager(ctx){
     unavailable:"没有节点满足 Windows 加速要求，暂时只能导入 Linux 系统盘。"}[data.windows_profile];
   if(profile)wrap.append(element("small",profile));
   wrap.append(guide);
+  const tasks=data.disk_tasks?await loadTasks(ctx):[];
+  const progress=taskList(ctx,tasks,"images");
+  if(progress)wrap.append(progress);
   if(!data.items.length)wrap.append(element("p","还没有系统镜像。准备一份完整的 QEMU 系统盘即可开始。"));
   for(const im of data.items){
     const url=api+"/"+uuid(im.id);
     const actions=group("actions");
     const pending=operational.has(im.phase);
     if(pending)wrap.dataset.live="true";
-    const state=element("span",im.admin_only?"仅管理员试用":phases[im.phase]||"待核实","badge "+(pending?"waiting in-progress":im.phase==="published"?"good":im.phase==="failed"?"bad":"waiting"));
+    const members=data.assigned_users?.[im.id]||0;
+    const version=tasks.find(j=>j.action==="save_version"&&j.result_id===im.id&&j.phase==="ready");
+    const state=element("span",im.admin_only?(members?"已指定 "+members+" 人":"仅管理员"):phases[im.phase]||"待核实","badge "+(pending?"waiting in-progress":im.phase==="published"?"good":im.phase==="failed"?"bad":"waiting"));
     const text=group("wb-stack",group("actions",element("strong",im.spec.name),state),
       element("small",sourceLabel(im)+" · "+date(im.created_at)),
       element("small","已接收 "+bytes(im.received)+" / "+bytes(im.spec.bytes)+(im.virtual_bytes?" · 虚拟容量 "+bytes(im.virtual_bytes):"")));
+    if(version)text.append(element("small","从配置草稿保存 · 来源版本 "+version.image.slice(0,8)+" · 当前版本 "+im.id.slice(0,8)));
     if(im.phase==="uploading"){
       const meter=element("progress");
       meter.setAttribute("aria-label",im.spec.name+" 已确认的上传进度");
@@ -239,15 +246,23 @@ export async function imageManager(ctx){
     if(im.phase==="failed")actions.append(button("重试验证",()=>op("verify",null,null,"已重新提交校验")));
     if(["review","retired"].includes(im.phase)&&!im.spec.managed&&!im.admin_only)
       actions.append(button("仅管理员试用",()=>op("admin-review","允许管理员创建离线临时桌面。其他成员和 API 密钥均不可使用，原始上传分片将释放。","开启试用","已开启管理员试用"),"primary"));
-    if(["review","retired"].includes(im.phase))
-      actions.append(button(im.admin_only?"向成员发布":"发布模板",()=>op("publish","发布后有创建权限的成员可以使用。请确认已验证系统启动、授权范围并清除磁盘内的个人数据和密钥。","确认发布","模板已发布"),im.admin_only?"":"primary"));
+    if(["review","retired"].includes(im.phase)&&!im.admin_only&&!version)
+      actions.append(button("向全部成员发布",()=>op("publish","所有有创建权限的成员均可使用。若只授权给部分用户，请先选择「仅管理员试用」。请确认已清除个人数据和密钥。","确认全部发布","模板已发布")));
+    if(im.phase==="retired"){
+      actions.append(button("删除已停用版本",()=>op("purge","永久删除「"+im.spec.name+"」及其系统盘？请先删除依赖此版本的工作盘和个人快照。此操作不可撤销。","永久删除此版本","已删除停用版本"),"danger"));
+    }
     if(im.phase==="published"||im.admin_only){
-      if(im.admin_only)text.append(element("small","仅管理员可创建临时离线桌面。请检查系统内容和授权后再向成员发布。"));
+      if(im.admin_only) {
+        const canSave=data.disk_tasks&&im.spec.os==="windows";
+        text.append(element("small",canSave?"试用不保留更改。要预装软件，请创建配置草稿，关机后保存为新版本。":"临时试用不保留更改。请检查系统内容和授权后再向指定用户发布。"));
+        if(canSave)actions.append(button("创建配置草稿",()=>ctx.launch("develop",{environment:"qemu-"+im.id.replaceAll("-",""),desktop:true,memory_mib:4096,persistence:"machine",name:im.spec.name.slice(0,37)+" · 配置草稿 "+ctx.key().slice(0,5)}),"primary"));
+        actions.append(button(members?"管理用户权限":"发布给指定用户",()=>assignments(ctx,im,canSave)));
+      }
       const count=data.private_layers?.[im.id];
       text.append(element("small","临时实例共用一份只读基础盘，分别保存改动。"+(Number.isSafeInteger(count)?"当前有 "+count+" 个独立写入层。":"")));
-      actions.append(button(im.admin_only?"创建试用桌面":"创建沙箱",()=>ctx.launch("develop",{environment:"qemu-"+im.id.replaceAll("-",""),desktop:true,memory_mib:4096}),im.admin_only?"primary":""),
-        button("停用",()=>op("retire","停用后仍保留磁盘，暂停从此版本创建或重新启动沙箱。","确认停用","已停止新分配")));
-    }else if(!pending&&im.phase!=="retired"||im.phase==="cancelling"){
+      actions.append(button(im.admin_only?"创建试用桌面":"创建沙箱",()=>ctx.launch("develop",{environment:"qemu-"+im.id.replaceAll("-",""),desktop:true,memory_mib:4096})));
+      if(!members)actions.append(button("停用",()=>op("retire","停用后仍保留磁盘，暂停从此版本创建或重新启动沙箱。","确认停用","已停止新分配")));
+    }else if(!pending&&im.phase!=="retired"&&im.phase!=="cancelling"){
       actions.append(button("取消导入",()=>op("cancel","删除此次导入的分片和未发布的磁盘？","确认删除","导入记录已清理"),"danger"));
     }
     wrap.append(group("row qemu-image",text,actions));

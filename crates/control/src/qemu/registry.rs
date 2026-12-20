@@ -146,8 +146,14 @@ impl Registry {
         let Some(path) = std::env::var_os("GOLDENHOOP_QEMU_CONFIG") else {
             return Ok(None);
         };
-        let config: Config = serde_json::from_slice(&private_file(Path::new(&path), false)?)
+        let mut config: Config = serde_json::from_slice(&private_file(Path::new(&path), false)?)
             .map_err(|_| invalid("Invalid QEMU configuration"))?;
+        config.copy_image = std::env::var_os("GOLDENHOOP_QEMU_COPY_IMAGE")
+            .map(|v| {
+                v.into_string()
+                    .map_err(|_| invalid("Invalid system copy helper"))
+            })
+            .transpose()?;
         Self::open(config, installation).map(Some)
     }
     pub(super) fn open(config: Config, installation: Uuid) -> Result<Self> {
@@ -280,8 +286,13 @@ impl Registry {
     pub fn published(&self, environment: &str) -> Result<Image> {
         self.selected(environment, false)
     }
-    /// Only a verified installation administrator may opt into the private
-    /// review path. Prewarming and ordinary API requests use published().
+    /// Serialize allowlist changes with administrator distribution actions.
+    /// Keep this guard until the complete access change is durable.
+    pub fn distribution_lock(&self, id: Uuid) -> Result<File> {
+        lock(&self.root().join(format!("access-{id}.lock")))
+    }
+    /// Restricted versions require an independent access check in the workbench.
+    /// Prewarming and ordinary API requests always use published().
     pub fn selected(&self, environment: &str, administrator: bool) -> Result<Image> {
         let r = self.record(version(environment).ok_or_else(missing)?)?;
         if !administrator && r.image.admin_only {

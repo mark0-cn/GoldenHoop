@@ -2116,7 +2116,7 @@ let intervalSeconds = 0;
 let timer;
 function schedule() {
   clearTimeout(timer);
-  if (!token || !["#overview","#projects","#files","#jobs","#cluster","#workspaces","#sandboxes","#snapshots","#pools","#skill","#images",""].includes(location.hash)) return;
+  if (!token || !["#overview","#projects","#files","#jobs","#cluster","#workspaces","#sandboxes","#snapshots","#pools","#skill","#images","#archives",""].includes(location.hash)) return;
   const busy=content.querySelector(".in-progress,[data-pending=true]");
   const live=content.querySelector("[data-live=true]");
   const delay=busy?3000:live?10000:intervalSeconds*1000;

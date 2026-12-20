@@ -10,6 +10,7 @@ mod agents;
 mod catalog;
 mod checkpoint;
 mod connections;
+mod disks;
 mod display;
 mod launch;
 mod network;
@@ -302,7 +303,7 @@ impl Unified {
                 }
                 Method::POST => {
                     let settings: Settings = serde_json::from_value(body).map_err(|_| invalid())?;
-                    self.check_environment(hub, &settings)?;
+                    self.check_environment(hub, &settings).await?;
                     if settings.memory {
                         return Err(invalid());
                     }
@@ -433,7 +434,7 @@ impl Unified {
             }
             (Method::PUT, []) => {
                 let settings: Settings = serde_json::from_value(body).map_err(|_| invalid())?;
-                self.check_environment(hub, &settings)?;
+                self.check_environment(hub, &settings).await?;
                 self.check_display(config, &settings)?;
                 self.dev_permit(true, settings.network)?;
                 hub.check_connections(owner, &settings).await?;
@@ -567,6 +568,9 @@ impl Unified {
         w: &mut Workspace,
         publish: bool,
     ) -> Result<(), Fault> {
+        if w.settings.vm() {
+            self.workspace_image(hub, &w.settings).await?;
+        }
         if let Some(sid) = w.sandbox.filter(|_| w.ready) {
             if !w.settings.startup.is_empty() && w.startup_execution.is_none() {
                 w.startup_execution = Some(self.start_user_command(hub, w, sid).await?);

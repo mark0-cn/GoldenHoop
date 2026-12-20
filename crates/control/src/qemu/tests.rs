@@ -29,6 +29,7 @@ pub(super) fn isolated() -> (tempfile::TempDir, Registry) {
         windows_optimizations: windows::Policy::Auto,
         max_staging_gib: 32,
         clone_storage: true,
+        copy_image: None,
         object_storage: None,
     };
     config.validate(config.installation).unwrap();

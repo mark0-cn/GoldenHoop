@@ -1,0 +1,180 @@
+use super::*;
+
+fn setup() -> (tempfile::TempDir, Registry, Job) {
+    let (d, mut r) = crate::qemu::tests::isolated();
+    let helper = format!("test.invalid/control@sha256:{}", "b".repeat(64));
+    let cfg = Arc::make_mut(&mut r.cluster.config);
+    cfg.copy_image = Some(helper.clone());
+    cfg.clone_storage = false;
+    let actor = cfg.installation;
+    let image = Uuid::new_v4();
+    let source_uid = Uuid::new_v4();
+    let sha = "a".repeat(64);
+    let spec = Import {
+        name: "Source".into(),
+        os: Guest::Windows,
+        bus: Bus::Sata,
+        firmware: Firmware::Bios,
+        managed: false,
+        bytes: GIB,
+        format: Format::Raw,
+        sha256: Some(sha.clone()),
+    };
+    r.begin(image, spec).unwrap();
+    let mut item = r.record(image).unwrap();
+    item.image.admin_only = true;
+    item.image.phase = Phase::Review;
+    item.image.sha256 = Some(sha.clone());
+    item.image.virtual_bytes = Some(GIB);
+    item.cleared = true;
+    item.pv_uid = Some(source_uid);
+    r.write(&item).unwrap();
+    let project = Uuid::new_v4();
+    let job = Job {
+        actor,
+        helper,
+        intent: Uuid::new_v4(),
+        source_uid,
+        source_name: format!("gh-image-{image}"),
+        expected: Some(sha),
+        target_uid: Some(Uuid::new_v4()),
+        pod_uid: Some(Uuid::new_v4()),
+        view: CopyView {
+            id: Uuid::new_v4(),
+            action: CopyAction::Prepare,
+            name: "test".into(),
+            image,
+            project,
+            generation: 0,
+            point: None,
+            result_id: project,
+            phase: Step::Copying,
+            created_at: Utc::now(),
+            completed_at: None,
+            bytes: GIB,
+            written: None,
+            sha256: None,
+            detail: None,
+        },
+    };
+    (d, r, job)
+}
+
+#[test]
+fn fixed_pod_and_verified_outcome() {
+    let (_d, r, mut j) = setup();
+    let c = &r.cluster;
+    assert!(pinned(&j.helper));
+    assert!(!pinned("test.invalid:latest"));
+    let mut pod = j.plan(c);
+    pod["metadata"]["uid"] = json!(j.pod_uid);
+    assert_eq!(j.verify_pod(c, &pod).unwrap(), j.pod_uid.unwrap());
+    for (path, other) in [
+        ("/metadata/uid", json!(Uuid::new_v4())),
+        (
+            "/spec/volumes/0/persistentVolumeClaim/readOnly",
+            json!(false),
+        ),
+        (
+            "/spec/volumes/1/persistentVolumeClaim/claimName",
+            json!(j.source_name),
+        ),
+        ("/spec/serviceAccountName", json!("privileged")),
+        ("/spec/containers/0/image", json!("unverified:latest")),
+        ("/spec/automountServiceAccountToken", json!(true)),
+    ] {
+        let mut changed = pod.clone();
+        *changed.pointer_mut(path).unwrap() = other;
+        assert!(j.verify_pod(c, &changed).is_err());
+    }
+    let mut v = json!({"status":{"phase":"Succeeded","containerStatuses":[{"name":"copy","restartCount":0,
+        "state":{"terminated":{"exitCode":0}}}]}});
+    assert!(j.receipt(&v).is_err());
+    for (n, h) in [(GIB - 1, "a".repeat(64)), (GIB, "e".repeat(64))] {
+        v["status"]["containerStatuses"][0]["state"]["terminated"]["message"] =
+            json!(json!({"bytes":n,"written":512,"sha256":h,"original_sha256":h}).to_string());
+        assert!(j.receipt(&v).is_err());
+    }
+    v["status"]["containerStatuses"][0]["state"]["terminated"]["message"] = json!(
+        json!({"bytes":GIB,"written":512,"sha256":j.expected,"original_sha256":j.expected})
+            .to_string()
+    );
+    j.receipt(&v).unwrap();
+    assert_eq!(j.view.sha256, j.expected);
+    v["status"]["containerStatuses"][0]["state"]["terminated"]["exitCode"] = json!(1);
+    assert!(j.receipt(&v).is_err());
+}
+
+#[tokio::test]
+async fn fenced_restore_points_and_immutable_versions() {
+    let (_dir, r, mut j) = setup();
+    j.view.sha256 = j.expected.clone();
+    let version = j.view.image;
+    let project = j.view.project;
+    r.commit_job(&j).unwrap();
+    assert_eq!(r.copy_reservations().unwrap(), GIB);
+    assert!(r.disk_tasks(Uuid::new_v4()).unwrap().is_empty());
+    assert!(r.check_disk_idle(project).is_err());
+    assert!(r.delete_system(project).await.is_err());
+    let mut request = goldenhoop_protocol::CreateSandbox::new(
+        CONSOLE,
+        r.selected(&environment(version), true)
+            .unwrap()
+            .reference()
+            .unwrap(),
+    );
+    request
+        .metadata
+        .insert(ADMIN_TRIAL.into(), project.to_string());
+    assert!(
+        r.reserve_system(project, Uuid::new_v4(), version, &mut request)
+            .is_err()
+    );
+    j.view.phase = Step::Verifying;
+    r.commit_result(&j).unwrap();
+    r.commit_result(&j).unwrap();
+    j.view.phase = Step::Ready;
+    r.commit_job(&j).unwrap();
+    assert_eq!(r.copy_reservations().unwrap(), GIB);
+    let mut point = j.clone();
+    point.view.id = Uuid::new_v4();
+    point.view.action = CopyAction::Snapshot;
+    point.view.result_id = Uuid::new_v4();
+    point.target_uid = Some(Uuid::new_v4());
+    r.commit_job(&point).unwrap();
+    let mut restore = CopyOrder {
+        actor: j.actor,
+        action: CopyAction::Restore,
+        request: Uuid::new_v4(),
+        name: "new".into(),
+        image: version,
+        project: Uuid::new_v4(),
+        generation: 0,
+        point: Some(point.view.id),
+    };
+    assert!(r.point(&restore).is_ok());
+    restore.actor = Uuid::new_v4();
+    assert!(r.point(&restore).is_err());
+    assert!(r.delete_point(restore.actor, point.view.id).is_err());
+    restore.action = CopyAction::SaveVersion;
+    restore.point = None;
+    assert!(r.queue_copy(restore).is_err());
+    let mut next = point.clone();
+    next.view.action = CopyAction::SaveVersion;
+    next.view.result_id = Uuid::new_v4();
+    next.view.sha256 = Some("c".repeat(64));
+    next.target_uid = Some(Uuid::new_v4());
+    r.commit_result(&next).unwrap();
+    assert!(r.published(&environment(next.view.result_id)).is_err());
+    assert_eq!(
+        r.record(next.view.result_id).unwrap().image.sha256,
+        next.view.sha256
+    );
+    assert_eq!(r.record(version).unwrap().image.sha256, j.expected);
+    next.target_uid = Some(Uuid::new_v4());
+    assert!(r.commit_result(&next).is_err());
+    r.reserve_system(project, Uuid::new_v4(), version, &mut request)
+        .unwrap();
+    Driver::new(r.clone(), false).validate(&request).unwrap();
+    assert!(Driver::new(r, false).warm(&request).is_err());
+}

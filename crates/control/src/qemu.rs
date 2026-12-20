@@ -2,6 +2,8 @@
 //! installations have no registry, credentials, workload access or demo disks.
 mod capacity;
 mod cluster;
+mod copies;
+pub use copies::{CopyAction, CopyOrder, CopyView};
 mod driver;
 mod import;
 mod registry;
@@ -72,6 +74,8 @@ struct Config {
     windows_optimizations: windows::Policy,
     #[serde(default)]
     clone_storage: bool,
+    #[serde(skip)]
+    copy_image: Option<String>,
 }
 impl Config {
     fn upload_limit(&self) -> u64 {
@@ -116,6 +120,10 @@ impl Config {
             || self
                 .local_free_reserve_gib
                 .is_some_and(|g| !(1..=8192).contains(&g))
+            || self
+                .copy_image
+                .as_deref()
+                .is_some_and(|s| !copies::pinned(s))
             || !valid_proxy
         {
             return Err(invalid(

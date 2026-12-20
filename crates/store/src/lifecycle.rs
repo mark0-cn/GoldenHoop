@@ -58,7 +58,7 @@ pub(super) async fn insert_sandbox(
     insert_sandbox_record(tx, id, request, now, expires_at, charge).await
 }
 
-// A request-supplied label is not an authorization. Require the installation
+// A request-supplied label is not an authorization. Require the authorized
 // owner's unbound workspace, its current lease, and this transaction's newly
 // reserved root submission. Pool slots and batches cannot supply that proof.
 async fn validate_private_review(
@@ -73,11 +73,11 @@ async fn validate_private_review(
     let denied = || {
         ApiError::new(
             ErrorCode::Forbidden,
-            "Administrator workspace required for this disk",
+            "The workspace is not authorized for this disk",
         )
     };
     if request.profile != qemu::CONSOLE
-        || request.metadata.len() != 1
+        || request.metadata.len() != 1 + usize::from(request.metadata.contains_key(qemu::DISK))
         || logical.parse::<Uuid>().is_err()
         || request.network != NetworkPolicy::default()
     {
@@ -87,18 +87,29 @@ async fn validate_private_review(
     if qemu::version(env).is_none() || !qemu::digest(digest) {
         return Err(denied());
     }
-    let binding: Option<(String, String)> = sqlx::query_as(
-        "SELECT w.record,i.client_key FROM workspaces w
+    let binding: Option<(String, String, String, String)> = sqlx::query_as(
+        "SELECT w.record,i.client_key,w.owner,(SELECT CAST(installation_id AS TEXT) FROM metadata WHERE singleton) FROM workspaces w
          JOIN idempotency i ON i.resource_id=$1 AND i.scope='sandboxes:create'
-         WHERE w.id=$2 AND w.sandbox IS NULL
-         AND w.owner=(SELECT CAST(installation_id AS TEXT) FROM metadata WHERE singleton)",
+         WHERE w.id=$2 AND w.sandbox IS NULL",
     )
     .bind(id.to_string())
     .bind(logical)
     .fetch_optional(&mut **tx)
     .await
     .map_err(db)?;
-    let (data, key) = binding.ok_or_else(denied)?;
+    let (data, key, owner, installation) = binding.ok_or_else(denied)?;
+    if owner != installation
+        && crate::disk_access::grant(
+            tx,
+            qemu::version(env).ok_or_else(denied)?,
+            digest,
+            owner.parse().map_err(|_| denied())?,
+        )
+        .await?
+        .is_none()
+    {
+        return Err(denied());
+    }
     let record: serde_json::Value = decode(&data)?;
     let lease = record["lease"]
         .as_str()
@@ -107,7 +118,16 @@ async fn validate_private_review(
     if key != format!("dev-{logical}-{lease}")
         || record["id"].as_str() != Some(logical.as_str())
         || record["settings"]["environment"] != env
-        || record["settings"]["temporary"] != true
+        || match request.metadata.get(qemu::DISK) {
+            Some(attachment) => {
+                record["settings"]["temporary"] != false
+                    || record["settings"]["machine"] != true
+                    || attachment != &format!("{logical}/{lease}")
+            }
+            None => {
+                record["settings"]["temporary"] != true || record["settings"]["machine"] == true
+            }
+        }
     {
         return Err(denied());
     }
@@ -312,7 +332,7 @@ impl Store {
     }
 
     /// Resolve the private review marker written atomically with a sandbox.
-    /// Only bootstrap callers can use such a desktop, even after publication.
+    /// This marker survives retirement or subsequent publication.
     pub async fn private_review(&self, id: Uuid) -> Result<bool, ApiError> {
         let flag: Option<String> = sqlx::query_scalar("SELECT value FROM meta WHERE key=$1")
             .bind(format!("private-review-v1.{id}"))

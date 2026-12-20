@@ -9,6 +9,8 @@ use goldenhoop_control::{
 };
 use std::io::Read;
 
+#[cfg(target_os = "linux")]
+mod disk_copy;
 #[cfg(any(target_os = "linux", test))]
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod gateway;
@@ -119,6 +121,12 @@ struct Args {
 }
 #[derive(Subcommand)]
 enum Role {
+    /// Copy an offline system volume inside an isolated, single-use storage Pod.
+    #[cfg(target_os = "linux")]
+    #[command(hide = true)]
+    CopySystemDisk {
+        original_bytes: u64,
+    },
     /// Serve the browser console over HTTPS for explicitly selected local services.
     #[cfg(target_os = "linux")]
     ConsoleGateway {
@@ -252,6 +260,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
     let metadata = args.metadata.select();
     match args.command {
+        #[cfg(target_os = "linux")]
+        Role::CopySystemDisk { original_bytes } => disk_copy::run(original_bytes)?,
         #[cfg(target_os = "linux")]
         Role::ConsoleGateway {
             config,

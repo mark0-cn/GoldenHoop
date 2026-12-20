@@ -40,7 +40,7 @@ impl Unified {
         settings.network = Network::Offline;
         settings.startup.clear();
         settings.connections.clear();
-        self.check_environment(hub, &settings)?;
+        self.check_environment(hub, &settings).await?;
         let mut next = Workspace::new(owner, settings);
         next.retained_workspace_mib = original.retained_workspace_mib;
         next.version = 1;

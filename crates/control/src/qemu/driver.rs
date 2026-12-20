@@ -14,7 +14,6 @@ use readiness::Probe;
 use std::collections::{BTreeSet, HashMap};
 use tokio::sync::Mutex;
 
-const DISK: &str = "goldenhoop.qemu.disk";
 type Channel = Arc<Mutex<Option<(Uuid, Uuid, super::wire::Socket)>>>;
 type LeaseLocks = Arc<Mutex<HashMap<Uuid, Channel>>>;
 pub struct Driver {
@@ -42,13 +41,17 @@ struct Binding {
     display_verified: bool,
 }
 #[derive(Serialize, Deserialize)]
-struct PrivateDisk {
-    project: Uuid,
-    image: Uuid,
-    intent: Uuid,
-    pvc: Option<Uuid>,
-    holder: Option<Uuid>,
-    lease: Uuid,
+pub(super) struct PrivateDisk {
+    pub(super) project: Uuid,
+    pub(super) image: Uuid,
+    pub(super) intent: Uuid,
+    pub(super) pvc: Option<Uuid>,
+    pub(super) holder: Option<Uuid>,
+    pub(super) lease: Uuid,
+    #[serde(default)]
+    pub(super) copied: bool,
+    #[serde(default)]
+    pub(super) bytes: Option<u64>,
 }
 
 pub(super) struct Hardware<'a> {
@@ -213,7 +216,7 @@ impl Registry {
         Ok(())
     }
 
-    fn disk_path(&self, id: Uuid) -> PathBuf {
+    pub(super) fn disk_path(&self, id: Uuid) -> PathBuf {
         self.root().join(format!("disk-{id}.json"))
     }
     fn binding_path(&self, id: Uuid) -> PathBuf {
@@ -228,21 +231,27 @@ impl Registry {
         image: Uuid,
         request: &mut CreateSandbox,
     ) -> Result<()> {
-        if !self.clones_enabled() {
-            return Err(invalid("Storage class cloning has not been enabled"));
-        }
         let path = self.disk_path(project);
         let _lock = lock(&path.with_extension("lock"))?;
+        self.check_disk_idle(project)?;
         let disk = if path.try_exists().map_err(io)? {
             let mut d: PrivateDisk = read(&path)?;
             if d.project != project || d.image != image || (d.holder.is_some() && d.lease != lease)
             {
                 return Err(conflict("System disk is still attached"));
             }
+            if request.metadata.contains_key(ADMIN_TRIAL) && (!d.copied || d.pvc.is_none()) {
+                return Err(conflict("Prepare the workspace disk first"));
+            }
             d.lease = lease;
             d
         } else {
+            if !self.clones_enabled() || request.metadata.contains_key(ADMIN_TRIAL) {
+                return Err(conflict("No approved retained system disk"));
+            }
             PrivateDisk {
+                copied: false,
+                bytes: None,
                 project,
                 lease,
                 image,
@@ -260,6 +269,7 @@ impl Registry {
     pub async fn delete_system(&self, project: Uuid) -> Result<()> {
         let path = self.disk_path(project);
         let _lock = lock(&path.with_extension("lock"))?;
+        self.check_disk_idle(project)?;
         if !path.try_exists().map_err(io)? {
             return Ok(());
         }
@@ -289,7 +299,9 @@ impl Registry {
         let path = self.disk_path(project);
         let _lock = lock(&path.with_extension("lock"))?;
         let mut d: PrivateDisk = read(&path)?;
+        self.check_disk_idle(project)?;
         if lease.is_nil()
+            || (d.copied && d.pvc.is_none())
             || d.project != project
             || d.image != image.id
             || d.lease != lease
@@ -318,7 +330,15 @@ impl Registry {
         };
         let seen = c.verify(&v, &name, project, d.intent)?;
         if d.pvc.is_some_and(|id| id != seen)
-            || v["spec"]["dataSource"]["name"] != source
+            || if d.copied {
+                !v["spec"]["dataSource"].is_null()
+                    || !v["spec"]["dataSourceRef"].is_null()
+                    || v["spec"]["volumeMode"] != "Filesystem"
+                    || v["spec"]["storageClassName"] != c.config.storage_class
+                    || v["status"]["phase"] != "Bound"
+            } else {
+                v["spec"]["dataSource"]["name"] != source
+            }
             || !v["metadata"]["deletionTimestamp"].is_null()
         {
             return Err(conflict("Retained system disk changed"));
@@ -378,7 +398,13 @@ impl Driver {
         let image = self.registry.selected(env, review)?;
         if image.admin_only != review
             || (review
-                && (r.metadata.len() != 1 || r.metadata[ADMIN_TRIAL].parse::<Uuid>().is_err()))
+                && (r.metadata.len() != 1 + usize::from(r.metadata.contains_key(DISK))
+                    || r.metadata[ADMIN_TRIAL].parse::<Uuid>().is_err()
+                    || r.metadata.get(DISK).is_some_and(|token| {
+                        token
+                            .split_once('/')
+                            .is_none_or(|(id, _)| id != r.metadata[ADMIN_TRIAL])
+                    })))
         {
             return Err(invalid("Invalid private review binding"));
         }

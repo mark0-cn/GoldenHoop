@@ -84,7 +84,8 @@ impl Unified {
                     .template_variables
                     .append(&mut p.definition.variables);
                 let sample = Workspace::from_launch(owner, p.definition.clone())?;
-                self.check_environment(config.dev.as_ref().ok_or_else(missing)?, &sample.settings)?;
+                self.check_environment(config.dev.as_ref().ok_or_else(missing)?, &sample.settings)
+                    .await?;
                 self.check_display(config, &sample.settings)?;
                 let preset = SandboxPreset {
                     id: id(target)?,

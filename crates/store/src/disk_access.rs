@@ -1,0 +1,175 @@
+//! Per-version distribution. The immutable image ID and digest name a single
+//! disk, never a family of future versions. Browser account IDs (not email
+//! addresses, CLI keys or workspace names) identify recipients.
+use super::*;
+use std::collections::BTreeSet;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiskGrant {
+    pub user_id: Uuid,
+    pub can_use: bool,
+    pub can_snapshot: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiskAccess {
+    pub sha256: String,
+    pub revision: u64,
+    pub grants: Vec<DiskGrant>,
+}
+
+#[derive(Deserialize)]
+struct Recipient {
+    id: Uuid,
+    activated: bool,
+    enabled: bool,
+    role: String,
+}
+fn policy_key(id: Uuid) -> String {
+    format!("qemu-access-v1.{id}")
+}
+fn stale() -> ApiError {
+    ApiError::new(
+        ErrorCode::Conflict,
+        "Disk version or permissions changed. Refresh and retry",
+    )
+}
+fn invalid() -> ApiError {
+    ApiError::new(
+        ErrorCode::InvalidRequest,
+        "Select active developer accounts. Snapshots require use permission",
+    )
+}
+async fn entry<T: DeserializeOwned>(
+    conn: &mut sqlx::AnyConnection,
+    key: &str,
+) -> Result<Option<T>, ApiError> {
+    let raw: Option<String> = sqlx::query_scalar("SELECT value FROM meta WHERE key=$1")
+        .bind(key)
+        .fetch_optional(conn)
+        .await
+        .map_err(db)?;
+    raw.as_deref().map(decode).transpose()
+}
+async fn eligible(conn: &mut sqlx::AnyConnection, id: Uuid) -> Result<bool, ApiError> {
+    Ok(entry::<Recipient>(conn, &format!("browser-user-v1.{id}"))
+        .await?
+        .is_some_and(|a| a.id == id && a.enabled && a.activated && a.role == "developer"))
+}
+async fn policy(
+    conn: &mut sqlx::AnyConnection,
+    id: Uuid,
+    sha: &str,
+) -> Result<DiskAccess, ApiError> {
+    if id.is_nil() || !qemu::digest(sha) {
+        return Err(stale());
+    }
+    let p = entry::<DiskAccess>(conn, &policy_key(id))
+        .await?
+        .unwrap_or_else(|| DiskAccess {
+            sha256: sha.to_owned(),
+            revision: 0,
+            grants: vec![],
+        });
+    if p.sha256 != sha {
+        return Err(stale());
+    }
+    Ok(p)
+}
+pub(crate) async fn grant(
+    conn: &mut sqlx::AnyConnection,
+    id: Uuid,
+    sha: &str,
+    owner: Uuid,
+) -> Result<Option<DiskGrant>, ApiError> {
+    let p = policy(conn, id, sha).await?;
+    let found = p
+        .grants
+        .into_iter()
+        .find(|g| g.user_id == owner && g.can_use);
+    if found.is_some() && eligible(conn, owner).await? {
+        return Ok(found);
+    }
+    Ok(None)
+}
+
+impl Store {
+    /// Only the administrator handler may read the full roster for a verified disk.
+    pub async fn disk_access(&self, image: Uuid, sha: &str) -> Result<DiskAccess, ApiError> {
+        policy(&mut *self.pool.acquire().await.map_err(db)?, image, sha).await
+    }
+    /// Replace a single immutable version's entire allowlist. An empty list revokes
+    /// all access. Conflicting writes fail instead of accidentally restoring a grant.
+    pub async fn replace_disk_access(
+        &self,
+        image: Uuid,
+        sha: &str,
+        mut next: DiskAccess,
+    ) -> Result<DiskAccess, ApiError> {
+        let mut tx = self.development_catalog()?.begin().await.map_err(db)?;
+        // Same lock and order as account role changes and session revocation.
+        sqlx::query("INSERT INTO meta(key,value) VALUES('browser-write-v1','1') ON CONFLICT(key) DO UPDATE SET value=excluded.value")
+            .execute(&mut *tx).await.map_err(db)?;
+        let current = policy(&mut tx, image, sha).await?;
+        if next.revision != current.revision || next.sha256 != sha {
+            return Err(stale());
+        }
+        let mut seen = BTreeSet::new();
+        if next.grants.len() > 512 {
+            return Err(invalid());
+        }
+        for g in &next.grants {
+            if g.user_id.is_nil()
+                || !seen.insert(g.user_id)
+                || !g.can_use
+                || !eligible(&mut tx, g.user_id).await?
+            {
+                return Err(invalid());
+            }
+        }
+        next.grants.sort_by_key(|g| g.user_id);
+        if next.grants != current.grants {
+            next.revision = current.revision.checked_add(1).ok_or_else(internal)?;
+            sqlx::query("INSERT INTO meta(key,value) VALUES($1,$2) ON CONFLICT(key) DO UPDATE SET value=excluded.value")
+                .bind(policy_key(image)).bind(encode(&next)?).execute(&mut *tx).await.map_err(db)?;
+        }
+        tx.commit().await.map_err(db)?;
+        Ok(next)
+    }
+    /// Only browser accounts with current developer rights can use an assigned version.
+    pub async fn disk_grant(
+        &self,
+        image: Uuid,
+        sha: &str,
+        owner: Uuid,
+    ) -> Result<Option<DiskGrant>, ApiError> {
+        grant(
+            &mut *self.pool.acquire().await.map_err(db)?,
+            image,
+            sha,
+            owner,
+        )
+        .await
+    }
+
+    /// A delegated installation key never unlocks a private desktop. Browser
+    /// sessions get a fresh scope check even when a connection ticket is replayed.
+    pub async fn permits_private_run(&self, key: &ApiKey, id: Uuid) -> Result<bool, ApiError> {
+        if !self.private_review(id).await? {
+            return Ok(true);
+        }
+        if !matches!(&key.resources,KeyResources::Sandboxes(ids) if ids.contains(&id)) {
+            return Ok(false);
+        }
+        let mut refreshed = key.clone();
+        refreshed.resources = KeyResources::Sandboxes(Default::default());
+        super::security::browser_scope(
+            &mut *self.pool.acquire().await.map_err(db)?,
+            &mut refreshed,
+        )
+        .await?;
+        Ok(matches!(refreshed.resources,KeyResources::Sandboxes(ids) if ids.contains(&id)))
+    }
+}

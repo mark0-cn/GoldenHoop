@@ -41,6 +41,20 @@ impl Principal {
         Ok(())
     }
     pub async fn check(&self, store: &Store) -> Result<(), ApiError> {
+        self.check_access(store, None).await
+    }
+    pub(crate) async fn check_desktop(
+        &self,
+        store: &Store,
+        binding: WorkspaceDesktop,
+    ) -> Result<(), ApiError> {
+        self.check_access(store, Some(binding)).await
+    }
+    async fn check_access(
+        &self,
+        store: &Store,
+        desktop: Option<WorkspaceDesktop>,
+    ) -> Result<(), ApiError> {
         if let Some(key) = &self.key {
             let current = tokio::time::timeout(Duration::from_millis(500), store.api_key(key.id))
                 .await
@@ -48,9 +62,24 @@ impl Principal {
             if current.revoked_at.is_some()
                 || current.expires_at <= chrono::Utc::now()
                 || current.permissions != key.permissions
-                || current.resources != key.resources
             {
                 return Err(denied());
+            }
+            if current.resources != key.resources {
+                // A login resolves a fresh list on each request. Opening or
+                // stopping a sibling desktop must not disconnect this one.
+                // Even after a change, both the ticket and the live session
+                // must authorize this exact anchor and physical generation.
+                let bound = desktop.is_some_and(|b| {
+                    [&key.resources, &current.resources].iter().all(|s| {
+                        matches!(s, KeyResources::Sandboxes(_))
+                            && s.permits(b.workspace_id)
+                            && s.permits(b.sandbox_id)
+                    })
+                });
+                if !bound || !store.browser_session(key.id).await? {
+                    return Err(denied());
+                }
             }
         }
         Ok(())
@@ -113,8 +142,8 @@ async fn authorize_desktop(
         .map_or(&KeyResources::All, |key| &key.resources);
     // A short-lived ticket or cookie does not extend the original API key. Check it
     // before any lookup that could disclose the target's current state.
-    if presented.is_some() {
-        principal.check(store).await?;
+    if let Some(grant) = presented {
+        principal.check_desktop(store, grant.0).await?;
     }
     let binding = store.scoped_desktop_binding(id, resources).await?;
     if presented.is_some_and(|grant| binding != grant.0) {
@@ -514,10 +543,10 @@ pub async fn authenticate(
     };
     // A global API key is still a delegated credential. This also covers
     // viewer ticket exchange, direct workspace requests, and raw operations.
-    let error = if let (None, Some(_), Some(id)) = (&error, &principal.key, sandbox) {
-        match auth.store.private_review(id).await {
-            Ok(false) => None,
-            Ok(true) => Some(denied()),
+    let error = if let (None, Some(key), Some(id)) = (&error, &principal.key, sandbox) {
+        match auth.store.permits_private_run(key, id).await {
+            Ok(true) => None,
+            Ok(false) => Some(denied()),
             Err(e) => Some(e),
         }
     } else {

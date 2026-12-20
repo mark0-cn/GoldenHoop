@@ -169,3 +169,25 @@ kubectl -n control rollout status deployment/lab-gh-operator
 Verify the original installation ID, `shared_control`, `build_revision` and ready profiles via the authenticated API. Reconnect from the original HTTPS address. Test a disposable project, version restore, desktop sleep and wake, browser preview and resource collection. Recycle the control Pod while idle and repeat a request. A brief 503 is expected until the local worker registration matches the database. Resume requests only after all checks pass. Keep versioned node settings and an encrypted recovery copy of credentials. Remove temporary plaintext projections.
 
 **Rollback** first stops ingress and both new Deployments. Confirm the old owner can safely claim the same state. Restore the original node route, data connections, operator and API with matching service enablement. When writes have occurred, reconcile them or recover a consistent backup in isolation before switching. Helm rollback alone cannot restore externally managed certificates, database rows, PVCs or node disks.
+
+<a id="offline-system-disks"></a>
+## Offline Windows disk copies
+
+This optional feature needs the single-writer shared control deployment, the existing QEMU registry, a dedicated provider namespace, filesystem PVCs, enforced NetworkPolicy and Kubernetes validating admission policies. Leave it disabled on other installations. Merge the following keys into the existing values. Match the provider namespace, its service account and the installation UUID exactly.
+
+```yaml
+shared:
+  enabled: true
+  registryClaim: qemu-registry
+  diskCopy:
+    enabled: true
+    namespace: goldenhoop-qemu
+    providerAccount: goldenhoop-qemu
+    installation: "<installation-uuid>"
+```
+
+The chart pins the helper to the verified control image digest. It runs with UID and GID 107, an empty service account, token mounting disabled and no network access. Source volumes must be readable by that identity and new filesystems must allow it to create a file. Keep the original volume read-only. Choose a storage class that can place both claims on the same node. The helper reads raw bytes and skips zero regions on the destination. A full disk can still require its entire virtual capacity. Set storage quotas and reserve space for future growth.
+
+Check the [admission policy and binding](https://kubernetes.io/docs/reference/access-authn-authz/validating-admission-policy/) before granting the provider permission to create Pods. Scope them to the dedicated provider identity. Verify the observed generation, empty expression warnings and the Deny action. Keep the role limited to get, create and delete for Pods. A server dry run with a different command must be rejected. Allow pending copies to finish before switching images or removing the policy. Remove the role binding before disabling the guard.
+
+Test with a disposable disk. Verify independent PVC identities, a private new version, named developer rights and revocation. Verify the helper and temporary volumes are gone when finished. Drafts, personal snapshots and saved versions stay on separate volumes. Back up those volumes together with the registry and database. A Helm rollback alone cannot reconstruct them. See [Windows version management](agent-workspaces.md#configure-a-windows-desktop-and-share-a-version).

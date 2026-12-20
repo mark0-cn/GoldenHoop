@@ -9,6 +9,28 @@ pub(super) async fn owner(store: &Store, key: Uuid) -> std::result::Result<Uuid,
         .await
         .map_err(|_| StatusCode::UNAUTHORIZED)
 }
+// The version editor needs only account identity and eligibility. Never return
+// password data, activation tokens, SMTP settings or authentication events.
+pub(super) async fn recipients(
+    store: &Store,
+) -> std::result::Result<Vec<Value>, goldenhoop_protocol::ApiError> {
+    let unavailable = || {
+        goldenhoop_protocol::ApiError::new(
+            goldenhoop_protocol::ErrorCode::BackendUnavailable,
+            "Account list unavailable",
+        )
+    };
+    let items: Vec<String> = sqlx::query_scalar(
+        "SELECT value FROM meta WHERE key LIKE 'browser-user-v1.%' ORDER BY key",
+    )
+    .fetch_all(&store.development_catalog()?)
+    .await
+    .map_err(|_| unavailable())?;
+    items.iter().map(|s|{
+        let a:Account=serde_json::from_str(s).map_err(|_|unavailable())?;
+        Ok(json!({"id":a.id,"email":a.email,"enabled":a.enabled,"activated":a.activated,"role":a.role}))
+    }).collect()
+}
 #[cfg(test)]
 mod tests;
 
