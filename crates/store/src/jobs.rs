@@ -211,6 +211,44 @@ impl Store {
         Ok(record.job)
     }
 
+    /// Read visible task summaries in creation order. Scope filtering occurs
+    /// before pagination. Only the public job is returned, never the command.
+    pub async fn task_commands(
+        &self,
+        allowed: &KeyResources,
+        before: (i64, &str),
+        limit: u32,
+    ) -> Result<Vec<(i64, Job)>, ApiError> {
+        if !(1..=101).contains(&limit) {
+            return Err(invalid("Invalid workbench task page"));
+        }
+        let pool = self.development_catalog()?;
+        let ids = match allowed {
+            KeyResources::All => None,
+            KeyResources::Sandboxes(s) if s.is_empty() => return Ok(Vec::new()),
+            KeyResources::Sandboxes(s) => Some(encode(s)?),
+        };
+        let rows:Vec<(i64,String)>=sqlx::query_as(
+           "WITH listed AS MATERIALIZED (SELECT value::jsonb->'job' AS job FROM meta
+             WHERE key>='job-v1.' AND key<'job-v1/'),
+            visible AS (SELECT job,CAST(extract(epoch FROM (job->>'created_at')::timestamptz)*1000000 AS BIGINT) AS created
+             FROM listed WHERE $1::text IS NULL OR job->>'sandbox_id' IN
+                 (SELECT jsonb_array_elements_text($1::text::jsonb)))
+            SELECT created,job::text FROM visible
+            WHERE (created,((job->>'id')||'.command') COLLATE \"C\") < ($2,$3)
+            ORDER BY created DESC, ((job->>'id')||'.command') COLLATE \"C\" DESC LIMIT $4")
+            .bind(ids).bind(before.0).bind(before.1).bind(i64::from(limit)).fetch_all(&pool).await.map_err(db)?;
+        rows.into_iter()
+            .map(|(time, row)| {
+                let job: Job = decode(&row)?;
+                if !allowed.permits(job.sandbox_id) {
+                    return Err(internal());
+                }
+                Ok((time, job))
+            })
+            .collect()
+    }
+
     /// A scoped listing never includes another sandbox or the command arguments.
     pub async fn jobs(
         &self,

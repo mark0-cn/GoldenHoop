@@ -369,7 +369,9 @@ impl Registry {
         Ok(j.view)
     }
     pub fn task(&self, owner: Uuid, id: Uuid) -> Result<Option<CopyView>> {
-        if !self.copy_path(id).try_exists().map_err(io)? {
+        if !self.copy_path(id).try_exists().map_err(io)?
+            && !self.archive_path(id).try_exists().map_err(io)?
+        {
             return Ok(None);
         }
         let j = self.job(id)?;

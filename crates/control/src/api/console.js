@@ -2092,7 +2092,7 @@ async function sandboxes() {
 }
 
 const jobs=jobBoard({request,post,button,form,panels,complete,confirmAction,streamEvents,notice,refresh,createSandbox,key,variableFields,
-  capabilities:()=>access,shared:()=>health?.shared_control,targets:async()=>(await workbench.inventory()).rows,background:()=>operations});
+  capabilities:()=>access,shared:()=>health?.shared_control,feed:()=>health?.task_feed===1,inspectDisk:t=>workbench.inspectDisk(t),targets:async()=>(await workbench.inventory()).rows,background:()=>operations});
 const operations=operationCenter({button,openPanel,panels,notice,userMessage,confirmAction});
 function makeWorkbench(){
   return workspaceUI({
@@ -2116,7 +2116,7 @@ const views = {
   projects:()=>center().view(),files:()=>workbench.storage(),
   archives:()=>workbench.archives(),volumes:()=>workbench.volumes(),images:()=>workbench.images(),
   network:()=>workbench.network(),connections:()=>workbench.connections(),client:()=>workbench.preferences(),sandbox:()=>workbench.detail(),
-  jobs:async()=>{const [regular,disks]=await Promise.all([jobs.view(),health.resource_policy===1?workbench.diskJobs():null]);return disks?[disks,...regular]:regular;},
+  jobs:jobs.view,
   overview, sandboxes:()=>workbench.list(location.hash==="#workspaces"?"desktop":undefined),
   workspaces:desktops,
   snapshots, templates:()=>workbench.templates(), cluster, pools:warmPools,

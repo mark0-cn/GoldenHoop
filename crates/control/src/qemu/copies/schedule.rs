@@ -41,6 +41,7 @@ impl Registry {
     /// Terminal records are not resubmitted. The incoming receipt must still
     /// have the same installation and owner.
     pub async fn replay_disks(&self) -> Result<()> {
+        self.archive_released()?;
         for task in self.jobs()?.into_iter().filter(Job::needs_worker) {
             match self.enqueue_disk(task.view.id).await {
                 Err(e) if e.code == ErrorCode::Conflict => continue,
@@ -92,7 +93,8 @@ impl Registry {
                 .await;
         }
         let mut delay = 3;
-        if job.needs_worker() && (!pressure || job.view.phase != Step::Queued) {
+        let expired = Utc::now() - job.view.created_at > chrono::Duration::minutes(125);
+        if job.needs_worker() && (expired || !pressure || job.view.phase != Step::Queued) {
             if let Err(e) = self.reconcile_copy(id).await {
                 self.failed_attempt(id, &e)?;
                 delay = 15;

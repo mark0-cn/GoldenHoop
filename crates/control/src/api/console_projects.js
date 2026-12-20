@@ -327,7 +327,10 @@ export function developmentCenter({request,remove,button,form,panels,complete,no
     if(initialEnvironment&&location.hash!=="#projects")location.hash="projects";
     return active;
   }
-  function settings(w){
+  async function settings(w){
+    const current=panels.guard();
+    const approved=catalog.resource_policy?await request("v1/sandboxes/catalog"):null;
+    if(!current())return;
     const values=w?.settings;
     const name=field("项目名称",values?.name||"","text",{maxLength:60,readOnly:!!w,placeholder:"例如 my-api"});
     const env=select("开发环境",catalog.environments.map(n=>[n,names[n]||n]));
@@ -347,9 +350,19 @@ export function developmentCenter({request,remove,button,form,panels,complete,no
     const more=details("资源与环境变量",group("quota-fields",cpu.label,mem.label),element("small","每行填写 NAME=value，配置会明文保存在项目中。请勿填写令牌、密码等秘密。"),vars);
     const tip=element("small");
     const updateHint=()=>{
+      const limits=approved?.environments.find(o=>o.name===env.input.value)?.capacity?.limits;
+      cpu.input.max=String((limits?.cpu_millis??8000)/1000);
+      mem.input.max=String((limits?.memory_mib??16384)/1024);
+      for(const opt of ttl.input.options)opt.disabled=Number(opt.value)>(limits?.ttl_seconds??86400);
+      if(ttl.input.selectedOptions[0]?.disabled&&limits?.ttl_seconds>=120){
+        const value=String(limits.ttl_seconds);
+        if(![...ttl.input.options].some(o=>o.value===value))ttl.input.add(new Option(value+" 秒",value));
+        ttl.input.value=value;
+      }
       const directory=Math.max((w?.retained_workspace_mib||0)/1024,Math.min(mem.input.valueAsNumber/2,4));
       tip.textContent=(Number.isFinite(directory)?"预计工作目录 "+bytes(directory*2**30)+"。":"")+"代码放在 /workspace/project。到期前点击「保存并关闭」保留代码和缓存。";
     };
+    env.input.addEventListener("change",updateHint);
     mem.input.addEventListener("input",updateHint);updateHint();
     panels.open(w?"工作区设置":"新建开发工作区",form([name,group("dev-fields",env.label,ttl.label),net.choices,more,tip],w?"保存设置":"创建并打开",async()=>{
       const origin=panels.current();
@@ -384,7 +397,7 @@ export function developmentCenter({request,remove,button,form,panels,complete,no
     if(!current())return;
     const measured=state?.workspace_mib??w.workspace_mib;
     const limit=state?.maximum_mib??0;
-    const catalogInfo=await request("v1/sandboxes/catalog").catch(()=>null);
+    const catalogInfo=catalog.resource_policy?await request("v1/sandboxes/catalog"):null;
     if(!current())return;
     const offer=catalogInfo?.environments?.find(e=>e.name===w.settings.environment)?.capacity;
     const ceiling=Math.min(offer?.limits?.memory_mib??8192,offer?.remaining?.memory_mib??Infinity,(offer?.limits?.workspace_mib??Infinity)*2);

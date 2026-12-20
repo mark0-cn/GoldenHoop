@@ -326,6 +326,19 @@ export async function launchForm(ctx,preset="develop",initial={}){
   const shortcuts=cards(ctx,preset,choose);
   const chart=group("launch-body",details,group("launch-summary",summary));
   form.append(shortcuts,chart,error,actions);
+  function matchDefaults(){
+    const item=picked(),native=persistence.input.value==="memory";
+    const offer=native?catalog.desktop_capacity:item?.capacity;
+    if(!offer?.fresh)return;
+    const step=native||item?.qemu?1000:250;
+    const fit=(k,value,increment,minimum)=>{
+      const limit=Math.min(offer.limits?.[k]??Infinity,offer.remaining?.[k]??Infinity);
+      const next=Math.floor(Math.min(value,limit)/increment)*increment;
+      return next>=minimum?next:value;
+    };
+    cpu.input.value=String(fit("cpu_millis",Number(cpu.input.value)*1000,step,step)/1000);
+    memory.input.value=String(fit("memory_mib",Number(memory.input.value)*1024,256,native?512:256)/1024);
+  }
   function choose(choice) {
     selected=choice;
     const native=choice==="desktop",temporary=choice==="temporary";
@@ -344,7 +357,7 @@ export async function launchForm(ctx,preset="develop",initial={}){
     project.kind.value=choice==="import"?"folder":"empty";
     project.update();
     source.open=choice==="import";
-    update();
+    update();matchDefaults();update();
   }
   function update(){
     const item=picked(),vm=!!item?.qemu,viewer=vm&&!item.managed;
@@ -429,6 +442,7 @@ export async function launchForm(ctx,preset="develop",initial={}){
       maxAge<120?"策略不允许在此环境启动新实例。":
       eachCPU>cpuMax*1000||eachRam>memMax*1024?"超出单台上限，请展开「资源与有效期」调整。":
       !space.label.hidden&&mount>bound.workspace_mib?"工作目录超过策略上限，请降低内存或联系管理员。":
+      mode==="files"&&(bound.versions===0||bound.revision_mib===0)?"当前策略已停用版本保存，请选择临时使用或联系管理员。":
       copying&&(maximum===0||remain.workspaces===0)?"工作盘数量或存储余量不足，请检查资源策略。":
       !copying&&!pool&&quantity>maximum?"受"+bounds[0][1]+"限制，请减少数量或调整规格。":
       !native&&!item?.ready?"此开发环境暂时不可用。":native&&!item?.hibernate?"此环境不支持内存休眠。":"";
@@ -450,17 +464,25 @@ export async function launchForm(ctx,preset="develop",initial={}){
   if(initial.environment&&entries.some(([n])=>n===initial.environment)){
     env.input.value=initial.environment;
     if(initial.desktop&&picked().desktop)desktop.input.checked=true;
+    if(initial.persistence==="memory"&&picked()?.hibernate){persistence.input.value="memory";update();}
     if(picked()?.qemu&&!initial.memory_mib)memory.input.value="4";
     if(initial.persistence&&initial.persistence!=="memory")persistence.input.value=initial.persistence;
     if(initial.memory_mib)memory.input.value=String(initial.memory_mib/1024);
     if(initial.cpu_millis)cpu.input.value=String(initial.cpu_millis/1000);
-    if(initial.ttl_seconds&&[...ttl.input.options].some(o=>o.value===String(initial.ttl_seconds)))ttl.input.value=String(initial.ttl_seconds);
+    if(initial.ttl_seconds){
+      if(![...ttl.input.options].some(o=>o.value===String(initial.ttl_seconds)))ttl.input.add(new Option(initial.ttl_seconds+" 秒",String(initial.ttl_seconds)));
+      ttl.input.value=String(initial.ttl_seconds);
+    }
     if(initial.network&&catalog.can_network)network.input.value=initial.network;
     if(initial.resolution)size.input.value=initial.resolution;
     if(initial.working_directory)cwd.input.value=initial.working_directory;
     if(initial.workspace_mib)setSpace(memory.input.valueAsNumber*1024,initial.workspace_mib);
-    if(initial.idle_seconds)idle.input.value=String(initial.idle_seconds);
-    if(initial.retention_seconds)retention.input.value=String(initial.retention_seconds);
+    for(const [f,seconds] of [[idle,initial.idle_seconds],[retention,initial.retention_seconds]]){
+      if(seconds){
+        if(![...f.input.options].some(o=>o.value===String(seconds)))f.input.add(new Option(seconds+" 秒",String(seconds)));
+        f.input.value=String(seconds);
+      }
+    }
     if(initial.allow_hosts?.length)domainsText.input.value=initial.allow_hosts.join(", ");
     if(inherited.length||Object.keys(initial.variables||{}).length)variables.open=true;
     if(initial.presetName){
@@ -480,7 +502,10 @@ export async function launchForm(ctx,preset="develop",initial={}){
       network.input.value="offline";
     }
   });
-  form.addEventListener("change",update);
+  form.addEventListener("change",event=>{
+    update();
+    if([env.input,persistence.input].includes(event.target)){matchDefaults();update();}
+  });
   form.addEventListener("input",event=>{if([cpu.input,memory.input,replicas.input].includes(event.target))update()});
   form.addEventListener("invalid",e=>{const f=e.target.closest("details");if(f)f.open=true},true);
   let replay=ctx.key(),last;

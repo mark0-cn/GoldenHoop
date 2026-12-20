@@ -108,6 +108,8 @@ Open a sandbox's settings and choose **Save as template**. Retention for persona
 
 ## Schedule work and hand over control
 
+The shared task center reads `GET /v1/workbench/tasks?limit=50` for both commands and system disks. Use the returned `next_cursor` verbatim as `after` until the cursor is null. Search and filter within a page. Each item includes `kind`, `id`, `state`, timestamps and either the public job or the disk receipt. A scoped key cannot list personal disk tasks. To resume a failed or interrupted disk job after checking the cause, use `POST /v1/disk-tasks/<id>/retry` with the same authorized account. A conflicting source or generation requires a new review.
+
 **Run batch** submits a separate job to each selected running instance. Each job retains its own review decision, execution ID and result. The shared batch ID is for filtering. Inspect failed items in background operations. Retrying an item uses its original key. You can export status and attempts for the filtered page.
 
 Choose **Task center → New task**. Select a sandbox, enter a command, then set the start time, repetition count, priority and approval requirements. Console commands use the sandbox's `/bin/sh`. Keep passwords and tokens out of arguments. Administrators review exact arguments before approving a task. High priority only affects task center scheduling. A job must opt into interruption before another job from the same principal on the same sandbox may request its cancellation. The next job waits for a confirmed terminal state.

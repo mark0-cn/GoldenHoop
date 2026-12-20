@@ -185,3 +185,38 @@ async fn fenced_restore_points_and_immutable_versions() {
     Driver::new(r.clone(), false).validate(&request).unwrap();
     assert!(Driver::new(r, false).warm(&request).is_err());
 }
+
+#[test]
+fn closed_disk_history_remains_idempotent_outside_the_live_index() {
+    let (_tmp, r, mut j) = setup();
+    j.view.phase = Step::Ready;
+    j.view.completed_at = Some(Utc::now());
+    j.view.action = CopyAction::Snapshot;
+    r.commit_job(&j).unwrap();
+    assert!(!r.archive_closed(&j).unwrap());
+    let completed = j.view.completed_at;
+    j.view.phase = Step::Deleted;
+    j.view.deleted_at = Some(Utc::now());
+    r.commit_job(&j).unwrap();
+    assert!(r.archive_closed(&j).unwrap());
+    assert!(!r.copy_path(j.view.id).exists());
+    assert!(r.archive_path(j.view.id).exists());
+    assert!(r.jobs().unwrap().is_empty());
+    assert!(r.disk_tasks(j.actor).unwrap().is_empty());
+    assert_eq!(r.job(j.view.id).unwrap().view.completed_at, completed);
+    assert!(r.delete_point(j.actor, j.view.id).is_ok());
+    assert!(r.task(Uuid::new_v4(), j.view.id).is_err());
+    assert!(
+        r.queue_copy(CopyOrder {
+            action: j.view.action,
+            image: j.view.image,
+            actor: j.actor,
+            request: j.view.id,
+            name: j.view.name,
+            project: j.view.project,
+            generation: j.view.generation,
+            point: None
+        })
+        .is_err()
+    );
+}

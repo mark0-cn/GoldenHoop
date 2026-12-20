@@ -1,6 +1,7 @@
+import {diskRow} from "./disks.js";
 import { element, field, group, select, table, identifier, short, date } from "./ui.js";
 
-const phases = {scheduled:"等待执行",running:"执行中",awaiting_approval:"等待审批",succeeded:"已完成",
+const phases = {attention:"需要处理",scheduled:"等待执行",running:"执行中",awaiting_approval:"等待审批",succeeded:"已完成",
   failed:"执行失败",cancelling:"正在取消",cancelled:"已取消",expired:"工作区已关闭",revoked:"授权已失效"};
 const reasons = {preempted:"为同一提交者的高优先级任务让出资源。请确认之前的操作再重试。",dispatch_rejected:"执行环境拒绝了任务，请检查状态和剩余配额。",sandbox_closed:"原沙箱已到期或被回收。",
   grant_revoked:"创建任务的密钥已撤销或到期。",execution_failed:"请查看本次执行的输出和退出码。"};
@@ -8,10 +9,10 @@ const time = ms => ms < 1000 ? ms+" ms" : (ms/1000).toFixed(1)+" 秒";
 const path = j => "v1/sandboxes/"+j.sandbox_id+"/jobs/"+j.id;
 function status(j) {
   return element("span",phases[j.phase] || "状态未知","badge "+(["running","cancelling"].includes(j.phase)?"waiting in-progress":j.phase==="scheduled"?"waiting":
-    ["expired","failed","revoked"].includes(j.phase)?"bad":j.phase==="succeeded"?"good":""));
+    ["expired","failed","revoked","attention"].includes(j.phase)?"bad":j.phase==="succeeded"?"good":""));
 }
 
-export function jobBoard({request,post,button,form,panels,complete,confirmAction,streamEvents,notice,refresh,createSandbox,key,variableFields,capabilities,targets,shared,background}) {
+export function jobBoard({request,post,button,form,panels,complete,confirmAction,streamEvents,notice,refresh,createSandbox,key,variableFields,capabilities,targets,shared,background,feed,inspectDisk}) {
   let filter="all", term="", pageCursor="",section="all";
   const global=()=>capabilities()?.global_access!==false;
   const execute=()=>{
@@ -166,7 +167,10 @@ export function jobBoard({request,post,button,form,panels,complete,confirmAction
 
   async function view(){
     let page;
-    if(!global()&&shared()){
+    if(feed?.()){
+      const response=await request("v1/workbench/tasks?limit=50"+(pageCursor?"&after="+encodeURIComponent(pageCursor):""));
+      page={items:response.items.map(t=>t.kind==="disk"?diskRow(t):t.job),next_cursor:response.next_cursor};
+    }else if(!global()&&shared()){
       const items=[];
       for(const r of await targets()){
         if(!r.box)continue;
@@ -181,17 +185,18 @@ export function jobBoard({request,post,button,form,panels,complete,confirmAction
     const state=select("任务状态",[["all","全部状态"],...Object.entries(phases)]);
     state.input.value=filter;
     const sections=group("filter-strip");
-    const choose={all:j=>!!j,scheduled:j=>!!j.interval_seconds||j.phase==="scheduled",batch:j=>!!j.batch_id,review:j=>j.phase==="awaiting_approval"};
+    const choose={all:j=>!!j,disk:j=>j.kind==="disk",scheduled:j=>j.kind!=="disk"&&(!!j.interval_seconds||j.phase==="scheduled"),batch:j=>!!j.batch_id,review:j=>j.phase==="awaiting_approval"};
     let found=[];
     function render(){
       for(const option of sections.children)option.setAttribute("aria-pressed",String(option.dataset.mode===section));
-      found=items.filter(j=>choose[section](j)&&(filter==="all"||j.phase===filter) && [j.title,j.project,j.agent,j.sandbox_id,j.batch_id||""].join(" ").toLowerCase().includes(term.toLowerCase()));
-      list.replaceChildren(table(["任务 / 项目","执行者","状态","完成次数","下次执行","累计运行","操作"],found.map(j=>[
+      found=items.filter(j=>choose[section](j)&&(filter==="all"||j.phase===filter) && [j.title,j.project,j.agent,j.sandbox_id,j.id,j.batch_id||""].join(" ").toLowerCase().includes(term.toLowerCase()));
+      list.replaceChildren(table(["任务 / 项目","执行者或节点","状态","进度","下次执行","累计运行","操作"],found.map(j=>[
         group("box-name",element("strong",j.title),element("small",j.project+" · "+short(j.sandbox_id)+(j.batch_id?" · 批次 "+short(j.batch_id):""))),
-        j.agent,status(j),j.completed+" / "+j.runs,j.next_at && j.phase==="scheduled"?date(j.next_at):"—",time(j.elapsed_ms),button("查看任务",()=>inspect(j))
+        j.agent,status(j),j.kind==="disk"?j.stage:j.completed+" / "+j.runs,j.next_at && j.phase==="scheduled"?date(j.next_at):"—",j.kind==="disk"&&!j.disk.completed_at?"—":time(j.elapsed_ms),
+        button("查看任务",()=>j.kind==="disk"?inspectDisk(j):inspect(j))
       ]),items.length?"没有匹配的任务。":execute()?"还没有任务。新建任务后，即使关闭网页，服务端也会按计划运行。":"当前授权范围内还没有任务。"));
     }
-    for(const [mode,title] of [["all","全部"],["scheduled","定时与重复"],["batch","批量"],["review","待审批"]]){
+    for(const [mode,title] of [["all","全部"],["scheduled","定时与重复"],["batch","批量"],["review","待审批"],...(feed?.()?[["disk","系统盘"]]:[])]){
       const item=button(title+" "+items.filter(choose[mode]).length,()=>{section=mode;filter=state.input.value="all";input.input.value=term="";render()},"filter-item");
       item.dataset.mode=mode;sections.append(item);
     }
@@ -203,7 +208,7 @@ export function jobBoard({request,post,button,form,panels,complete,confirmAction
       ["累计执行时间",time(items.reduce((sum,j)=>sum+j.elapsed_ms,0))]].map(([name,value])=>group("fact",element("small",name),element("strong",String(value)))));
     totals.dataset.live="true";
     const exportResults=button("导出本页结果",()=>{
-      const records=found.map(({id,sandbox_id,batch_id,title,phase,completed,runs,attempts})=>({id,sandbox_id,batch_id,title,phase,completed,runs,attempts}));
+      const records=found.map(({id,kind,sandbox_id,batch_id,title,phase,completed,runs,attempts,disk})=>({id,kind:kind||"command",sandbox_id:disk?undefined:sandbox_id,workspace_id:disk?.project,stage:disk?.phase,batch_id,title,phase,completed,runs,attempts}));
       const link=element("a");
       link.href=URL.createObjectURL(new Blob([JSON.stringify(records,null,2)],{type:"application/json"}));
       link.download="goldenhoop-jobs.json";link.click();setTimeout(()=>URL.revokeObjectURL(link.href),10000);

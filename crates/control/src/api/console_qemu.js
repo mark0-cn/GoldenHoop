@@ -211,6 +211,12 @@ export async function imageManager(ctx){
     unavailable:"没有节点满足 Windows 加速要求，暂时只能导入 Linux 系统盘。"}[data.windows_profile];
   if(profile)wrap.append(element("small",profile));
   wrap.append(guide);
+  const storage=element("details",null,"wb-fold");
+  storage.append(element("summary",data.disk_tasks?"系统盘复制已配置":"如何启用工作盘和个人快照"),
+    group("wb-stack",element("small","需要专用 KubeVirt 命名空间、可写的登记卷和文件系统类型的持久卷。"),
+      element("small",data.disk_tasks?"复制任务使用已固定的镜像，通过 Kubernetes 调度。请在任务中心核对实际运行节点和结果。":"请管理员在共享部署的 Helm 配置中启用 shared.diskCopy，设置命名空间、服务账号和安装 ID，并核对准入规则及网络策略。"),
+      element("small","工作盘和快照会额外占用磁盘空间。只有管理员或获准创建快照的成员才能创建独立工作盘。")));
+  wrap.append(storage);
   const tasks=data.disk_tasks?await loadTasks(ctx):[];
   const progress=taskList(ctx,tasks,"images");
   if(progress)wrap.append(progress);

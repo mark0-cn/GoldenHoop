@@ -9,6 +9,7 @@ use super::{
 };
 use chrono::{DateTime, Utc};
 use std::fs;
+mod history;
 mod job;
 mod policy;
 mod schedule;
@@ -189,7 +190,10 @@ impl Registry {
         self.root().join(format!("copy-{id}.json"))
     }
     fn job(&self, id: Uuid) -> Result<Job> {
-        let j: Job = read(&self.copy_path(id))?;
+        let j: Job = match read(&self.copy_path(id)) {
+            Err(e) if e.code == ErrorCode::NotFound => read(&self.archive_path(id))?,
+            x => x?,
+        };
         if j.view.id != id || j.intent.is_nil() || j.view.result_id.is_nil() {
             return Err(conflict("Wrong offline disk identity"));
         }
@@ -243,7 +247,6 @@ impl Registry {
             for j in index.values_mut().filter(|j| j.view.active()) {
                 *j = self.job(j.view.id)?;
             }
-            index.retain(|_, j| j.view.phase != Step::Deleted);
             return Ok(index.values().cloned().collect());
         }
         self.ids("copy-")?
@@ -344,6 +347,12 @@ impl Registry {
             return Err(invalid("Invalid offline disk request"));
         }
         let _global = lock(&self.root().join("registry.lock"))?;
+        if self.archive_path(r.request).try_exists().map_err(io)? {
+            let _old = self.job(r.request)?.check(&r)?;
+            return Err(conflict(
+                "This operation was collected. Use a new request identifier",
+            ));
+        }
         if self.copy_path(r.request).try_exists().map_err(io)? {
             return self.job(r.request)?.check(&r);
         }
@@ -427,6 +436,9 @@ impl Registry {
         // another process still re-reads the durable filesystem for fencing.
         let mut index = BTreeMap::new();
         for job in self.jobs()? {
+            if self.archive_closed(&job)? {
+                continue;
+            }
             if job.view.phase == Step::Failed || self.still_retained(&job)? {
                 index.insert(job.view.id, job);
             }

@@ -314,6 +314,7 @@ impl Unified {
                 && matches!(
                     path.as_str(),
                     "/healthz"
+                        | "/v1/workbench/tasks"
                         | "/v1/overview"
                         | "/v1/capabilities"
                         | "/v1/activity"
@@ -568,6 +569,7 @@ impl Unified {
                 let mut health = self.inventory(config).await?;
                 health["shared_control"] = json!(true);
                 health["resource_policy"] = json!(1);
+                health["task_feed"] = json!(1);
                 if let Some(revision) = option_env!("GOLDENHOOP_BUILD_REVISION") {
                     health["build_revision"] = json!(revision);
                 }
@@ -614,6 +616,7 @@ impl Unified {
                 self.members.clear();
                 self.activity(req.uri()).await?
             }
+            "/v1/workbench/tasks" => self.task_page(config, req.uri()).await?,
             "/v1/overview" => self.overview().await?,
             "/v1/capabilities" => self.capabilities(config).await?,
             _ => self.route_member(config, req, limit).await?,
@@ -1512,6 +1515,53 @@ mod tests {
         let active = store.installation_quota().await.unwrap().used.sandboxes;
         assert!(active >= 2);
         let sid = Uuid::new_v4();
+        let db = store.development_catalog().unwrap();
+        let job_1 = Uuid::new_v4();
+        let job_2 = Uuid::new_v4();
+        let alternate = Uuid::new_v4();
+        let now_dt = chrono::Utc::now();
+        for (id, run) in [(job_1, sid), (job_2, alternate)] {
+            let data = json!({"actor":null,"command":{"argv":["not-in-the-feed"]},"job":{"id":id,"sandbox_id":run,"title":"job",
+               "project":"project","agent":"development","phase":"succeeded","priority":1,"preemptible":false,
+               "revision":1,"created_at":now_dt,"updated_at":now_dt,"next_at":null,"interval_seconds":null,
+               "runs":1,"completed":1,"attempts":[],"elapsed_ms":13,"reason":null,"approval":false,"command_sha256":"9".repeat(64)}});
+            sqlx::query("INSERT INTO meta(key,value) VALUES($1,$2)")
+                .bind(format!("job-v1.{id}"))
+                .bind(data.to_string())
+                .execute(&db)
+                .await
+                .unwrap();
+        }
+        let (s, a) = call(
+            api,
+            admin,
+            Method::GET,
+            "/v1/workbench/tasks?limit=1",
+            Value::Null,
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(a["items"].as_array().unwrap().len(), 1);
+        assert!(!a.to_string().contains("not-in-the-feed"));
+        let cursor = a["next_cursor"].as_str().unwrap();
+        let (s, b) = call(
+            api,
+            admin,
+            Method::GET,
+            &format!("/v1/workbench/tasks?limit=1&after={cursor}"),
+            Value::Null,
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(b["items"][0]["id"].is_string());
+        assert_ne!(a["items"][0]["id"], b["items"][0]["id"]);
+        assert!(b["next_cursor"].is_null());
+        let mine = store
+            .task_commands(&KeyResources::Sandboxes([sid].into()), (i64::MAX, ""), 5)
+            .await
+            .unwrap();
+        assert_eq!(mine.len(), 1);
+        assert_eq!(mine[0].1.id, job_1);
         let mut dispatch = goldenhoop_store::disk_queue::Dispatch {
             id: Uuid::new_v4(),
             intent: Uuid::new_v4(),
@@ -1532,12 +1582,18 @@ mod tests {
         store.record_disk_task(&dispatch, true).await.unwrap();
         assert_eq!(
             store
-                .disk_observations(store.installation_id())
+                .disk_observations(store.installation_id(), &[dispatch.id])
                 .await
                 .unwrap(),
             [dispatch.clone()]
         );
-        assert!(store.disk_observations(sid).await.unwrap().is_empty());
+        assert!(
+            store
+                .disk_observations(sid, &[dispatch.id])
+                .await
+                .unwrap()
+                .is_empty()
+        );
         let mut stale = dispatch.clone();
         stale.intent = Uuid::new_v4();
         assert!(store.record_disk_task(&stale, false).await.is_err());
@@ -1680,6 +1736,7 @@ mod tests {
             "/v1/sandboxes/catalog",
             "/v1/sandbox-inventory",
             "/v1/sandbox-presets",
+            "/v1/workbench/tasks",
             "/v1/sandbox-connections",
         ] {
             assert_eq!(

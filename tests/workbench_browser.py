@@ -98,6 +98,15 @@ def workbench_flows(browser, assets, origin, token):
         }
         if flags.get("policy_checks"):
             responses["/healthz"]["resource_policy"]=1
+            responses["/healthz"]["task_feed"]=1
+            responses["/v1/workbench/tasks"]=dict(items=[
+                dict(id=principal,kind="disk",state="attention",created_at=expires,updated_at=expires,
+                     observation={"worker":anchor,"observed":1797787101},
+                     disk=dict(id=principal,project=logical,action="prepare",phase="attention",name="桌面恢复演练",
+                               bytes=2**30,created_at=expires,updated_at=expires,node="test-kvm",retries=2)),
+                dict(id=pairid,kind="command",state="succeeded",job=dict(id=pairid,title="校验输入",phase="succeeded",
+                     project="test",sandbox_id=physical,elapsed_ms=8,completed=1,runs=1,agent="test",attempts=[],updated_at=expires))
+            ],next_cursor=None)
             responses["/v1/nodes"]={"enabled":False,"items":[]}
             if path=="/v1/resource-policy":
                 assert admin
@@ -280,6 +289,18 @@ def workbench_flows(browser, assets, origin, token):
         expect(panel.locator(".preview-plan")).to_contain_text("估计还能启动 1 台")
         btn("取消").click()
         expect(panel).not_to_be_visible()
+        page.evaluate("location.hash='jobs'")
+        expect(page.locator("#content")).to_contain_text("桌面恢复演练")
+        expect(page.locator("#content")).to_contain_text("校验输入")
+        btn("系统盘 1").click()
+        expect(page.locator("#content")).not_to_contain_text("校验输入")
+        btn("查看任务").click()
+        expect(panel).to_contain_text("test-kvm")
+        expect(btn("继续任务")).to_be_visible()
+        page.go_back()
+        expect(panel).not_to_be_visible()
+        page.evaluate("location.hash='sandboxes'")
+        expect(page.locator(".sandbox-name")).to_have_count(1)
         del flags["policy_checks"]
         for t in templates:t.pop("capacity",None)
         scope=page.evaluate("""async ([id,sid])=>{

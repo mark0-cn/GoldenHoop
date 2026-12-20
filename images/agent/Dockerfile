@@ -65,6 +65,7 @@ ENTRYPOINT ["/usr/local/bin/goldenhoop-egress"]
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS agent-environment
 LABEL dev.goldenhoop.agent.libc="musl"
 RUN apt-get update && apt-get install -y --no-install-recommends python3 ca-certificates \
+    && ln -s /usr/bin/python3 /usr/local/bin/python && python --version \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 1000 workload && useradd --uid 1000 --gid 1000 --no-create-home workload \
     && mkdir -p /workspace /run/goldenhoop \

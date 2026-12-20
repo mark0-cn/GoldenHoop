@@ -24,7 +24,7 @@ pub(super) async fn usage(
     }
     let sql = match k {
         Metric::Jobs => aggregate!(
-            "SELECT json_extract(r.value,'$.job.sandbox_id') AS sid FROM meta i JOIN meta r ON r.key='job-v1.' || substr(i.key,10) WHERE i.key>='job-live.' AND i.key<'job-live/'"
+            "SELECT CASE WHEN r.key LIKE 'job-v1.%' THEN json_extract(r.value,'$.job.sandbox_id') END AS sid FROM meta i JOIN meta r ON r.key='job-v1.' || substr(i.key,10) WHERE i.key>='job-live.' AND i.key<'job-live/'"
         ),
         Metric::Checkpoints => aggregate!(
             "SELECT source_sandbox_id AS sid FROM snapshots WHERE NOT(state IN('collected','failed') AND json_extract(payload,'$.cleanup')='complete')"

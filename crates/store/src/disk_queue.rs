@@ -69,17 +69,44 @@ impl Store {
     pub async fn due_disks(&self, now: i64, per_pass: u32) -> Result<Vec<Dispatch>, ApiError> {
         let rows:Vec<String>=sqlx::query_scalar(
             "SELECT job.value FROM meta schedule JOIN meta job ON job.key=$1 || substr(schedule.key,$2)
-             WHERE schedule.key LIKE 'disk-active.v1.%' AND CAST(schedule.value AS BIGINT)<=$3
+             WHERE schedule.key LIKE 'disk-active.v1.%' AND CASE WHEN schedule.key LIKE 'disk-active.v1.%' THEN CAST(schedule.value AS BIGINT) END<=$3
              ORDER BY CAST(schedule.value AS BIGINT),schedule.key LIMIT $4")
             .bind(LAST).bind(i32::try_from(ACTIVE.len()+1).map_err(|_|internal())?).bind(now)
             .bind(i64::from(per_pass)).fetch_all(&self.pool).await.map_err(db)?;
         rows.into_iter().map(|s| decode(&s)).collect()
     }
     /// Used for displaying progress without exposing other account records.
-    pub async fn disk_observations(&self, owner: Uuid) -> Result<Vec<Dispatch>, ApiError> {
-        let rows:Vec<String>=sqlx::query_scalar(
-            "SELECT value FROM meta WHERE key LIKE 'disk-task.v1.%' AND json_extract(value,'$.actor')=$1")
-            .bind(owner.to_string()).fetch_all(&self.pool).await.map_err(db)?;
-        rows.into_iter().map(|s| decode(&s)).collect()
+    pub async fn disk_observations(
+        &self,
+        owner: Uuid,
+        ids: &[Uuid],
+    ) -> Result<Vec<Dispatch>, ApiError> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let pool = self.development_catalog()?;
+        let raw = serde_json::to_string(ids).map_err(|_| internal())?;
+        let rows: Vec<String> = sqlx::query_scalar(
+            "SELECT m.value FROM jsonb_array_elements_text($1::text::jsonb) x(id)
+             JOIN meta m ON m.key='disk-task.v1.'||x.id",
+        )
+        .bind(raw)
+        .fetch_all(&pool)
+        .await
+        .map_err(db)?;
+        // meta also holds bare installation UUIDs. Do not rely on SQL
+        // predicate order to parse JSON only after filtering the key.
+        let mut seen = Vec::with_capacity(rows.len());
+        let ids: std::collections::BTreeSet<Uuid> = ids.iter().copied().collect();
+        for row in rows {
+            let d: Dispatch = decode(&row)?;
+            if !ids.contains(&d.id) {
+                return Err(internal());
+            }
+            if d.actor == owner {
+                seen.push(d)
+            }
+        }
+        Ok(seen)
     }
 }

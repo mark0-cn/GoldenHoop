@@ -326,7 +326,7 @@ impl Unified {
                     };
                     Ok(Json(json!({"items":items,"environments":envs,"can_edit":self.dev_permit(true,Network::Offline).is_ok(),
  "can_network":self.dev_permit(true,Network::Public).is_ok(),"allowlist":defaults.domains,"source_groups":defaults.groups(),
- "max_archive_bytes":MAX_ARCHIVE,"history":history})).into_response())
+ "max_archive_bytes":MAX_ARCHIVE,"history":history,"resource_policy":hub.registry.is_some()})).into_response())
                 }
                 Method::POST => {
                     let settings: Settings = serde_json::from_value(body).map_err(|_| invalid())?;

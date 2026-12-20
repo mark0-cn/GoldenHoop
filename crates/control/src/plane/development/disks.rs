@@ -43,9 +43,10 @@ impl Unified {
         }
         if req.method() == Method::GET && rest.is_empty() {
             let tasks = registry.disk_tasks(owner).map_err(vm::fault)?;
+            let ids = tasks.iter().map(|v| v.id).collect::<Vec<_>>();
             return Ok(
                 Json(json!({"enabled":registry.copies_enabled(),"items":tasks,
-                  "observations":self.store()?.disk_observations(owner).await.map_err(vm::fault)?.iter().map(|e|json!({"id":e.id,"worker":e.worker,"observed":e.observed,"phase":e.phase})).collect::<Vec<_>>() })).into_response(),
+                  "observations":self.store()?.disk_observations(owner,&ids).await.map_err(vm::fault)?.iter().map(|e|json!({"id":e.id,"worker":e.worker,"observed":e.observed,"phase":e.phase})).collect::<Vec<_>>() })).into_response(),
             );
         }
         self.dev_permit(true, Network::Offline)?;

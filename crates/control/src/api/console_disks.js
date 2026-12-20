@@ -83,6 +83,30 @@ export async function assignments(ctx,image,available) {
   ctx.openPanel("发布给指定用户",members);
 }
 
+export function diskRow(item){
+  const d={...item.disk,observation:item.observation};
+  const start=d.started_at||d.created_at;
+  const end=d.completed_at||d.updated_at||start;
+  return {kind:"disk",disk:d,id:d.id,sandbox_id:d.project,title:d.name,
+    phase:item.state,stage:phases[d.phase],project:actions[d.action],agent:d.node||"等待分配",
+    updated_at:item.updated_at,created_at:d.created_at,completed:Number(d.phase==="ready"),runs:1,
+    elapsed_ms:Math.max(0,Date.parse(end)-Date.parse(start))||0};
+}
+export function inspectDisk(ctx,job){
+  const d=job.disk;
+  const last=d.observation?.observed;
+  const label=group("wb-stack",group("row",element("strong",d.name),element("span",job.stage,"badge")),
+    element("small",job.project+" · "+bytes(d.bytes)+" · "+(d.node||"等待调度")),
+    group("row","提交时间",date(d.created_at)),group("row","开始时间",date(d.started_at)),
+    group("row","完成时间",date(d.completed_at)),group("row","最近核对",last?date(last*1000):date(d.updated_at)),
+    group("row","重试次数",String(d.retries||0)),group("row","任务 ID",element("code",d.id),ctx.copyButton("复制",d.id)));
+  if(d.observation?.worker)label.append(group("row","执行服务",element("code",short(d.observation.worker))));
+  if(["failed","attention"].includes(d.phase)){
+    label.append(element("p",taskReason(d.detail)||"请核对原盘和可用存储。原始任务记录已保留。"));
+    if(ctx.can("write"))label.append(ctx.button(d.phase==="failed"?"重试任务":"继续任务",async()=>{await resume(ctx,d);},"primary"));
+  }
+  ctx.openPanel("系统盘任务",label);
+}
 export async function loadTasks(ctx){
   if(!ctx.health.shared_control||ctx.health.qemu!==1||!(ctx.access?.administrator||ctx.access?.personal))return [];
   try{
@@ -112,6 +136,7 @@ async function resume(ctx,job){
   if(!await ctx.confirmAction("继续「"+job.name+"」的"+actions[job.action]+"任务？系统会再次核对权限和原磁盘身份。","继续任务"))return;
   const state=await ctx.request(tasks+"/"+ctx.uuid(job.id)+"/retry",{method:"POST",body:{}});
   ctx.check(state.id===job.id&&state.project===job.project,"任务记录已变化，请刷新后重试。");
+  if(ctx.panels.current())await ctx.panels.close();
   await ctx.refresh();
   ctx.notice("已恢复处理原任务 · "+short(job.id));
 }

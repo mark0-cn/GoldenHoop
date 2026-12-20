@@ -7,7 +7,7 @@ import {cards,fold,variableFields} from "./launch.js";
 import {explorer} from "./explorer.js";
 import {catalog as recipes} from "./choices.js";
 import {sandboxDesk,vmSignals} from "./desk.js";
-import {loadTasks,pendingCopy,capture as saveDisk,taskList} from "./disks.js";
+import {loadTasks,pendingCopy,capture as saveDisk,taskList,inspectDisk} from "./disks.js";
 
 const netNames={offline:"离线",allowlist:"默认白名单",public:"开放公网"};
 const storageNames={machine:"保留整机磁盘",shared:"仅限本次运行",temporary:"临时使用",files:"保留项目",memory:"保留运行状态",volume:"持久卷"};
@@ -578,5 +578,5 @@ export function workspaceUI(source){
   unload=e=>{if(active?.dirty()){e.preventDefault();e.returnValue=true}};
   window.addEventListener("beforeunload",unload);
   Object.assign(ctx,{go,toList,can,admin,exec,refreshIfHome,config,act,connect,devTools,versions,vars,hasViewer,inventory,launch,optional});
-  return {diskJobs:async()=>taskList(ctx,await loadTasks(ctx),"jobs"),list,inventory,recovery,storage,archives,volumes,templates,images,network:()=>networkPage(ctx),connections:()=>connectionPage(ctx),preferences,account,integrations,installer:()=>agentInstaller(ctx),detail,create:launch,approveNavigation,leaveUnless,mounted,dispose};
+  return {inspectDisk:job=>inspectDisk(ctx,job),list,inventory,recovery,storage,archives,volumes,templates,images,network:()=>networkPage(ctx),connections:()=>connectionPage(ctx),preferences,account,integrations,installer:()=>agentInstaller(ctx),detail,create:launch,approveNavigation,leaveUnless,mounted,dispose};
 }

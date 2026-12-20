@@ -9,6 +9,7 @@ mod live;
 mod resource;
 mod scheduling;
 pub(crate) mod shared;
+mod tasks;
 mod vm_images;
 use crate::gateway::{Config, Error, FORBIDDEN, Instance, Kind, OFFLINE, START, forward, open};
 use axum::{
