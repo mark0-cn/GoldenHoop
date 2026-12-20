@@ -283,7 +283,7 @@ impl Registry {
         let mut held = 0u64;
         for job in self.jobs()? {
             if job.view.active() {
-                held = held.saturating_add(job.view.bytes.div_ceil(GIB) * GIB);
+                held = held.saturating_add(super::capacity::provisioned_bytes(job.view.bytes));
             }
         }
         // Sparse writable disks can grow up to their virtual limit. Reserve

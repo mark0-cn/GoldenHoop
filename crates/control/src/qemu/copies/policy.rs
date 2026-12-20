@@ -18,7 +18,9 @@ impl Use {
             CopyAction::Snapshot => self.snapshots += 1,
             CopyAction::SaveVersion => (),
         }
-        self.disk_mib = self.disk_mib.saturating_add(v.bytes.div_ceil(MIB));
+        self.disk_mib = self
+            .disk_mib
+            .saturating_add(crate::qemu::capacity::provisioned_bytes(v.bytes) / MIB);
         self.copies += u64::from(matches!(
             v.phase,
             Step::Allocating | Step::Copying | Step::Verifying

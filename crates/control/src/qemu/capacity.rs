@@ -12,8 +12,13 @@ fn pending(image: &Image) -> bool {
 
 // A complete (but unpublished) import already occupies space on disk. Its
 // staged file still counts against the staging quota until release.
+/// CDI allocates whole GiB units, including before the copy Pod observes
+/// the padded length. Charge pending orders and completed disks identically.
+pub(super) fn provisioned_bytes(bytes: u64) -> u64 {
+    bytes.div_ceil(GIB).saturating_mul(GIB)
+}
 fn allocation(bytes: u64, virtual_bytes: u64, received: u64) -> u64 {
-    let disk = virtual_bytes.div_ceil(GIB).saturating_mul(GIB);
+    let disk = provisioned_bytes(virtual_bytes);
     bytes
         .saturating_sub(received)
         .saturating_add(bytes)
@@ -36,11 +41,7 @@ fn remaining(image: &Image) -> u64 {
 
 impl Registry {
     pub(super) fn layer_limit(&self, image: &Image) -> u64 {
-        image
-            .virtual_bytes
-            .unwrap_or_else(|| self.max_disk_size())
-            .div_ceil(GIB)
-            .saturating_mul(GIB)
+        provisioned_bytes(image.virtual_bytes.unwrap_or_else(|| self.max_disk_size()))
     }
     fn growth_budget(&self, images: &[Image]) -> Result<u64> {
         let counts = self.layer_counts(images)?;

@@ -220,3 +220,50 @@ fn closed_disk_history_remains_idempotent_outside_the_live_index() {
         .is_err()
     );
 }
+
+#[test]
+fn a_sub_gib_disk_uses_the_same_reservation_before_and_after_cdi_padding() {
+    use goldenhoop_protocol::capacity::{Caps, Metric};
+    let (_folder, r, mut first) = setup();
+    first.view.bytes = 8 * 1024 * 1024;
+    first.view.phase = Step::Queued;
+    r.commit_job(&first).unwrap();
+    let mut plan = Budget::default();
+    plan.document
+        .policy
+        .users
+        .insert(first.actor, Caps::from([(Metric::DiskMib, 1500)]));
+    r.set_copy_budget(plan).unwrap();
+    let image = r.record(first.view.image).unwrap().image;
+    let order = CopyOrder {
+        action: CopyAction::Prepare,
+        actor: first.actor,
+        request: Uuid::new_v4(),
+        image: first.view.image,
+        project: Uuid::new_v4(),
+        generation: 0,
+        name: "next".into(),
+        point: None,
+    };
+    for phase in [
+        Step::Queued,
+        Step::Allocating,
+        Step::Copying,
+        Step::Verifying,
+    ] {
+        first.view.phase = phase;
+        if phase == Step::Verifying {
+            first.view.bytes = GIB
+        }
+        r.commit_job(&first).unwrap();
+        assert_eq!(r.disk_usage().unwrap()["global"]["disk_mib"], 1024);
+        assert_eq!(
+            r.admit_copy(&order, &image).unwrap_err().code,
+            ErrorCode::QuotaExceeded
+        );
+        assert_eq!(
+            r.copy_capacity(first.actor, &image).unwrap()["working_disks"],
+            0
+        );
+    }
+}

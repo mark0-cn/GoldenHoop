@@ -118,7 +118,7 @@ impl Job {
             .map_err(|_| failure())?;
         let padded = self.view.action == CopyAction::Prepare
             && result.bytes > self.view.bytes
-            && result.bytes == self.view.bytes.div_ceil(GIB) * GIB;
+            && result.bytes == crate::qemu::capacity::provisioned_bytes(self.view.bytes);
         if (!padded && (result.bytes != self.view.bytes || result.sha256 != result.original_sha256))
             || !digest(&result.original_sha256)
             || result.written > result.bytes
