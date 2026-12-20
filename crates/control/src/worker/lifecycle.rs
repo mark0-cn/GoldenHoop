@@ -277,6 +277,32 @@ impl Worker {
                         )
                         .await;
                 }
+                if stored.ever_running
+                    && observation
+                        .as_ref()
+                        .is_some_and(|o| o.state == ObservedState::Exited)
+                    && let Some(handle) = stored.handle.as_ref()
+                    && driver.guest_powered_off(handle).await?
+                {
+                    // Commit the shutdown intent before cleanup. Active commands
+                    // are cancelled, never inferred to have succeeded.
+                    self.store
+                        .set_desired(
+                            id,
+                            DesiredState::Terminated,
+                            &format!("guest-shutdown-{id}"),
+                        )
+                        .await?;
+                    let terminal = self.store.sandbox(id).await?;
+                    return self
+                        .stop(
+                            terminal,
+                            driver,
+                            "guest powered off",
+                            ExecutionState::Cancelled,
+                        )
+                        .await;
+                }
                 let reason = match &observation {
                     Some(observation) if observation.state == ObservedState::Exited => format!(
                         "runtime exited before a terminal result was collected; exit_code={:?}, oom_killed={:?}",
@@ -830,6 +856,7 @@ mod tests {
         profile: RuntimeProfile,
         original: Uuid,
         inspect_deadline: Option<chrono::DateTime<Utc>>,
+        shutdown: Option<bool>,
         inspected: AtomicBool,
         collections: AtomicUsize,
     }
@@ -850,7 +877,11 @@ mod tests {
                 tokio::time::sleep(remaining + std::time::Duration::from_millis(10)).await;
             }
             Ok(RuntimeObservation {
-                state: ObservedState::Missing,
+                state: if self.shutdown.is_some() {
+                    ObservedState::Exited
+                } else {
+                    ObservedState::Missing
+                },
                 exit_code: None,
                 oom_killed: None,
                 observed_at: Utc::now(),
@@ -884,6 +915,10 @@ mod tests {
 
     #[async_trait]
     impl WorkerDriver for ClosingRuntime {
+        async fn guest_powered_off(&self, h: &RuntimeHandle) -> Result<bool, ApiError> {
+            assert_eq!(h.sandbox_id, self.original);
+            Ok(self.shutdown.unwrap())
+        }
         async fn profile_snapshot(&self) -> RuntimeProfile {
             self.profile.clone()
         }
@@ -894,7 +929,12 @@ mod tests {
 
     #[tokio::test]
     async fn a_runtime_that_disappears_during_inspection_at_its_deadline_is_collected_as_expired() {
-        for crosses_deadline in [false, true] {
+        for (crosses_deadline, shutdown) in [
+            (false, None),
+            (true, None),
+            (false, Some(true)),
+            (false, Some(false)),
+        ] {
             let fixture = tempfile::tempdir().unwrap();
             let store = Store::memory().await.unwrap();
             let profile = RuntimeProfile {
@@ -934,6 +974,7 @@ mod tests {
                 profile: profile.clone(),
                 original: id,
                 inspect_deadline: crosses_deadline.then_some(created.sandbox.expires_at),
+                shutdown,
                 inspected: AtomicBool::new(false),
                 collections: AtomicUsize::new(0),
             });
@@ -993,7 +1034,7 @@ mod tests {
             assert_eq!(collected.sandbox.cleanup, CleanupState::Complete);
             assert_eq!(
                 (pending.sandbox.state, collected.sandbox.state),
-                if crosses_deadline {
+                if crosses_deadline || shutdown == Some(true) {
                     assert_eq!(collected.sandbox.desired_state, DesiredState::Terminated);
                     (SandboxState::Stopping, SandboxState::Terminated)
                 } else {

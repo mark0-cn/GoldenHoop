@@ -83,6 +83,7 @@ def workbench_flows(browser, assets, origin, token):
             "/v1/sandbox-inventory":{"items":[item]},
             "/v1/sandboxes":{"items":[box] if live else []},
             "/v1/workspaces":{"items":[]},
+            "/v1/disk-tasks":dict(enabled=True,items=[]),
             "/v1/qemu/images":dict(items=[],part_bytes=8*1024**2,max_bytes=24*1024**3,
                                     max_disk_bytes=40*1024**3,remaining_staging_bytes=22*1024**3,
                                     local_budget_bytes=70*1024**3,clones=True,upload_enabled=True,problem=None,
@@ -107,7 +108,31 @@ def workbench_flows(browser, assets, origin, token):
             disk = dict(id=vm_id,phase="review",spec=dict(os="windows",format="qcow2",bus="sata",
                 firmware="bios",managed=False,name="Test desktop",bytes=1024),received=1024,
                 sha256="3"*64,created_at=expires,admin_only=flags.get("private",False))
-            responses["/v1/qemu/images"]["items"]=[disk]
+            acl=flags.setdefault("policy",dict(sha256=disk["sha256"],revision=0,grants=[]))
+            responses["/v1/qemu/images"].update(items=[disk],disk_tasks=True,assigned_users={vm_id:len(acl["grants"])})
+            responses["/v1/sandboxes/catalog"]["environments"][-1]=dict(demo,os="windows",machine=False,
+                disk_tasks=True,admin_only=True,can_snapshot=True,version_id=vm_id)
+            if path=="/v1/qemu/images/"+vm_id+"/access":
+                if req.method=="PUT":
+                    incoming=req.post_data_json
+                    assert incoming["sha256"]==acl["sha256"] and incoming["revision"]==acl["revision"]
+                    assert all(g["user_id"]==principal and g["can_use"] for g in incoming["grants"])
+                    acl.update(grants=incoming["grants"],revision=acl["revision"]+1)
+                return route.fulfill(json=dict(acl,users=[
+                    dict(id=principal,email="dev@example.test",enabled=True,activated=True,role="developer"),
+                    dict(id=pairid,email="read@example.test",enabled=True,activated=True,role="viewer")]))
+            if path.startswith("/v1/disk-tasks/"):
+                body=req.post_data_json
+                assert req.method=="PUT" and body["image"]==vm_id
+                flags["copy"]=dict(body,id=path.split("/")[-1],phase="copying",bytes=1024,project=logical,
+                                   created_at=expires,result_id=logical)
+                return route.fulfill(json=flags["copy"])
+            if job:=flags.get("copy"):
+                responses["/v1/disk-tasks"]["items"]=[job]
+                responses["/v1/sandbox-inventory"]["items"]=[dict(item,
+                   binding=dict(binding,name="Windows 配置",state="stopped",persistence="machine",
+                                environment=vm_ref,desktop=True,sandbox_id=None,generation=1),
+                   vm=dict(demo,version_id=vm_id,can_snapshot=True,can_use=True,restricted=True))]
             if path=="/v1/qemu/images/"+vm_id+"/admin-review":
                 assert req.method=="POST" and req.post_data_json=={"sha256":"3"*64}
                 flags["private"]=True
@@ -186,6 +211,24 @@ def workbench_flows(browser, assets, origin, token):
         page.set_viewport_size({"width":1366,"height":925})
     try:
         connect()
+        scope=page.evaluate("""async ([id,sid])=>{
+          const {workspaceUI}=await import("./workbench.js");
+          const binding={id,sandbox_id:sid,desktop_workspace_id:sid,generation:2,desktop:true,
+            name:"Windows",environment:"qemu-test",persistence:"machine",state:"running"};
+          let desk={workspace_id:sid,sandbox_id:sid,generation:1,transport:"novnc"};
+          const workbench=workspaceUI({health:{shared_control:true,qemu:1},access:{personal:true,
+              permissions:["read","write","execute"]},profiles:[],uuid:x=>x,environmentNames:{},
+            request:async path=>path==="v1/disk-tasks"?{items:[]}:path.endsWith("inventory")?
+              {items:[{binding,settings:{network:"offline"},vm:{title:"Windows",managed:false}}]}:
+              path.endsWith("/desktop")?desk:{id:sid,resources:{}}});
+          const view=async()=>((await workbench.inventory()).rows[0].desktop?.phase||"absent");
+          const ok=await view();
+          desk={...desk,sandbox_id:id};
+          const mismatch=await view();
+          desk={...desk,sandbox_id:sid,generation:0};
+          return [ok,mismatch,await view()];
+        }""",[logical,physical])
+        assert scope==["active","absent","absent"],scope
         capacity=page.evaluate("""async id=>{
           const {liveCapacity}=await import("./inventory.js");
           const {skillView}=await import("./skill.js");
@@ -390,9 +433,50 @@ def workbench_flows(browser, assets, origin, token):
         btn("仅管理员试用").click()
         page.locator("dialog.confirmation .confirm-action").click()
         expect(btn("创建试用桌面")).to_be_visible()
-        expect(btn("向成员发布")).to_be_visible()
+        expect(btn("发布给指定用户")).to_be_visible()
         expect(btn("取消导入")).to_have_count(0)
         assert flags["private"]
+        btn("发布给指定用户").click()
+        edit=panel.locator("fieldset").filter(has_text="dev@example.test")
+        read=panel.locator("fieldset").filter(has_text="read@example.test")
+        expect(read.get_by_label("可以使用")).to_be_disabled()
+        use=edit.get_by_label("可以使用")
+        snapshots=edit.get_by_label("可以打快照")
+        expect(snapshots).to_be_disabled()
+        use.check()
+        snapshots.check()
+        use.uncheck()
+        expect(snapshots).not_to_be_checked()
+        expect(snapshots).to_be_disabled()
+        use.check()
+        snapshots.check()
+        panel.get_by_label("查找账号").fill("dev@")
+        expect(read).to_be_hidden()
+        panel.get_by_label("查找账号").clear()
+        fits()
+        if os.getenv("GH_DISK_VIEWS"):
+            panel.screenshot(path=".test-work/windows-roles.png")
+        btn("保存授权").click()
+        page.locator("dialog.confirmation .confirm-action").click()
+        expect(btn("管理用户权限")).to_be_visible()
+        assert flags["policy"]["grants"]==[dict(user_id=principal,can_use=True,can_snapshot=True)]
+        expect(btn("向全部成员发布")).to_have_count(0)
+        main.get_by_role("button",name="创建配置草稿",exact=True).click()
+        expect(panel.get_by_label("停止时",exact=True)).to_have_value("machine")
+        expect(panel).to_contain_text("准备完成后")
+        panel.get_by_role("button",name="创建配置草稿",exact=True).click()
+        expect(main).to_contain_text("正在复制磁盘")
+        assert flags["copy"]["action"]=="prepare"
+        expect(btn("启动")).to_have_count(0)
+        flags["copy"]["phase"]="ready"
+        page.locator("#refresh").click()
+        expect(btn("保存为新版本")).to_be_visible()
+        btn("保存为新版本").click()
+        expect(panel).to_contain_text("新版本默认仅管理员可用")
+        panel.get_by_label("新版本名称").fill("Windows v2")
+        panel.get_by_role("button",name="保存为新版本",exact=True).click()
+        expect(main).to_contain_text("Windows v2")
+        assert flags["copy"]["action"]=="save_version"
         flags["review"]=False
         page.evaluate("location.hash='templates'")
         expect(main.locator(".wb-template").filter(has_text="Generic QEMU")).to_be_visible()

@@ -7,6 +7,11 @@ pub(super) fn fault(e: ApiError) -> Fault {
     match e.code {
         ErrorCode::NotFound => missing(),
         ErrorCode::InvalidRequest => invalid(),
+        ErrorCode::Forbidden => Fault(
+            FORBIDDEN,
+            "This version is no longer assigned to your account",
+        ),
+        ErrorCode::QuotaExceeded => too_large(),
         ErrorCode::Conflict => {
             Fault::conflict("VM or image identity changed. Refresh before continuing")
         }
@@ -28,16 +33,22 @@ impl Hub {
     fn approved_vm(&self, s: &Settings, admin: bool) -> Result<model::Image, Fault> {
         let provider = self.qemu.as_ref().ok_or_else(missing)?;
         let image = provider.selected(&s.environment, admin).map_err(fault)?;
-        if image.admin_only && (s.prefer_warm || s.machine || !s.temporary || !admin) {
+        if image.admin_only && (s.prefer_warm || s.machine == s.temporary || !admin) {
             return Err(Fault(
                 FORBIDDEN,
-                "Private reviews require a new temporary desktop",
+                "Assigned disks cannot join a prewarm pool",
             ));
         }
         if s.memory
             || !s.cpu_millis.is_multiple_of(1000)
             || !s.connections.is_empty()
-            || (s.machine && (!provider.clones_enabled() || s.temporary || s.prefer_warm))
+            || (s.machine
+                && (!(if image.admin_only {
+                    provider.copies_enabled()
+                } else {
+                    provider.clones_enabled()
+                }) || s.temporary
+                    || s.prefer_warm))
             || (!image.spec.managed
                 && (!s.temporary && !s.machine
                     || s.display.is_none()
@@ -55,9 +66,55 @@ impl Hub {
     }
 }
 impl Unified {
-    pub(super) fn check_environment(&self, hub: &Hub, s: &Settings) -> Result<(), Fault> {
+    pub(super) async fn disk_permissions(
+        &self,
+        image: &model::Image,
+    ) -> Result<Option<goldenhoop_store::DiskGrant>, Fault> {
+        if self.caller.is_none() {
+            return Ok(Some(goldenhoop_store::DiskGrant {
+                user_id: self.id,
+                can_use: true,
+                can_snapshot: true,
+            }));
+        }
+        // Only the browser login path binds a stable principal to an enumerated
+        // resource scope. A service API key cannot impersonate a recipient.
+        let Some(owner) = self.principal.filter(|_| {
+            self.caller
+                .as_ref()
+                .is_some_and(|k| matches!(k.resources, KeyResources::Sandboxes(_)))
+        }) else {
+            return Ok(None);
+        };
+        self.store()?
+            .disk_grant(
+                image.id,
+                image.sha256.as_deref().ok_or_else(missing)?,
+                owner,
+            )
+            .await
+            .map_err(fault)
+    }
+    pub(super) async fn workspace_image(
+        &self,
+        hub: &Hub,
+        s: &Settings,
+    ) -> Result<model::Image, Fault> {
+        let image = hub.approved_vm(s, true)?;
+        if image.admin_only && self.disk_permissions(&image).await?.is_none() {
+            return Err(missing());
+        }
+        Ok(image)
+    }
+    pub(super) async fn check_environment(&self, hub: &Hub, s: &Settings) -> Result<(), Fault> {
         if s.vm() {
-            hub.approved_vm(s, self.caller.is_none())?;
+            let image = self.workspace_image(hub, s).await?;
+            if image.admin_only && s.machine {
+                return Err(Fault(
+                    FORBIDDEN,
+                    "Create a private working disk from the selected version first",
+                ));
+            }
             return s.check(std::slice::from_ref(&s.environment));
         }
         if s.machine {
@@ -66,7 +123,10 @@ impl Unified {
         s.check(&self.dev_envs()?)
     }
     pub(super) async fn open_vm(&self, hub: &Hub, w: &mut Workspace) -> Result<(), Fault> {
-        let image = hub.approved_vm(&w.settings, self.caller.is_none() && w.owner == self.id)?;
+        if w.owner != self.dev_actor() {
+            return Err(missing());
+        }
+        let image = self.workspace_image(hub, &w.settings).await?;
         let member = self.dev_member()?;
         if w.sandbox.is_none() && w.settings.prefer_warm {
             self.try_warm(hub, w).await?

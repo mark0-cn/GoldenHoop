@@ -20,7 +20,12 @@ async fn body<T: serde::de::DeserializeOwned>(r: Request<Body>) -> Result<T, Api
 struct Review {
     sha256: String,
 }
-async fn handle(vm: &Registry, req: Request<Body>, parts: &[&str]) -> Result<Response, ApiError> {
+async fn handle(
+    vm: &Registry,
+    store: &goldenhoop_store::Store,
+    req: Request<Body>,
+    parts: &[&str],
+) -> Result<Response, ApiError> {
     let method = req.method().clone();
     if method == Method::GET && parts == ["images"] {
         let (windows, problem) = match timeout(Duration::from_secs(6), vm.import_profile()).await {
@@ -33,8 +38,15 @@ async fn handle(vm: &Registry, req: Request<Body>, parts: &[&str]) -> Result<Res
             .max_staging_size()
             .saturating_sub(Registry::staging_usage(&items));
         let local = vm.local_budget(&items)?;
+        let mut assignments = std::collections::BTreeMap::new();
+        for image in items.iter().filter(|img| img.admin_only) {
+            let policy = store
+                .disk_access(image.id, image.sha256.as_deref().ok_or_else(bad)?)
+                .await?;
+            assignments.insert(image.id, policy.grants.len());
+        }
         return Ok(Json(json!({"items":items,"upload_enabled":vm.uploads_enabled(),
-          "clones":vm.clones_enabled(),"max_bytes":vm.max_size(),"max_disk_bytes":vm.max_disk_size(),
+          "assigned_users":assignments,"clones":vm.clones_enabled(),"disk_tasks":vm.copies_enabled(),"max_bytes":vm.max_size(),"max_disk_bytes":vm.max_disk_size(),
           "max_staging_bytes":vm.max_staging_size(),"remaining_staging_bytes":free_staging,
           "windows_profile":windows,"local_budget_bytes":local,"private_layers":vm.layer_counts(&items)?,"part_bytes":qemu::PART,"problem":problem})).into_response());
     }
@@ -44,6 +56,37 @@ async fn handle(vm: &Registry, req: Request<Body>, parts: &[&str]) -> Result<Res
     let id = Uuid::parse_str(raw).map_err(|_| bad())?;
     if id.is_nil() || id.to_string() != *raw {
         return Err(bad());
+    }
+    let _lock = matches!(
+        rest,
+        ["access" | "retire" | "publish" | "purge" | "admin-review"]
+    )
+    .then(|| vm.distribution_lock(id))
+    .transpose()?;
+    if rest == ["access"] {
+        let img = vm.selected(&qemu::environment(id), true)?;
+        if !img.admin_only {
+            return Err(bad());
+        }
+        let sha = img.sha256.as_deref().ok_or_else(bad)?;
+        let access = match method {
+            Method::GET => {
+                let roster = accounts::recipients(store).await?;
+                let mut access =
+                    serde_json::to_value(store.disk_access(id, sha).await?).map_err(|_| bad())?;
+                access["users"] = json!(roster);
+                return Ok(Json(access).into_response());
+            }
+            Method::PUT => {
+                let raw = axum::body::to_bytes(req.into_body(), 65536)
+                    .await
+                    .map_err(|_| bad())?;
+                let next = serde_json::from_slice(&raw).map_err(|_| bad())?;
+                store.replace_disk_access(id, sha, next).await?
+            }
+            _ => return Err(bad()),
+        };
+        return Ok(Json(access).into_response());
     }
     let image = match (method, rest) {
         (Method::GET, []) => vm
@@ -84,7 +127,29 @@ async fn handle(vm: &Registry, req: Request<Body>, parts: &[&str]) -> Result<Res
         }
         (Method::POST, [action @ ("publish" | "retire")]) => {
             let review: Review = body(req).await?;
+            let list = store.disk_access(id, &review.sha256).await?;
+            if !list.grants.is_empty() {
+                return Err(ApiError::new(
+                    ErrorCode::Conflict,
+                    "Revoke assigned users before changing distribution",
+                ));
+            }
             vm.publish(id, &review.sha256, *action == "retire").await?
+        }
+        (Method::POST, ["purge"]) => {
+            let review: Review = body(req).await?;
+            if !store
+                .disk_access(id, &review.sha256)
+                .await?
+                .grants
+                .is_empty()
+            {
+                return Err(ApiError::new(
+                    ErrorCode::Conflict,
+                    "Revoke assigned users first",
+                ));
+            }
+            vm.purge_retired(id, &review.sha256).await?
         }
         (Method::DELETE, []) => vm.cancel(id).await?,
         _ => return Err(bad()),
@@ -115,7 +180,7 @@ impl Unified {
         if mutation && store.append_audit(&audit).await.is_err() {
             return UNAVAILABLE.into_response();
         }
-        let mut out = handle(vm, req, parts)
+        let mut out = handle(vm, store, req, parts)
             .await
             .unwrap_or_else(|e| HttpError::from(e).into_response());
         if mutation

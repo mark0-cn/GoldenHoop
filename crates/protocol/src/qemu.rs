@@ -13,6 +13,7 @@ pub const MAX_DISK: u64 = 512 * GIB;
 pub fn profile(name: &str) -> bool {
     matches!(name, MANAGED | CONSOLE)
 }
+pub const DISK: &str = "goldenhoop.qemu.disk";
 pub const ADMIN_TRIAL: &str = "goldenhoop.qemu.admin-review";
 
 pub fn environment(id: Uuid) -> String {
@@ -129,8 +130,8 @@ pub struct Image {
     pub id: Uuid,
     pub spec: Import,
     pub phase: Phase,
-    /// Available only through the administrator's personal workbench. The
-    /// phase remains Review until the administrator explicitly publishes.
+    /// Never available through public runtime APIs. In the personal workbench,
+    /// the administrator may assign this exact version to named recipients.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub admin_only: bool,
     pub received: u64,

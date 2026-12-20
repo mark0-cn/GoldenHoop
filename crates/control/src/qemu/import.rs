@@ -121,6 +121,7 @@ impl Registry {
     /// Reconcile interrupted jobs on startup. Never repeat an uncertain CDI
     /// upload. Poll the same DataVolume and require an explicit new attempt.
     pub fn resume(&self) -> Result<()> {
+        self.resume_copies()?;
         for item in self.list()? {
             match item.phase {
                 Phase::Importing | Phase::Verifying | Phase::Booting => {
@@ -379,6 +380,29 @@ impl Registry {
         self.write(&r)?;
         Ok(r.image)
     }
+    /// Purge an unused retired version only after explicit digest confirmation.
+    /// The record enters durable cleanup before deleting its verified volume.
+    /// An interrupted deletion resumes through the same cancellation path.
+    pub async fn purge_retired(&self, id: Uuid, sha: &str) -> Result<Image> {
+        {
+            let _guard = self.guard(id)?;
+            let _budget = registry::lock(&self.root().join("registry.lock"))?;
+            let mut r = self.record(id)?;
+            if r.image.phase != Phase::Retired
+                || r.image.admin_only
+                || !r.cleared
+                || r.pv_uid.is_none()
+                || !digest(sha)
+                || r.image.sha256.as_deref() != Some(sha)
+            {
+                return Err(conflict("Retire and confirm the same disk before deletion"));
+            }
+            self.version_unused(id)?;
+            r.image.phase = Phase::Cancelling;
+            self.write(&r)?;
+        }
+        self.cancel(id).await
+    }
     pub async fn cancel(&self, id: Uuid) -> Result<Image> {
         let _guard = self.guard(id)?;
         let mut r = self.record(id)?;
@@ -421,8 +445,12 @@ impl Registry {
                 }
                 sleep(Duration::from_millis(750)).await;
             }
+        } else if r.cleared && r.pv_uid.is_some() {
+            self.delete_version_volume(&r).await?;
         }
-        self.clear_parts(&mut r).await?;
+        if !r.cleared {
+            self.clear_parts(&mut r).await?;
+        }
         r.image.phase = Phase::Cancelled;
         self.write(&r)?;
         Ok(r.image)

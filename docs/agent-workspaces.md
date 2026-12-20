@@ -163,15 +163,41 @@ goldenhoop qemu inspect ./system.qcow2
 
 Inspection reads the local file and reports the format, length, virtual capacity and SHA-256 digest. It sends no network requests. A separate boot test is required. Match the original firmware and disk controller. Use VirtIO only if the guest already contains the corresponding driver.
 
-### Review a disk before sharing
+### Configure a Windows desktop and share a version
 
-For a **display-only** disk that passed verification, select **Administrator review** and confirm its digest. Use **Create review desktop** or select the restricted entry in the template library. Only the installation administrator can launch temporary, offline review copies. Warm pools, retained machines and agent delegation cannot use the review disk. Staged upload parts are released while the verified base stays intact.
+In **System management → Images**, choose **Administrator review** for a verified, display-only Windows disk. Check the digest. The base volume stays in place and the staging files are released. No other account is entitled to use the disk yet.
 
-Check automatic sign-in, installed software, licensing, personal data and credentials. Changes in the review layer cannot sanitize the base image. If necessary, retire it and import a sanitized source. Choose **Publish to members** only when sharing has been approved. Existing private sessions remain restricted.
+| Goal | Action | What survives shutdown |
+| --- | --- | --- |
+| Check sign-in and applications | **Create review desktop** | Changes are discarded |
+| Install software or change settings | **Create configuration draft** | A private working disk |
+| Let selected users start configured desktops | **Save as new version → Assign users** | An independent version with an empty initial access list |
+
+1. Select **Create configuration draft** and choose a name, CPU, memory and lifetime. Return to **Sandboxes** to check progress, even after closing the browser. Start the desktop when the disk is ready.
+2. Configure the desktop, save your files and shut down from Windows. Wait for the disk to be released. To stop from the console, save first and select **More → Stop and retain disk**.
+3. Select **Save as new version** next to the stopped draft. Use a descriptive version name. Verify the new entry with a temporary review desktop. Saving leaves the source and draft intact.
+4. Check automatic sign-in, personal files, browser sessions, certificates, credentials and licensing before sharing. Deleted data may still be recoverable. If in doubt, use a sanitized master. A private layer does not hide existing base content.
+5. Select **Assign users** on that exact version. Search by email, choose the rights and review the recipients before saving. Only active developer accounts are eligible. Promote a read-only account in **Accounts** first.
+
+| Use | Snapshots | Member access |
+| --- | --- | --- |
+| Off | Off | Cannot launch the template or connect |
+| On | Off | Temporary offline desktops and existing personal working disks. Cannot create working disks or take or restore snapshots |
+| On | On | Can also prepare a private working disk and take or restore personal snapshots after shutdown |
+
+Revoking use also revokes snapshots. Access changes affect the selected version only. The viewer disconnects on the next authorization check. Existing disks and snapshots remain. Personal snapshots cannot be distributed directly to other accounts. API keys, agents and warm pools cannot use restricted versions on behalf of an account.
+
+### Take and restore a personal snapshot
+
+In **Templates → Use template**, keep temporary mode for short sessions. To retain changes, select **Retain working disk** before creation. Once copying finishes, open **Sandboxes** and start the desktop. A running temporary session cannot be converted into a working disk.
+
+After shutdown select **Take snapshot**. Administrators can use **More → Create personal snapshot**. Open **Sandboxes → My Windows snapshots** or **Project archives** and select **Restore to new desktop**. Choose a new name. The original desktop remains available. Only data saved to disk survives. Running programs and unsaved memory do not.
+
+Each working disk, version and snapshot requires additional storage. Each account can have four working disks, eight personal snapshots and one active copy at a time. Deleting a working disk leaves personal snapshots intact. To permanently remove a retired version, revoke grants, retire it and remove dependent working disks and restore points first. If working disks are unavailable, check the account permissions and [offline copy configuration](helm.md#offline-system-disks).
 
 ### Sharing a disk across users
 
-Import a system disk once and reuse the published version. In temporary mode KubeVirt mounts the same read-only backing volume and gives each VM its own copy-on-write layer. Writes stay private to that VM. Collection removes the layer. Managed guests can save project files separately. Whole-machine retention requires a storage class capable of cloning and keeps a dedicated volume.
+Import a system disk once and reuse the published version. In temporary mode KubeVirt mounts the same read-only backing volume and gives each VM its own copy-on-write layer. Writes stay private to that VM. Collection removes the layer. Managed guests can save project files separately. Public templates need a clone-capable storage class to retain a machine. Restricted Windows versions can use the offline copy helper.
 
 The image page shows virtual capacity and the number of private layers. Launching three guests from one 40 GiB template does not allocate three full 40 GiB copies up front. Actual usage includes the base, private writes and runtime overhead. With the local free-space reserve enabled, admission budgets for potential growth, pending imports and reserved space without preallocating those bytes. A ReadWriteOnce base may constrain concurrent guests to the same node. See [KubeVirt ephemeral volumes](https://kubevirt.io/user-guide/storage/disks_and_volumes/#ephemeral) and [Kubernetes access modes](https://kubernetes.io/docs/concepts/storage/persistent-volumes/#access-modes).
 
@@ -180,14 +206,14 @@ The image page shows virtual capacity and the number of private layers. Launchin
 1. As administrator, choose **Images → Import system disk** and select the file, OS, firmware and bus. Choose **Display only** for a regular image. Only select the managed mode for a prepared Windows guest.
 2. Only **Upload and verify** transmits the data. Uploads use 8 MiB chunks. To continue, select the same file in the pending import. The browser checks each committed chunk. After upload, the server verifies the complete digest, imports the volume with CDI and starts a trial guest.
 3. A display handshake confirms display transport only. Managed mode additionally requires the guest protocol handshake. Both modes require a verified KVM device and confirmed removal of the trial. Inspect failed imports, retry verification or cancel an unpublished import.
-4. Confirm the complete digest and guest suitability before **Publish template**. Each import has a new version ID. Retiring a version blocks new allocations and keeps the source disk available for republication.
+4. For named recipients, follow the review workflow above. Select **Publish to all members** only when every member with creation rights should be able to launch the image. Each import has a new version ID. Retiring a version blocks new allocations and keeps the source disk available for republication.
 5. Choose whole CPU cores, memory and a lifetime. A display-only guest offers screen and input. A managed Windows guest also offers PowerShell, files, tasks and artifacts with or without a visible desktop.
 
 | Mode | What survives release |
 | --- | --- |
 | Temporary | Export results first. The instance disk changes are discarded. |
 | Files | Managed Windows saves the project subdirectory as a versioned archive. Save and stop before expiry. The compressed size limit is 256 MiB per revision. |
-| Machine | A verified clone-capable CSI storage class is required. The private system disk consumes storage until permanent deletion. Warm claims are unavailable for this mode. |
+| Machine | Public templates require a verified clone-capable CSI storage class. The private system disk consumes storage until permanent deletion. Warm claims are unavailable for this mode. |
 
 All three modes start a fresh operating system after a stop. Save open files before restarting. Check readiness again after a reboot request. Warm claims require a matching template, runtime and resources and inherit the original expiry. Networking defaults to offline. Managed commands can use the controlled proxy when authorized. Desktop applications do not automatically inherit proxy settings.
 

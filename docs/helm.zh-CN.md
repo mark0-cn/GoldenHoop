@@ -136,3 +136,25 @@ kubectl -n control rollout status deployment/lab-gh-operator
 通过已认证接口核对安装 ID、`shared_control`、`build_revision` 和就绪的执行环境。用原 HTTPS 地址重新连接。用临时项目验证保存和恢复版本、桌面休眠与唤醒、浏览器预览及资源回收。空闲时替换控制面 Pod，重新发起请求。本地 worker 登记与数据库尚未匹配时，入口可能短暂返回 503。检查通过后再恢复流量。保留节点的版本配置和加密的凭据恢复副本，删除临时明文文件。
 
 **回退时**先停止入口和新部署的两个 Deployment，确认原服务能安全接管同一份数据，再恢复节点路由、存储连接、Operator、API 和对应的开机启动设置。若已产生新写入，先核对变更或在隔离环境恢复一致的备份。Helm 回退无法恢复外部证书、数据库记录、持久卷和节点磁盘。
+
+<a id="offline-system-disks"></a>
+## Windows 离线系统盘复制
+
+这是统一控制面单副本部署的可选能力，默认关闭。需要先配置 QEMU 专用命名空间和登记卷，使用文件系统类型的 PVC，并启用网络策略与 Kubernetes 准入策略。将下列字段合并到原有配置，按实际情况填写命名空间、服务账号、安装 ID 和登记卷名称。
+
+```yaml
+shared:
+  enabled: true
+  registryClaim: qemu-registry
+  diskCopy:
+    enabled: true
+    namespace: goldenhoop-qemu
+    providerAccount: goldenhoop-qemu
+    installation: "<installation-uuid>"
+```
+
+复制程序使用当前控制面已经校验的镜像摘要，以用户和组 107 运行。它使用独立服务账号，不挂载令牌，禁止网络访问。存储类需允许把两个卷挂载到同一节点。来源盘始终只读，复制账号需有读取权限和在目标盘创建文件的权限。复制时跳过全零区段，写满的磁盘仍需完整虚拟容量。请设置存储配额并为将来的写入预留空间。
+
+先核对[准入策略和绑定](https://kubernetes.io/docs/reference/access-authn-authz/validating-admission-policy/)，再给复制服务授予创建 Pod 的权限。策略应限定到专用服务账号，确认检查结果对应当前版本、无表达式警告，绑定操作为 Deny。新增角色只允许查询、创建和删除 Pod。用不同的启动命令做服务端预检，必须被拒绝。升级镜像或停用功能前等待当前复制任务结束。撤销功能时先删除角色绑定，再移除准入限制。
+
+先用一次性测试盘验证来源卷与新卷的身份、版本默认私有、指定用户授权及撤销。确认复制 Pod 和测试资源完成回收。备份时把工作盘、个人快照、已保存的版本卷、登记目录与数据库一起纳入。只回退 Helm 无法恢复磁盘内容。使用方法见[工作区手册](agent-workspaces.zh-CN.md#qemu-disks)。

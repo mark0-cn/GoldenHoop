@@ -247,7 +247,8 @@ export async function launchForm(ctx,preset="develop",initial={}){
   const env=select("开发环境",entries);
   const persistence=storageChoices();
   const retain=new Option("保留整机磁盘（不保留内存）","machine");
-  if(options.some(o=>o.machine))persistence.input.add(retain);
+  const canKeep=o=>o?.disk_tasks&&o?.can_snapshot;
+  if(options.some(o=>o.machine||canKeep(o)))persistence.input.add(retain);
   const filesChoice=persistence.input.querySelector('[value="files"]');
   const network=select("联网方式",[["offline","离线"],["allowlist","默认白名单"],["public","开放公网（受控代理）"]]);
   const netTip=element("small");
@@ -330,7 +331,8 @@ export async function launchForm(ctx,preset="develop",initial={}){
   }
   function update(){
     const item=picked(),vm=!!item?.qemu,viewer=vm&&!item.managed;
-    retain.disabled=retain.hidden=!item?.machine;
+    retain.disabled=retain.hidden=!item?.machine&&!canKeep(item);
+    retain.textContent=canKeep(item)?(item.admin_only?"配置草稿 · 可保存为新版本":"保留工作盘 · 可打快照"):"保留整机磁盘（不保留内存）";
     filesChoice.disabled=viewer;
     if((retain.disabled&&persistence.input.value==="machine")||(viewer&&persistence.input.value==="files")){
       persistence.input.value=viewer?"temporary":"files";
@@ -358,7 +360,7 @@ export async function launchForm(ctx,preset="develop",initial={}){
     displayHelp.textContent=viewer?"可先连接桌面查看开机过程。没有客体服务时，系统是否已启动需要在桌面中确认。":vm?"客体服务响应后才可使用终端。桌面分辨率由虚拟机管理。":native?"可以休眠并恢复已打开的程序。":item?.desktop?
       "桌面在当前环境中运行，共用相同的文件和资源。":"该环境尚无配套桌面镜像。需要桌面时请选择支持的环境或图形桌面预设。";
     const tools=recipes.find(([k])=>k===item?.name)?.[1]||"Shell · 常用命令";
-    environmentNote.textContent=vm?[item.os==="windows"?"Windows":"Linux","QEMU",item.admin_only?"仅管理员 · 离线试用":viewer?"仅桌面":"支持 Guest Agent"].join(" · "):native?"Linux · XFCE":tools;
+    environmentNote.textContent=vm?[item.os==="windows"?"Windows":"Linux","QEMU",item.admin_only?"管理员 · 离线桌面":item.assigned?(item.can_snapshot?"已授权使用和快照":"已授权临时使用"):viewer?"仅桌面":"支持 Guest Agent"].join(" · "):native?"Linux · XFCE":tools;
     const net=network.input.value;
     netTip.textContent=viewer?"此镜像不接入网络。":vm&&net!=="offline"?"联网仅适用于终端内使用代理的程序。":native?"可休眠桌面使用独立的网络策略。":!catalog.can_network?"当前密钥无联网管理权限。":
       net==="offline"?"只在沙箱内运行。安装依赖可选默认白名单。":net==="allowlist"?
@@ -378,11 +380,12 @@ export async function launchForm(ctx,preset="develop",initial={}){
       (caps?.pids?"此环境固定最多 "+(native?Math.min(256,caps.pids):caps.pids)+" 个进程。":"");
     const mode=persistence.input.value;
     const available=quota?.available;
-    const message=mode==="machine"?"停止后保留独立的系统盘，继续占用存储。请在关机前保存已打开的文件。":vm&&mode==="files"?"保存项目目录。系统盘的其他更改在释放后丢弃。":vm?"终止或到期会删除本机的改动，不影响基础盘或其他人的桌面。":native?"到期前请主动休眠，或设置空闲休眠。":mode==="files"?
+    const copying=canKeep(item)&&mode==="machine";
+    const message=copying?"系统会先复制一份独立工作盘。准备完成后，请在沙箱列表启动。关机后可以"+(item.admin_only?"保存为新版本或创建快照。":"创建个人快照。"):mode==="machine"?"停止后保留独立的系统盘，继续占用存储。请在关机前保存已打开的文件。":vm&&mode==="files"?"保存项目目录。系统盘的其他更改在释放后丢弃。":vm?"终止或到期会删除本机的改动，不影响基础盘或其他人的桌面。":native?"到期前请主动休眠，或设置空闲休眠。":mode==="files"?
       "保存并停止会保留项目和缓存。到期前请保存，未保存的更改会丢失。":"停止或到期后，临时文件将被删除。";
-    replicas.label.hidden=replicas.input.disabled=project.kind.value!=="empty";
+    replicas.label.hidden=replicas.input.disabled=copying||project.kind.value!=="empty";
     const quantity=replicas.input.disabled?1:Math.max(1,replicas.input.valueAsNumber||1);
-    warm.label.hidden=warm.input.disabled=item?.admin_only||mode==="machine"||!catalog.prewarm||native&&(idle.input.value!=="0"||retention.input.value!=="0");
+    warm.label.hidden=warm.input.disabled=item?.admin_only||item?.assigned||mode==="machine"||!catalog.prewarm||native&&(idle.input.value!=="0"||retention.input.value!=="0");
     const pool=warm.input.checked&&!warm.input.disabled;
     const limit=available&&!pool&&(available.sandboxes<quantity||available.memory_bytes<quantity*Number(memory.input.value)*2**30||available.cpu_millis<quantity*Number(cpu.input.value)*1000||
       Number.isFinite(available.pids)&&available.pids<quantity*(caps?.pids||0));
@@ -399,7 +402,7 @@ export async function launchForm(ctx,preset="develop",initial={}){
       warning?element("p",warning,"error"):null);
     summary.replaceChildren(plan);
     submit.disabled=!!warning;
-    submit.textContent=quantity>1?"创建 "+quantity+" 个沙箱":selected==="import"?"导入并打开":desktop.input.checked?"创建并进入桌面":"创建并进入终端";
+    submit.textContent=copying?(item.admin_only?"创建配置草稿":"准备独立工作盘"):quantity>1?"创建 "+quantity+" 个沙箱":selected==="import"?"导入并打开":desktop.input.checked?"创建并进入桌面":"创建并进入终端";
   }
   choose(preset);
   if(initial.environment&&entries.some(([n])=>n===initial.environment)){
@@ -464,6 +467,17 @@ export async function launchForm(ctx,preset="develop",initial={}){
       if(native){spec.idle_seconds=Number(idle.input.value);spec.retention_seconds=Number(retention.input.value)}
       if(!space.label.hidden&&space.input.value!=="auto")spec.workspace_mib=Number(space.input.value);
       if(warm.input.checked&&!warm.input.disabled)spec.prefer_warm=true;
+      if(canKeep(picked())&&spec.persistence==="machine"){
+        const value=JSON.stringify(spec);
+        if(last&&last!==value)replay=ctx.key();
+        last=value;
+        submit.disabled=cancel.disabled=true;
+        submit.textContent="正在提交…";
+        const {submitCopy}=await import("./disks.js");
+        await submitCopy(ctx,{action:"prepare",name:spec.name||"Windows-"+replay.slice(0,8),image:picked().version_id,
+          cpu_millis:spec.cpu_millis,memory_mib:spec.memory_mib,ttl_seconds:spec.ttl_seconds},replay);
+        return;
+      }
       const quantity=input?1:replicas.input.valueAsNumber;
       check(quantity===1||Number.isInteger(quantity)&&quantity>1&&quantity<=16,"一次可以创建 1 到 16 个沙箱。");
       if(quantity>1){
@@ -524,7 +538,7 @@ export async function launchForm(ctx,preset="develop",initial={}){
       }
     }catch(err){
       if(err.name==="AbortError")return;
-      if(form.isConnected){error.textContent=ctx.userMessage(err);submit.disabled=false;cancel.disabled=false}
+      if(form.isConnected){error.textContent=ctx.userMessage(err);submit.disabled=false;cancel.disabled=false;update()}
       else if(!ctx.login.aborted)await ctx.refreshIfHome();
     }
   };

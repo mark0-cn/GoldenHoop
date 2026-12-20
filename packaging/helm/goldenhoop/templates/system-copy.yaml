@@ -1,0 +1,143 @@
+{{- $copy := .Values.shared.diskCopy -}}
+{{- if $copy.enabled -}}
+{{- if or (not .Values.shared.enabled) (not .Values.shared.registryClaim) }}{{ fail "offline system disks require shared control and its registry" }}{{ end -}}
+{{- $ns := $copy.namespace -}}
+{{- if or (eq $ns .Release.Namespace) (hasPrefix "kube-" $ns) (eq $ns "default") (eq $copy.providerAccount "default") (eq $copy.providerAccount "gh-system-copy") }}{{ fail "use a dedicated disk namespace and provider account" }}{{ end -}}
+{{- range $n := list $ns $copy.providerAccount -}}
+{{- if or (gt (len $n) 63) (not (regexMatch "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$" $n)) }}{{ fail "invalid offline copy namespace or service account" }}{{ end -}}
+{{- end -}}
+{{- if or (eq $copy.installation "00000000-0000-0000-0000-000000000000") (not (regexMatch "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$" $copy.installation)) }}{{ fail "pin the disk provider installation UUID" }}{{ end -}}
+{{- $policy := printf "goldenhoop-copy-%s" (replace "-" "" $copy.installation) -}}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $policy }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "DELETE"]
+        resources: ["pods"]
+        scope: Namespaced
+  matchConditions:
+    - name: disk-provider
+      expression: "request.namespace == '{{ $ns }}' && request.userInfo.username == 'system:serviceaccount:{{ $ns }}:{{ $copy.providerAccount }}'"
+  variables:
+    - name: pod
+      expression: "request.operation == 'DELETE' ? oldObject : object"
+    - name: s
+      expression: "variables.pod.spec"
+    - name: c
+      expression: "variables.s.containers[0]"
+  validations:
+    - expression: >-
+        variables.pod.metadata.labels['goldenhoop.io/installation'] == '{{ $copy.installation }}'
+        && variables.pod.metadata.labels['goldenhoop.io/offline-copy'] == 'true'
+        && variables.pod.metadata.name == 'gh-copy-' + variables.pod.metadata.labels['goldenhoop.io/intent']
+        && variables.pod.metadata.name.matches('^gh-copy-[0-9a-f-]{36}$')
+      message: A disk provider may manage only its own offline copies
+    - expression: >-
+        request.operation == 'DELETE' || (
+        variables.s.serviceAccountName == 'gh-system-copy' && variables.s.automountServiceAccountToken == false
+        && variables.s.enableServiceLinks == false && variables.s.restartPolicy == 'Never'
+        && variables.s.activeDeadlineSeconds == 7200
+        && (!has(variables.s.hostNetwork) || !variables.s.hostNetwork)
+        && (!has(variables.s.hostPID) || !variables.s.hostPID)
+        && (!has(variables.s.hostIPC) || !variables.s.hostIPC)
+        && !has(variables.s.nodeName) && !has(variables.s.runtimeClassName)
+        && !has(variables.s.initContainers) && !has(variables.s.ephemeralContainers)
+        && variables.s.securityContext.runAsNonRoot && variables.s.securityContext.runAsUser == 107
+        && variables.s.securityContext.runAsGroup == 107 && !has(variables.s.securityContext.fsGroup)
+        && !has(variables.s.securityContext.supplementalGroups)
+        && !has(variables.s.securityContext.seLinuxOptions)
+        && variables.s.securityContext.seccompProfile.type == 'RuntimeDefault')
+      message: Offline copies require an unprivileged isolated Pod
+    - expression: >-
+        request.operation == 'DELETE' || (
+        size(variables.s.containers) == 1 && variables.c.name == 'copy'
+        && variables.c.image == '{{ .Values.image }}'
+        && !has(variables.c.command) && size(variables.c.args) == 2
+        && variables.c.args[0] == 'copy-system-disk' && variables.c.args[1].matches('^[1-9][0-9]{2,11}$')
+        && !has(variables.c.env) && !has(variables.c.envFrom) && !has(variables.c.volumeDevices)
+        && !has(variables.c.lifecycle) && !has(variables.c.startupProbe)
+        && !has(variables.c.livenessProbe) && !has(variables.c.readinessProbe)
+        && !has(variables.c.ports) && !has(variables.c.stdin) && !has(variables.c.tty)
+        && variables.c.terminationMessagePath == '/dev/termination-log'
+        && !variables.c.securityContext.allowPrivilegeEscalation
+        && variables.c.securityContext.readOnlyRootFilesystem
+        && !has(variables.c.securityContext.privileged) && !has(variables.c.securityContext.runAsUser)
+        && !has(variables.c.securityContext.runAsGroup) && !has(variables.c.securityContext.seLinuxOptions)
+        && !has(variables.c.securityContext.seccompProfile)
+        && variables.c.securityContext.capabilities.drop == ['ALL']
+        && !has(variables.c.securityContext.capabilities.add))
+      message: The copy image, arguments and security context must match the verified helper
+    - expression: >-
+        request.operation == 'DELETE' || (
+        size(variables.s.volumes) == 2
+        && variables.s.volumes[0].name == 'source' && variables.s.volumes[0].persistentVolumeClaim.readOnly
+        && variables.s.volumes[0].persistentVolumeClaim.claimName.matches('^gh-(image|point|system)-[a-f0-9-]{36}$')
+        && variables.s.volumes[1].name == 'target'
+        && variables.s.volumes[1].persistentVolumeClaim.claimName.matches('^gh-(image|point|system)-[a-f0-9-]{36}$')
+        && variables.s.volumes[1].persistentVolumeClaim.claimName.endsWith(variables.pod.metadata.labels['goldenhoop.io/owner'])
+        && variables.s.volumes[0].persistentVolumeClaim.claimName != variables.s.volumes[1].persistentVolumeClaim.claimName
+        && size(variables.c.volumeMounts) == 2
+        && variables.c.volumeMounts[0].name == 'source' && variables.c.volumeMounts[0].mountPath == '/input'
+        && variables.c.volumeMounts[0].readOnly
+        && variables.c.volumeMounts[1].name == 'target' && variables.c.volumeMounts[1].mountPath == '/output'
+        && variables.c.volumeMounts.all(m, !has(m.subPath) && !has(m.subPathExpr) && !has(m.mountPropagation)))
+      message: Exactly one read-only source and one independent target are required
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ $policy }}
+spec:
+  policyName: {{ $policy }}
+  validationActions: [Deny]
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: gh-system-copy
+  namespace: {{ $ns }}
+automountServiceAccountToken: false
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: gh-system-copy
+  namespace: {{ $ns }}
+spec:
+  podSelector:
+    matchLabels:
+      goldenhoop.io/offline-copy: "true"
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress: []
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: gh-system-copy
+  namespace: {{ $ns }}
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["create", "get", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: gh-system-copy
+  namespace: {{ $ns }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $copy.providerAccount }}
+    namespace: {{ $ns }}
+roleRef:
+  kind: Role
+  name: gh-system-copy
+  apiGroup: rbac.authorization.k8s.io
+{{- end }}

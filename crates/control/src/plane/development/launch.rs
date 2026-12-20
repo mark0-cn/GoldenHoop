@@ -6,6 +6,20 @@ use goldenhoop_protocol::{
 
 use goldenhoop_protocol::SandboxAction as Action;
 
+fn completed_stop(w: &Workspace, current: &SandboxBinding, action: &Action) -> bool {
+    w.settings.vm()
+        && w.generation == action.generation
+        && current.generation == action.generation
+        && current.sandbox_id.is_none()
+        && w.sandbox.is_some()
+        && w.sandbox == action.sandbox_id
+        && (w.settings.machine && current.state == "stopped" && action.action == "close"
+            || w.settings.temporary
+                && current.state == "terminated"
+                && action.action == "terminate"
+                && action.discard_unsaved)
+}
+
 impl Workspace {
     pub(super) fn binding(&self, state: &str) -> SandboxBinding {
         SandboxBinding {
@@ -168,13 +182,21 @@ impl Unified {
                 .list()
                 .map_err(vm::fault)?
                 .into_iter()
-                .filter(|i| i.selectable(self.caller.is_none()))
+                .filter(|i| i.selectable(true))
             {
+                let rights = if image.admin_only {
+                    self.disk_permissions(&image).await?
+                } else {
+                    None
+                };
+                if image.admin_only && rights.is_none() {
+                    continue;
+                }
                 let managed = image.spec.managed;
                 options.push(json!({"name":goldenhoop_protocol::qemu::environment(image.id),"title":image.spec.name,"os":image.spec.os,
-                    "profile":image.profile(),"image":image.reference().map_err(vm::fault)?,"qemu":true,"managed":managed,
+                    "profile":image.profile(),"version_id":image.id,"image":image.reference().map_err(vm::fault)?,"qemu":true,"managed":managed,
                     "ready":ready(image.profile()).is_some(),"desktop":true,"hibernate":false,"online_resize":false,
-                    "admin_only":image.admin_only,"machine":!image.admin_only && registry.clones_enabled(),"virtual_bytes":image.virtual_bytes,"temporary_disk":"copy_on_write","commands":managed,"files":managed,"network":managed}));
+                    "admin_only":image.admin_only && self.caller.is_none(),"assigned":image.admin_only && self.caller.is_some(),"disk_tasks":image.admin_only && registry.copies_enabled() && image.spec.os==goldenhoop_protocol::qemu::Guest::Windows,"can_snapshot":rights.is_some_and(|g|g.can_snapshot),"machine":!image.admin_only && registry.clones_enabled(),"virtual_bytes":image.virtual_bytes,"temporary_disk":"copy_on_write","commands":managed,"files":managed,"network":managed}));
             }
         }
         Ok(Json(json!({"environments":options,"can_create":self.dev_permit(true,Network::Offline).is_ok(),
@@ -215,7 +237,7 @@ impl Unified {
         proposal
             .extra_hosts
             .retain(|h| !hub.defaults.borrow().domains.contains(h));
-        self.check_environment(hub, &proposal.settings)?;
+        self.check_environment(hub, &proposal.settings).await?;
         self.check_display(config, &proposal.settings)?;
         hub.check_connections(owner, &proposal.settings).await?;
         let id = self
@@ -352,7 +374,13 @@ impl Unified {
     ) -> Result<Response, Fault> {
         self.dev_permit(true, w.settings.network)?;
         let current = self.resolve_binding(hub, &w).await?;
-        if current.generation != change.generation || current.sandbox_id != change.sandbox_id {
+        // A lost HTTP response can outlive the physical VM. Accept the original
+        // stop request only for the exact just-collected incarnation. File saves
+        // and later generations must never be inferred from runtime cleanup.
+        let ended = completed_stop(&w, &current, &change);
+        if current.generation != change.generation
+            || (current.sandbox_id != change.sandbox_id && !ended)
+        {
             return Err(Fault::conflict(
                 "Sandbox generation changed. Refresh before acting",
             ));
@@ -368,6 +396,16 @@ impl Unified {
             hub.disconnect(expired);
             w.released();
             hub.update(&w).await?;
+        }
+        if ended {
+            if w.settings.temporary {
+                hub.remove(&w).await?;
+                return Ok(StatusCode::NO_CONTENT.into_response());
+            }
+            return Ok(Json(self.resolve_binding(hub, &w).await?).into_response());
+        }
+        if w.settings.vm() && matches!(action, "restart" | "display" | "open") {
+            self.workspace_image(hub, &w.settings).await?;
         }
         if action == "restart" && w.settings.vm() {
             let sid = current.sandbox_id.ok_or_else(invalid)?;
@@ -540,6 +578,7 @@ impl Unified {
         }
         self.dev_permit(false, Network::Offline)?;
         match (req.method(), parts) {
+            (_, ["v1", "disk-tasks", rest @ ..]) => self.disk_route(config, hub, req, rest).await,
             (_, ["v1", "sandbox-connections", rest @ ..]) => self.connections(hub, req, rest).await,
             (_, ["v1", "sandbox-network"]) => self.software_sources(hub, req).await,
             (_, ["v1", "sandbox-presets", rest @ ..]) => self.presets(config, req, rest).await,
@@ -561,7 +600,12 @@ impl Unified {
                 let items=stream::iter(hub.list(owner).await?)
                     .map(|w|async move{
                         let binding=self.resolve_binding(hub,&w).await?;
-                        let vm=goldenhoop_protocol::qemu::version(&w.settings.environment).and_then(|_|hub.qemu.as_ref()?.version_info(&w.settings.environment).ok()).map(|image|json!({"title":image.spec.name,"os":image.spec.os,"managed":image.spec.managed}));
+                        let vm=if let Some(image)=goldenhoop_protocol::qemu::version(&w.settings.environment).and_then(|_|hub.qemu.as_ref()?.version_info(&w.settings.environment).ok()){
+                            let rights=if image.admin_only {self.disk_permissions(&image).await?}else{None};
+                            Some(json!({"title":image.spec.name,"os":image.spec.os,"managed":image.spec.managed,"restricted":image.admin_only,
+                                "can_use":image.selectable(rights.is_some()),"can_snapshot":rights.is_some_and(|r|r.can_snapshot),
+                                "version_id":image.id}))
+                        }else{None};
                         Ok::<_,Fault>(json!({"binding":binding,"vm":vm,"settings":w.settings,"settings_revision":w.settings_revision,"extra_hosts":w.extra_hosts,
                             "ready":w.ready,"warm_pool":w.warm_pool,"saved_at":w.saved_at,"version":w.version,"expires_at":w.expires_at,
                             "workspace_mib":w.workspace_mib,"retained_workspace_mib":w.retained_workspace_mib}))
@@ -628,6 +672,44 @@ impl Unified {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_an_exact_stopped_vm_can_complete_an_interrupted_close() {
+        let mut w = Workspace::from_launch(
+            Uuid::new_v4(),
+            LaunchSandbox {
+                name: "disk".into(),
+                environment: goldenhoop_protocol::qemu::environment(Uuid::new_v4()),
+                persistence: Keep::Machine,
+                desktop: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        w.generation = 1;
+        w.sandbox = Some(Uuid::new_v4());
+        let mut b = w.binding("stopped");
+        b.sandbox_id = None;
+        let mut action: Action =
+            serde_json::from_value(json!({"action":"close","generation":1,"sandbox_id":w.sandbox}))
+                .unwrap();
+        assert!(completed_stop(&w, &b, &action));
+        action.generation = 2;
+        assert!(!completed_stop(&w, &b, &action));
+        action.generation = 1;
+        action.sandbox_id = Some(Uuid::new_v4());
+        assert!(!completed_stop(&w, &b, &action));
+        action.sandbox_id = w.sandbox;
+        action.action = "save".into();
+        assert!(!completed_stop(&w, &b, &action));
+        w.settings.machine = false;
+        w.settings.temporary = true;
+        b.state = "terminated".into();
+        action.action = "terminate".into();
+        assert!(!completed_stop(&w, &b, &action));
+        action.discard_unsaved = true;
+        assert!(completed_stop(&w, &b, &action));
+    }
+
     #[test]
     fn reject_unapproved_combinations_before_allocating() {
         let owner = Uuid::new_v4();

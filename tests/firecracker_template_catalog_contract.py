@@ -89,12 +89,33 @@ class Contract(Rootfs):
     def pause_worker(self):
         worker = self.processes['worker']
         assert worker.poll() is None
-        worker.send_signal(signal.SIGSTOP)
-        self.worker_paused = True
-        until = time.monotonic() + 2
-        while '\nState:\tT' not in Path('/proc', str(worker.pid), 'status').read_text():
-            assert worker.poll() is None and time.monotonic() < until
-            time.sleep(.01)
+        # Stopping the worker in a write transaction would also freeze the
+        # API's next publication. Fence writers before signaling, and release
+        # the fence only after the entire worker thread group is stopped.
+        with closing(sqlite3.connect(f'file:{self.database.as_posix()}?mode=rw',
+                                     uri=True, timeout=10, isolation_level=None)) as fence:
+            fence.execute('BEGIN IMMEDIATE')
+            try:
+                worker.send_signal(signal.SIGSTOP)
+                self.worker_paused = True
+                until = time.monotonic() + 5
+                task_dir = Path('/proc', str(worker.pid), 'task')
+                while True:
+                    assert worker.poll() is None and time.monotonic() < until
+                    try:
+                        threads = list(task_dir.glob('*/status'))
+                        if threads and all('\nState:\tT' in path.read_text() for path in threads):
+                            break
+                    except FileNotFoundError:
+                        # A transient worker thread exited during enumeration.
+                        pass
+                    time.sleep(.01)
+            except BaseException:
+                if self.worker_paused and worker.poll() is None:
+                    self.resume_worker()
+                raise
+            finally:
+                fence.rollback()
 
     def resume_worker(self):
         if self.worker_paused:

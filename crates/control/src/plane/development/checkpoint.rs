@@ -39,14 +39,31 @@ pub(super) async fn close(member: &Member, sid: Uuid) -> Result<(), Fault> {
     let _: Value = member
         .exchange(Method::DELETE, &path, Some(b"null".to_vec()))
         .await?;
-    for _ in 0..100 {
+    let started = Instant::now();
+    loop {
         let b = member.get(&path).await?;
-        if b["id"] == sid.to_string() && b["cleanup"] == "complete" {
+        if b["id"] != sid.to_string() {
+            return Err(unavailable());
+        }
+        if b["cleanup"] == "complete" {
             return Ok(());
         }
-        sleep(Duration::from_millis(450)).await;
+        // The guest has a 60s ACPI grace period, followed by launcher and
+        // attachment cleanup. Do not report a failed stop halfway through it.
+        let vm = b["profile"]
+            .as_str()
+            .is_some_and(goldenhoop_protocol::qemu::profile);
+        let wait = started.elapsed();
+        if wait >= Duration::from_secs(if vm { 180 } else { 45 }) {
+            return Err(unavailable());
+        }
+        sleep(Duration::from_millis(if vm && wait.as_secs() >= 10 {
+            1500
+        } else {
+            450
+        }))
+        .await;
     }
-    Err(unavailable())
 }
 pub(super) async fn execute(
     m: &Member,

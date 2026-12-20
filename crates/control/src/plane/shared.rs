@@ -259,6 +259,7 @@ impl Unified {
             parts.as_slice(),
             ["v1", "sandboxes", "launch" | "catalog"]
                 | ["v1", "sandbox-inventory" | "sandbox-network"]
+                | ["v1", "disk-tasks", ..]
                 | ["v1", "sandbox-presets", ..]
                 | ["v1", "sandbox-connections", ..]
                 | [
@@ -883,7 +884,7 @@ mod tests {
     // The existing shared-control test runs against an isolated PostgreSQL
     // installation. Use two independent accounts, not two grants of the same
     // principal. A new session must keep workspace ownership after rotation.
-    async fn account_isolation(api: &Router, admin: &str) {
+    async fn account_isolation(api: &Router, admin: &str, store: &Store) {
         let email = "developer@example.test";
         let create = |email: &str| json!({"email":email});
         let (s, created) = call(
@@ -1018,6 +1019,9 @@ mod tests {
             .0,
             StatusCode::NOT_FOUND
         );
+        let owner: Uuid = serde_json::from_value(id.clone()).unwrap();
+        let other: Uuid = serde_json::from_value(other["user"]["id"].clone()).unwrap();
+        disk_recipient_test(store, owner, other, token, viewer).await;
         let (_, new) = call(api, "", Method::POST, "/console/auth/login", credentials).await;
         let renewed = new["session"].as_str().unwrap();
         let (s, list) = call(
@@ -1056,6 +1060,167 @@ mod tests {
                 .0,
             StatusCode::OK
         );
+    }
+
+    async fn disk_recipient_test(
+        store: &Store,
+        owner: Uuid,
+        other: Uuid,
+        session: &str,
+        viewer: &str,
+    ) {
+        use goldenhoop_store::{DiskAccess, DiskGrant};
+        let image = Uuid::new_v4();
+        let sha = "b".repeat(64);
+        let access = |user_id, can_use, can_snapshot| DiskAccess {
+            sha256: sha.clone(),
+            revision: 0,
+            grants: vec![DiskGrant {
+                user_id,
+                can_use,
+                can_snapshot,
+            }],
+        };
+        for invalid in [
+            access(other, true, false),
+            access(owner, false, true),
+            access(Uuid::nil(), true, false),
+            access(Uuid::new_v4(), true, true),
+        ] {
+            assert_eq!(
+                store
+                    .replace_disk_access(image, &sha, invalid)
+                    .await
+                    .unwrap_err()
+                    .code,
+                ErrorCode::InvalidRequest
+            );
+        }
+        let mut p = store
+            .replace_disk_access(image, &sha, access(owner, true, false))
+            .await
+            .unwrap();
+        assert_eq!(p.revision, 1);
+        assert!(
+            store
+                .disk_grant(image, &sha, other)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            store
+                .disk_grant(Uuid::new_v4(), &sha, owner)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            store
+                .disk_grant(image, &"c".repeat(64), owner)
+                .await
+                .is_err()
+        );
+        assert!(
+            !store
+                .disk_grant(image, &sha, owner)
+                .await
+                .unwrap()
+                .unwrap()
+                .can_snapshot
+        );
+        assert_eq!(
+            store
+                .replace_disk_access(image, &sha, access(owner, true, true))
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::Conflict
+        );
+        p.grants[0].can_snapshot = true;
+        p = store.replace_disk_access(image, &sha, p).await.unwrap();
+        assert!(
+            store
+                .disk_grant(image, &sha, owner)
+                .await
+                .unwrap()
+                .unwrap()
+                .can_snapshot
+        );
+        let project = Uuid::new_v4();
+        let lease = Uuid::new_v4();
+        let env = qemu::environment(image);
+        let db = store.development_catalog().unwrap();
+        let record = json!({"id":project,"lease":lease,"settings":{"environment":env,"temporary":false,"machine":true}});
+        sqlx::query(
+            "INSERT INTO workspaces(id,owner,name,record) VALUES($1,$2,'granted-version',$3)",
+        )
+        .bind(project.to_string())
+        .bind(owner.to_string())
+        .bind(record.to_string())
+        .execute(&db)
+        .await
+        .unwrap();
+        let mut r = CreateSandbox::new(qemu::CONSOLE, format!("{env}@sha256:{sha}"));
+        r.metadata
+            .insert(qemu::ADMIN_TRIAL.into(), project.to_string());
+        let mut profile = store
+            .runtime_profiles()
+            .await
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        profile.availability = Availability::Available;
+        profile.id = qemu::CONSOLE.into();
+        profile.placement = Placement::Kubernetes;
+        profile.isolation = Isolation::Qemu;
+        let key = format!("dev-{project}-{lease}");
+        r.metadata
+            .insert(qemu::DISK.into(), format!("{project}/{}", Uuid::new_v4()));
+        assert_eq!(
+            store
+                .admit_sandbox(&profile, &r, &key)
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::Forbidden
+        );
+        r.metadata
+            .insert(qemu::DISK.into(), format!("{project}/{lease}"));
+        let sid = store
+            .admit_sandbox(&profile, &r, &key)
+            .await
+            .unwrap()
+            .0
+            .sandbox
+            .id;
+        sqlx::query("UPDATE workspaces SET sandbox=$1 WHERE id=$2")
+            .bind(sid.to_string())
+            .bind(project.to_string())
+            .execute(&db)
+            .await
+            .unwrap();
+        let initial = store.authenticate_api_key(session).await.unwrap();
+        assert!(store.permits_private_run(&initial, sid).await.unwrap());
+        assert!(
+            !store
+                .permits_private_run(&store.authenticate_api_key(viewer).await.unwrap(), sid)
+                .await
+                .unwrap()
+        );
+        p.grants.clear();
+        store.replace_disk_access(image, &sha, p).await.unwrap();
+        assert!(!store.permits_private_run(&initial, sid).await.unwrap());
+        assert_ne!(
+            initial.resources,
+            store.api_key(initial.id).await.unwrap().resources
+        );
+        sqlx::query("DELETE FROM workspaces WHERE id=$1")
+            .bind(project.to_string())
+            .execute(&db)
+            .await
+            .unwrap();
     }
 
     async fn private_disk_scope(
@@ -1193,7 +1358,6 @@ mod tests {
         assert_eq!(health["shared_control"], true);
         assert_eq!(health["instances"].as_array().unwrap().len(), 1);
         assert_eq!(health["profiles_ready"].as_array().unwrap().len(), 2);
-        account_isolation(&api, &admin).await;
         for path in [
             "/v1/overview",
             "/v1/capabilities",
@@ -1439,6 +1603,9 @@ mod tests {
             &admin,
         )
         .await;
+        // Both private disk cases admit pending sandbox records in this
+        // disposable database, after the empty and restored quota assertions.
+        account_isolation(&api, &admin, &store).await;
         store.close().await;
         node.close().await;
         kube.close().await;

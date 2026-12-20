@@ -35,7 +35,7 @@ async fn current(
     {
         return false;
     }
-    if principal.check(&app.store).await.is_err() {
+    if principal.check_desktop(&app.store, binding).await.is_err() {
         return false;
     }
     let resources = principal
