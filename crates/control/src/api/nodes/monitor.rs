@@ -272,6 +272,13 @@ async fn sample(entry: &Value, uid: Uuid, source: &DesktopSource) -> Option<Node
         .ok()
         .flatten();
     let shared = source.verified(entry, uid);
+    // A restricted API pod should never receive /dev/kvm. Only an authenticated
+    // capacity report for this exact node and boot can confirm its availability.
+    let kvm_available = if std::env::var_os("GOLDENHOOP_POD_READY_DIR").is_some() {
+        shared.map(|_| true)
+    } else {
+        kvm_available
+    };
     let (desktop_installation_id, desktop_limit) =
         shared.map(|s| (s.installation, s.limit)).or(limits).unzip();
     Some(NodeMetrics {

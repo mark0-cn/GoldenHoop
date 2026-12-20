@@ -81,6 +81,32 @@ fn downloads(config: &Path, clients: &BTreeMap<String, String>) -> Result<Router
     ))
 }
 
+fn validate_build(embedded: Option<&str>, expected: Option<&str>) -> Result<(), Error> {
+    if let Some(build) = expected
+        && (Some(build) != embedded
+            || build.len() != 40
+            || !build
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()))
+    {
+        return Err("the shared control image does not match the expected source revision".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod deployment_tests {
+    #[test]
+    fn only_an_exact_revision_activates_a_pinned_control() {
+        let id = "a".repeat(40);
+        assert!(super::validate_build(None, None).is_ok());
+        assert!(super::validate_build(Some(&id), Some(&id)).is_ok());
+        assert!(super::validate_build(None, Some(&id)).is_err());
+        assert!(super::validate_build(Some(&id), Some(&"b".repeat(40))).is_err());
+        assert!(super::validate_build(Some("main"), Some("main")).is_err());
+    }
+}
+
 pub(crate) async fn router(
     api: Router,
     store: goldenhoop_store::Store,
@@ -89,6 +115,12 @@ pub(crate) async fn router(
     port: u16,
     vault: Option<goldenhoop_credentials::VaultKey>,
 ) -> Result<Router, Error> {
+    validate_build(
+        option_env!("GOLDENHOOP_BUILD_REVISION"),
+        std::env::var("GOLDENHOOP_EXPECTED_REVISION")
+            .ok()
+            .as_deref(),
+    )?;
     let settings: Settings = serde_json::from_slice(&std::fs::read(path)?)
         .map_err(|_| "invalid control plane settings")?;
     let id = store.installation_id();
@@ -440,6 +472,9 @@ impl Unified {
             "/healthz" => {
                 let mut health = self.inventory(config).await?;
                 health["shared_control"] = json!(true);
+                if let Some(revision) = option_env!("GOLDENHOOP_BUILD_REVISION") {
+                    health["build_revision"] = json!(revision);
+                }
                 health["agent_pairing"] = json!(1);
                 if config.dev.as_ref().is_some_and(|hub| hub.qemu.is_some()) {
                     health["qemu"] = json!(1);

@@ -16,3 +16,18 @@ resources:
   requests:
     cpu: 200m
     memory: 256Mi
+
+# Single shared installation. Recreate the pod to keep the QEMU registry and
+# development workspace coordinator single-writer. Existing HA mode is unchanged.
+shared:
+  enabled: false
+  desktopImage: ""
+  nodeName: ""
+  nodeUID: ""
+  nodeAddress: ""
+  nodeTLSName: ""
+  postgresService: ""
+  s3Service: ""
+  registryClaim: ""
+  operatorSecret: ""
+  build: ""

@@ -1,4 +1,13 @@
 {{- $name := printf "%s-gh" .Release.Name -}}
+{{- $shared := .Values.shared.enabled -}}
+{{- if $shared -}}
+{{- if ne (int .Values.replicas) 1 }}{{ fail "shared control requires one replica and Recreate" }}{{ end -}}
+{{- if not (regexMatch "^sha256:[a-f0-9]{64}$" .Values.shared.desktopImage) }}{{ fail "pin shared.desktopImage to the approved desktop digest" }}{{ end -}}
+{{- if not (regexMatch "^[a-f0-9]{40}$" .Values.shared.build) }}{{ fail "set shared.build to the verified source revision" }}{{ end -}}
+{{- range $n := list .Values.shared.nodeName .Values.shared.operatorSecret -}}
+{{- if not (regexMatch "^[a-z0-9]([.a-z0-9-]*[a-z0-9])?$" $n) }}{{ fail "provide the shared node and operator Secret" }}{{ end -}}
+{{- end -}}
+{{- end -}}
 {{- $image := required "Set image to the digest-pinned Kubernetes control image" .Values.image -}}
 {{- $proxy := required "Set proxyImage to a digest-pinned HAProxy image" .Values.proxyImage -}}
 {{- range $ref := list $image $proxy -}}
@@ -25,10 +34,14 @@ spec:
   replicas: {{ .Values.replicas }}
   minReadySeconds: 10
   strategy:
+    {{- if $shared }}
+    type: Recreate
+    {{- else }}
     type: RollingUpdate
     rollingUpdate:
       maxUnavailable: 0
       maxSurge: 1
+    {{- end }}
   selector:
     matchLabels:
       app.kubernetes.io/instance: {{ $name }}
@@ -50,6 +63,9 @@ spec:
       nodeSelector:
         kubernetes.io/os: linux
         kubernetes.io/arch: amd64
+        {{- if $shared }}
+        kubernetes.io/hostname: {{ .Values.shared.nodeName | quote }}
+        {{- end }}
       topologySpreadConstraints:
         - maxSkew: 1
           topologyKey: kubernetes.io/hostname
@@ -62,6 +78,7 @@ spec:
         runAsUser: 65532
         runAsGroup: 65532
         fsGroup: 65532
+        fsGroupChangePolicy: OnRootMismatch
         seccompProfile:
           type: RuntimeDefault
       initContainers:
@@ -78,6 +95,17 @@ spec:
                 done
               done
               cmp /config/api/metadata-url /config/worker/metadata-url
+              {{- if $shared }}
+              for client in /public/clients/goldenhoop-*; do
+                [ -f "$client" ] || continue
+                install -m 0444 "$client" /config/api/
+              done
+              {{- if .Values.shared.registryClaim }}
+              test ! -L /registry/data
+              mkdir -p /registry/data
+              chmod 0700 /registry/data
+              {{- end }}
+              {{- end }}
           securityContext: &restricted
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -87,33 +115,68 @@ spec:
             - {name: worker-input, mountPath: /input/worker, readOnly: true}
             - {name: api-config, mountPath: /config/api}
             - {name: worker-config, mountPath: /config/worker}
+            {{- if and $shared .Values.shared.registryClaim }}
+            - {name: registry, mountPath: /registry}
+            {{- end }}
       containers:
         - name: api
           image: {{ $image | quote }}
+          {{- if $shared }}
+          args: ["--postgres-url-file", "/private/metadata-url", "--credential-key-file", "/private/credential-key",
+                 "api", "--control-config", "/private/control.json", "--bind", "127.0.0.1:17893",
+                 "--desktop-origin", "http://127.0.0.1:17893", "--desktop-assets", "/public/viewer.json",
+                 "--desktop-image", {{ .Values.shared.desktopImage | quote }}, "--desktop-rpc-port", "17894",
+                 "--token-file", "/private/api-token"]
+          readinessProbe:
+            httpGet: {path: /readyz, port: 9443}
+          {{- else }}
           args: ["--postgres-url-file", "/private/metadata-url", "api", "--disable-desktop", "--bind", "127.0.0.1:8080", "--token-file", "/private/api-token"]
           readinessProbe:
             httpGet: {scheme: HTTPS, path: /livez, port: 9443}
+          {{- end }}
             periodSeconds: 5
             timeoutSeconds: 3
           securityContext: *restricted
           resources: {{ toYaml .Values.resources | nindent 12 }}
           env:
             - {name: GOLDENHOOP_POD_READY_DIR, value: /run/ownership}
+            {{- if $shared }}
+            - {name: GOLDENHOOP_EXPECTED_REVISION, value: {{ .Values.shared.build | quote }}}
+            {{- if .Values.shared.registryClaim }}
+            - {name: GOLDENHOOP_QEMU_CONFIG, value: /private/qemu.json}
+            {{- end }}
+            {{- end }}
             {{- if .Values.traceEndpoint }}
             - {name: OTEL_EXPORTER_OTLP_TRACES_ENDPOINT, value: {{ .Values.traceEndpoint | quote }}}
             {{- end }}
             {{- if .Values.observeNodes }}
             - {name: GOLDENHOOP_NODE_OBSERVER_DIR, value: /observer}
             {{- end }}
+            {{- if and $shared .Values.observeNodes }}
+            - name: GOLDENHOOP_COMMAND_PLACEMENT
+              valueFrom:
+                secretKeyRef: {name: {{ .Values.apiSecret | quote }}, key: command-placement, optional: true}
+            - name: GOLDENHOOP_NODE_OBSERVER_NAMESPACE
+              valueFrom:
+                secretKeyRef: {name: {{ .Values.apiSecret | quote }}, key: workload-namespace}
+            - name: GOLDENHOOP_NODE_OBSERVER_CLUSTER_UID
+              valueFrom:
+                secretKeyRef: {name: {{ .Values.apiSecret | quote }}, key: cluster-uid}
+            {{- end }}
           volumeMounts:
             - {name: api-config, mountPath: /private, readOnly: true}
             - {name: ownership, mountPath: /run/ownership, readOnly: true}
+            {{- if and $shared .Values.shared.registryClaim }}
+            - {name: registry, mountPath: /registry}
+            {{- end }}
             {{- if .Values.observeNodes }}
             - {name: observer, mountPath: /observer, readOnly: true}
             {{- end }}
         - name: worker
           image: {{ $image | quote }}
-          args: ["--postgres-url-file", "/private/metadata-url", "worker", "--runtime", "kubernetes", "--kubernetes-config", "/private/worker.json", "--standby", "--artifact-backend", "s3"]
+          args: ["--postgres-url-file", "/private/metadata-url", "worker", "--runtime", "kubernetes",
+                 "--kubernetes-config", "/private/worker.json", {{ if $shared }}"--shared-worker"{{ else }}"--standby"{{ end }},
+                 "--artifact-backend", "s3"]
           readinessProbe:
             exec:
               command:
@@ -128,6 +191,12 @@ spec:
           resources: {{ toYaml .Values.resources | nindent 12 }}
           env:
             - {name: GOLDENHOOP_POD_READY_DIR, value: /run/ownership}
+            {{- if $shared }}
+            - {name: GOLDENHOOP_EXPECTED_REVISION, value: {{ .Values.shared.build | quote }}}
+            {{- if .Values.shared.registryClaim }}
+            - {name: GOLDENHOOP_QEMU_CONFIG, value: /private/qemu.json}
+            {{- end }}
+            {{- end }}
             {{- if .Values.traceEndpoint }}
             - {name: OTEL_EXPORTER_OTLP_TRACES_ENDPOINT, value: {{ .Values.traceEndpoint | quote }}}
             {{- end }}
@@ -144,6 +213,9 @@ spec:
           volumeMounts:
             - {name: worker-config, mountPath: /private, readOnly: true}
             - {name: ownership, mountPath: /run/ownership}
+            {{- if and $shared .Values.shared.registryClaim }}
+            - {name: registry, mountPath: /registry}
+            {{- end }}
             {{- if .Values.observeNodes }}
             - {name: observer, mountPath: /observer, readOnly: true}
             {{- end }}
@@ -155,13 +227,22 @@ spec:
             - {name: https, containerPort: 8443}
             - {name: peer, containerPort: 9443}
           readinessProbe:
+            {{- if $shared }}
+            httpGet: {path: /readyz, port: 9443}
+            {{- else }}
             httpGet: {scheme: HTTPS, path: /console/, port: https}
+            {{- end }}
             periodSeconds: 5
             timeoutSeconds: 3
           volumeMounts:
             - {name: gateway, mountPath: /config, readOnly: true}
             - {name: tls, mountPath: /tls, readOnly: true}
       volumes:
+        {{- if and $shared .Values.shared.registryClaim }}
+        - name: registry
+          persistentVolumeClaim:
+            claimName: {{ .Values.shared.registryClaim | quote }}
+        {{- end }}
         - name: gateway
           configMap: {name: {{ $name }}-gateway}
         - name: tls
@@ -181,6 +262,11 @@ spec:
           projected:
             sources:
               - serviceAccountToken: {path: token, expirationSeconds: 3600}
+              {{- if $shared }}
+              - configMap:
+                  name: {{ $name }}-gateway
+                  items: [{key: local-node-uid, path: local-node-uid}]
+              {{- end }}
               - configMap:
                   name: kube-root-ca.crt
                   items: [{key: ca.crt, path: ca.crt}]
