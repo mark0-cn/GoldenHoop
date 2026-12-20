@@ -44,10 +44,20 @@ fn enabled(name: &str, report: &AgentCapabilities, transfer: bool) -> bool {
         "sandbox_binding" => {
             access(KeyPermission::Read) && report.action("sandbox_launch").is_some()
         }
-        "sandbox_catalog" | "sandbox_inventory" | "sandbox_presets" => {
+        "sandbox_catalog" | "environment_list" | "sandbox_inventory" | "sandbox_presets" => {
             global && access(KeyPermission::Read) && report.action("sandbox_launch").is_some()
         }
-        "sandbox_lifecycle" => supported("sandbox_launch"),
+        "sandbox_lifecycle" | "sandbox_allocate" | "sandbox_release" => {
+            global && supported("sandbox_launch")
+        }
+        "sandbox_restart" => {
+            global
+                && supported("sandbox_launch")
+                && report
+                    .runtimes
+                    .iter()
+                    .any(|p| p.ready && qemu::profile(&p.profile))
+        }
         "sandbox_versions" | "sandbox_clone" => supported("workspace_versions"),
         "sandbox_variables" => supported("workspace_variables"),
         n if n.starts_with("dev_") => supported("dev_workspace"),
@@ -80,7 +90,7 @@ fn enabled(name: &str, report: &AgentCapabilities, transfer: bool) -> bool {
         "environment_pool" => supported("pool_claim") && supported("environment_create"),
         "pool_retire" => supported("pool_claim"),
         "artifact_list" => has(Capability::Artifacts),
-        "artifact_create" => supported("artifacts"),
+        "artifact_create" | "artifact_publish" => supported("artifacts"),
         "volume_list" | "volume_get" => has(Capability::ManagedVolumes) && global,
         "volume_create" => supported("volume"),
         n if n.starts_with("session_") => supported("session"),
@@ -197,7 +207,7 @@ pub(super) async fn call(
     let spec = || args["spec"].clone();
     let v = match name {
         "capabilities" => json!(client.capabilities().await?),
-        "sandbox_catalog" => client.sandbox_catalog().await?,
+        "sandbox_catalog" | "environment_list" => client.sandbox_catalog().await?,
         "sandbox_inventory" => client.sandbox_inventory().await?,
         "sandbox_presets" => client.sandbox_presets(None).await?,
         "sandbox_versions" => client.sandbox_versions(id("logical_id")?).await?,
@@ -206,7 +216,38 @@ pub(super) async fn call(
                 .clone_sandbox(id("logical_id")?, &serde_json::from_value(spec())?, key()?)
                 .await?
         ),
-        "sandbox_launch" => {
+        "sandbox_release" | "sandbox_restart" => {
+            let logical = id("logical_id")?;
+            let binding = client.sandbox_binding(logical).await?;
+            if binding.state != "running"
+                || binding.sandbox_id != Some(sid()?)
+                || Some(binding.generation) != args["generation"].as_u64()
+            {
+                return Err("Refresh the sandbox binding before a lifecycle operation".into());
+            }
+            let action = if name == "sandbox_restart" {
+                if qemu::version(&binding.environment).is_none() {
+                    return Err("Restart requires a QEMU allocation".into());
+                }
+                "restart"
+            } else {
+                match binding.persistence {
+                    SandboxPersistence::Files | SandboxPersistence::Machine => "close",
+                    SandboxPersistence::Memory => "hibernate",
+                    SandboxPersistence::Temporary => {
+                        return Err(
+                            "Use the console to confirm discarding a temporary sandbox".into()
+                        );
+                    }
+                }
+            };
+            json!(
+                client
+                    .sandbox_action(logical, &binding.action(action))
+                    .await?
+            )
+        }
+        "sandbox_launch" | "sandbox_allocate" => {
             let input: LaunchSandbox =
                 serde_json::from_value(spec()).map_err(|_| "invalid launch spec")?;
             if !input.connections.is_empty() {
@@ -472,7 +513,7 @@ pub(super) async fn call(
         "batch_get" => json!(client.batch(id("batch_id")?).await?),
         "batch_terminate" => json!(client.terminate_batch(id("batch_id")?, key()?).await?),
         "artifact_list" => json!(client.list_artifacts(Some(sid()?), None, 50).await?),
-        "artifact_create" => json!(
+        "artifact_create" | "artifact_publish" => json!(
             client
                 .create_artifact(sid()?, &serde_json::from_value(spec())?, key()?)
                 .await?

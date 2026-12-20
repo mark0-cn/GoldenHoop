@@ -116,6 +116,12 @@ class Client(CodeClientMixin, TemplateClientMixin):
         result = self._request("POST", "v1/sandboxes/launch", spec, key=key, timeout=430)
         return _workbench.launched(result, spec)
 
+    def launch_qemu(self, version_id: str, *, key: str, **options) -> SandboxBinding:
+        """Launch an exact published disk version, with explicit display and retention."""
+        if options.get("persistence") == "memory":
+            raise ValueError("Choose a disk retention mode for QEMU")
+        return self.launch_sandbox(_workbench.qemu_environment(version_id), key=key, **options)
+
     def agent_connect(self, logical_id: str, *, wake: bool = False, expected: SandboxBinding | None = None) -> dict:
         """Resolve a paired project. A pinned run cannot implicitly follow a replacement."""
         spec = dict(logical_id=_workbench.checked_id(logical_id), wake=wake, client="python")

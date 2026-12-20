@@ -18,6 +18,7 @@ mod presets;
 mod resize;
 mod settings;
 mod versions;
+mod vm;
 mod warm;
 pub(crate) use catalog::Hub;
 use catalog::MAX_ARCHIVE;
@@ -105,6 +106,8 @@ struct Settings {
     display: Option<String>,
     #[serde(default)]
     memory: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    machine: bool,
     #[serde(default)]
     idle_seconds: u32,
     #[serde(default)]
@@ -297,7 +300,7 @@ impl Unified {
                 }
                 Method::POST => {
                     let settings: Settings = serde_json::from_value(body).map_err(|_| invalid())?;
-                    settings.check(&envs)?;
+                    self.check_environment(hub, &settings)?;
                     if settings.memory {
                         return Err(invalid());
                     }
@@ -318,6 +321,12 @@ impl Unified {
             .try_lock()
             .map_err(|_| Fault::conflict("Workspace busy. Wait for the pending operation"))?;
         let mut w = hub.read(owner, id).await?;
+        if w.settings.vm() && matches!(&rest[1..], ["resize"] | ["expand"] | ["source"]) {
+            return Err(Fault(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "A QEMU disk cannot be expanded by a container workspace operation",
+            ));
+        }
         if w.settings.memory
             && !matches!(
                 (method.as_str(), &rest[1..]),
@@ -422,7 +431,7 @@ impl Unified {
             }
             (Method::PUT, []) => {
                 let settings: Settings = serde_json::from_value(body).map_err(|_| invalid())?;
-                settings.check(&envs)?;
+                self.check_environment(hub, &settings)?;
                 self.check_display(config, &settings)?;
                 self.dev_permit(true, settings.network)?;
                 hub.check_connections(owner, &settings).await?;
@@ -437,7 +446,10 @@ impl Unified {
                     ));
                 }
                 if settings.memory
+                    || ((settings.vm() || w.settings.vm())
+                        && settings.environment != w.settings.environment)
                     || settings.temporary != w.settings.temporary
+                    || settings.machine != w.settings.machine
                     || settings.template_variables != w.settings.template_variables
                 {
                     return Err(Fault::conflict(
@@ -518,7 +530,12 @@ impl Unified {
             ));
         }
         let member = self.dev_member()?;
-        if action != "abandon" {
+        if w.settings.machine && action == "save" {
+            return Err(Fault::conflict(
+                "A retained system persists on its private disk",
+            ));
+        }
+        if action != "abandon" && !w.settings.machine {
             if !w.ready {
                 return Err(Fault::conflict("Workspace is still being prepared"));
             }
@@ -528,7 +545,7 @@ impl Unified {
                 .map_err(|_| internal())?;
             let bytes = checkpoint::save(member, sid).await?;
             hub.commit(w, bytes).await?;
-        } else if !discard {
+        } else if !discard && action == "abandon" {
             return Err(invalid());
         }
         if action != "save" {
@@ -559,6 +576,9 @@ impl Unified {
         }
         let member = self.dev_member()?;
         self.check_display(config, &w.settings)?;
+        if w.settings.vm() {
+            return self.open_vm(hub, w).await;
+        }
         hub.check_connections(w.owner, &w.settings).await?;
         let _permit = timeout(Duration::from_secs(25), hub.copies.acquire())
             .await

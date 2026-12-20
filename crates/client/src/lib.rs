@@ -89,6 +89,7 @@ pub use goldenhoop_credentials::{
 mod agent_access;
 mod development;
 mod jobs;
+mod qemu_images;
 mod workbench;
 pub use agent_access::AgentConnection;
 pub use development::DevSession;

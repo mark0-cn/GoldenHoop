@@ -1,9 +1,16 @@
 """Shared sandbox requests. Require the observed incarnation for every write."""
 from __future__ import annotations
 from datetime import datetime, timezone
-from typing import Any, Literal, TypedDict
+from typing import Any, Literal, NotRequired, TypedDict
 from uuid import UUID
 from ._protocol import ProtocolError, identity
+
+class VmStatus(TypedDict):
+    """Worker observations do not confirm an interactive login."""
+    machine: Literal["starting", "running", "stopped", "unknown"]
+    display: Literal["disabled", "waiting", "verified", "unknown"]
+    guest: Literal["waiting", "agent_ready", "guest_agent_connected", "unverified"]
+    observed_at: str | None
 
 class SandboxBinding(TypedDict):
     id: str
@@ -13,9 +20,10 @@ class SandboxBinding(TypedDict):
     name: str
     environment: str
     desktop: bool
-    persistence: Literal["files", "temporary", "memory"]
+    persistence: Literal["files", "temporary", "memory", "machine"]
     state: str
     startup_execution: str | None
+    vm_status: NotRequired[VmStatus]
 
 def checked_id(value: Any) -> str:
     if not isinstance(value, str) or identity(value) != value or not UUID(value).int:
@@ -31,7 +39,7 @@ def binding(value: Any, expected: str | None = None) -> SandboxBinding:
     if (type(value.get("generation")) is not int or value["generation"] < 0
             or not isinstance(value.get("environment"), str) or not value["environment"]
             or not isinstance(value.get("name"), str) or not isinstance(value.get("state"), str)
-            or value.get("persistence") not in ("temporary", "files", "memory")
+            or value.get("persistence") not in ("temporary", "files", "memory", "machine")
             or type(value.get("desktop")) is not bool
             or value["persistence"] == "memory" and not value["desktop"]
             or "sandbox_id" not in value):
@@ -55,6 +63,11 @@ def inventory(data):
             raise ProtocolError("duplicate sandbox binding")
         seen.add(target)
     return data
+
+def qemu_environment(version_id: str) -> str:
+    """A catalog entry is pinned to one immutable image UUID."""
+    return "qemu-" + UUID(checked_id(version_id)).hex
+
 
 def launched(result, spec):
     row = binding(result)

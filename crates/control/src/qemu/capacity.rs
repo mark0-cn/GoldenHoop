@@ -1,0 +1,90 @@
+//! Account for uploads, scratch files and expanded disks on shared local storage.
+//! The storage backend remains authoritative for actual allocations and quotas.
+use super::*;
+
+fn pending(image: &Image) -> bool {
+    !matches!(
+        image.phase,
+        Phase::Published | Phase::Retired | Phase::Cancelled
+    )
+}
+
+// A complete (but unpublished) import already occupies space on disk. Its
+// staged file still counts against the staging quota until release.
+fn allocation(bytes: u64, virtual_bytes: u64, received: u64) -> u64 {
+    let disk = virtual_bytes.div_ceil(GIB).saturating_mul(GIB);
+    bytes
+        .saturating_sub(received)
+        .saturating_add(bytes)
+        .saturating_add(disk)
+}
+
+fn remaining(image: &Image) -> u64 {
+    if !pending(image) || image.phase == Phase::Review {
+        return 0;
+    }
+    let disk = image
+        .virtual_bytes
+        .unwrap_or(if image.spec.format == Format::Raw {
+            image.spec.bytes
+        } else {
+            0
+        });
+    allocation(image.spec.bytes, disk, image.received)
+}
+
+impl Registry {
+    /// Count whole file reservations, including uploads paused between parts.
+    pub fn staging_usage(images: &[Image]) -> u64 {
+        images
+            .iter()
+            .filter(|i| pending(i))
+            .fold(0u64, |sum, i| sum.saturating_add(i.spec.bytes))
+    }
+    /// Additional space after accounting for the configured reserve, outstanding
+    /// transfers, scratch files and imports. None means independent storage.
+    pub fn local_budget(&self, images: &[Image]) -> Result<Option<u64>> {
+        let Some(reserve) = self.cluster.config.local_free_reserve_gib else {
+            return Ok(None);
+        };
+        let free = fs2::available_space(self.root()).map_err(io)?;
+        Ok(Some(
+            images
+                .iter()
+                .fold(free.saturating_sub(reserve * GIB), |n, i| {
+                    n.saturating_sub(remaining(i))
+                }),
+        ))
+    }
+    pub(super) fn check_free(&self, image: &Image, existing: &[Image]) -> Result<()> {
+        if self.cluster.config.local_free_reserve_gib.is_none() {
+            return Ok(());
+        }
+        let others: Vec<_> = existing
+            .iter()
+            .filter(|x| x.id != image.id)
+            .cloned()
+            .collect();
+        if self
+            .local_budget(&others)?
+            .is_some_and(|n| remaining(image) > n)
+        {
+            return Err(ApiError::new(
+                ErrorCode::QuotaExceeded,
+                "Not enough shared disk space for the transfer, temporary copy and expanded disk",
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn storage_budget_counts_only_remaining_transfer_and_rounds_up_disk() {
+        assert_eq!(allocation(10 * GIB, 40 * GIB, 0), 60 * GIB);
+        assert_eq!(allocation(10 * GIB, 40 * GIB, 10 * GIB), 50 * GIB);
+        assert_eq!(allocation(10 * GIB, 40 * GIB + 512, 3 * GIB), 58 * GIB);
+    }
+}

@@ -29,6 +29,11 @@ def workbench_flows(browser, assets, origin, token):
     encoded=base64.b64encode(b"print(123)").decode()
     templates=[{"name":key,"ready":True,"desktop":key=="python","hibernate":key=="base","online_resize":key!="base"}
                for key in ("base","python","nodejs","rust","ai-coding")]
+    vm_id=str(uuid4())
+    vm_ref="qemu-"+vm_id.replace("-","")
+    demo=dict(name=vm_ref,title="Generic QEMU",profile="kubernetes-qemu-console",
+              image=vm_ref+"@sha256:"+"3"*64,ready=True,qemu=True,desktop=True,managed=False,
+              os="linux",machine=True,hibernate=False,online_resize=False)
     def answer(route):
         nonlocal encoded
         req=route.request
@@ -63,7 +68,7 @@ def workbench_flows(browser, assets, origin, token):
                      environment="python",desktop=False,generation=1,state=flags["state"],persistence="files")
         item=dict(binding=binding,settings=settings,settings_revision=flags.get("version",0),version=1,ready=live,expires_at=expires,workspace_mib=1024)
         responses={
-            "/healthz":dict(version="test",shared_control=True,agent_pairing=1,kubernetes_only=True,dev_workspaces=True,
+            "/healthz":dict(version="test",shared_control=True,agent_pairing=1,qemu=1,kubernetes_only=True,dev_workspaces=True,
                              worker_ready=True,installation_id=instance,profiles_ready=["kubernetes-gvisor"],
                              instances=[dict(kind="control",installation_id=instance,port=17893,profiles=["kubernetes-gvisor"],
                                              images={"kubernetes-gvisor":"fixture"},catalog={"python":"fixture"})]),
@@ -78,7 +83,11 @@ def workbench_flows(browser, assets, origin, token):
             "/v1/sandbox-inventory":{"items":[item]},
             "/v1/sandboxes":{"items":[box] if live else []},
             "/v1/workspaces":{"items":[]},
-            "/v1/sandboxes/catalog":dict(allowlist=["example.org"],environments=templates,can_create=admin,can_network=admin),
+            "/v1/qemu/images":dict(items=[],part_bytes=8*1024**2,max_bytes=24*1024**3,
+                                    max_disk_bytes=40*1024**3,remaining_staging_bytes=22*1024**3,
+                                    local_budget_bytes=70*1024**3,clones=True,upload_enabled=True,problem=None,
+                                    windows_profile=flags.get("windows_profile","optimized")),
+            "/v1/sandboxes/catalog":dict(allowlist=["example.org"],environments=templates+[demo],can_create=admin,can_network=admin),
             "/v1/dev-workspaces":dict(items=[],allowlist=[],source_groups={},can_edit=admin,can_network=admin,environments=[x["name"] for x in templates]),
             "/v1/sandboxes/"+physical+"/directories":[dict(kind="file",path="project/app.py",size=10)],
             "/v1/sandboxes/"+physical+"/preview":dict(kind="ports",ports=[8000,31809]),
@@ -86,6 +95,17 @@ def workbench_flows(browser, assets, origin, token):
             "/v1/jobs":{"items":[]},
             "/v1/artifacts":{"items":[]}
         }
+        if flags.get("show_vm"):
+            signals=dict(machine="running",display="verified",guest="unverified",observed_at="2026-01-01T00:00:00Z")
+            current_vm=dict(binding,environment=vm_ref,name="图形测试",desktop=True,persistence="temporary",
+                            sandbox_id=physical,desktop_workspace_id=physical,state="running",vm_status=signals)
+            responses["/v1/sandbox-inventory"]["items"]=[dict(item,vm=demo,binding=current_vm,ready=True)]
+            responses["/v1/sandboxes"]["items"]=[dict(box,profile=demo["profile"],image=demo["image"])]
+            responses["/v1/workspaces"]["items"]=[dict(workspace_id=physical,sandbox_id=physical,phase="active",generation=1)]
+            responses["/v1/sandboxes/"+logical+"/binding"]=current_vm
+        if path.startswith("/v1/qemu/images/"):
+            issues.append("unexpected image upload")
+            return route.abort()
         if path=="/v1/agent-grants" and req.method=="POST":
             body=req.post_data_json
             assert body["logical_id"]==logical and body["sandbox_id"]==physical and body["generation"]==1
@@ -195,7 +215,16 @@ def workbench_flows(browser, assets, origin, token):
         assert panel.get_by_label("开启图形桌面",exact=False).is_checked()
         panel.locator('[data-preset="develop"]').click()
         env=panel.get_by_label("开发环境",exact=True)
+        env.select_option(vm_ref)
+        expect(panel.get_by_label("开启图形桌面",exact=False)).to_be_checked()
+        expect(panel.get_by_label("联网方式",exact=True)).to_be_disabled()
+        expect(panel.get_by_label("停止时",exact=True)).to_have_value("temporary")
+        expect(panel.get_by_text("环境变量与凭据",exact=True)).to_be_hidden()
+        panel.get_by_label("停止时",exact=True).select_option("machine")
+        expect(panel).to_contain_text("继续占用存储")
+        fits()
         env.select_option("rust")
+        expect(panel.get_by_label("停止时",exact=True)).to_have_value("files")
         expect(panel.get_by_label("开启图形桌面",exact=False)).to_be_disabled()
         env.select_option("python")
         panel.get_by_label("开启图形桌面",exact=False).check()
@@ -294,6 +323,87 @@ def workbench_flows(browser, assets, origin, token):
         assert token not in prompt and "--interval-hours 12" in prompt and "每 12 小时" in prompt
         assert "agent setup --client codex" in prompt and "--pair" not in prompt
         fits()
+        page.evaluate("location.hash='images'")
+        expect(main).to_contain_text("QEMU 系统镜像")
+        expect(main).to_contain_text("Windows 加速已就绪")
+        btn("导入系统盘").click()
+        expect(panel.get_by_label("系统盘文件")).to_be_visible()
+        expect(panel).to_contain_text("单文件上限 24.0 GiB")
+        expect(panel).to_contain_text("虚拟磁盘上限 40.0 GiB")
+        submit=panel.get_by_role("button",name="上传并验证")
+        expect(submit).to_be_disabled()
+        def select_disk(capacity,backing=False):
+            header=bytearray(256*1024)
+            header[0:4]=b"QFI\xfb"
+            for at,value in [(4,3),(20,16),(36,1),(44,65536),(52,131072),(56,1),(100,112)]:
+                header[at:at+4]=value.to_bytes(4,"big")
+            header[24:32]=(capacity*2**30).to_bytes(8,"big")
+            if backing:header[15]=1
+            panel.get_by_label("系统盘文件").set_input_files(
+                dict(name="generic.qcow2",mimeType="application/octet-stream",buffer=bytes(header)))
+        select_disk(80)
+        expect(panel).to_contain_text("虚拟磁盘容量 80.0 GiB")
+        expect(submit).to_be_disabled()
+        select_disk(40,True)
+        expect(panel).to_contain_text("差分镜像")
+        expect(submit).to_be_disabled()
+        select_disk(40)
+        expect(submit).to_be_enabled()
+        expect(panel).to_contain_text("QCOW2 · 文件 0.3 MiB · 虚拟磁盘 40.0 GiB")
+        signals=page.evaluate("""async()=>{
+          const {vmSignals}=await import('/console/desk.js');
+          const create=(guest,machine='running',display='verified')=>({vm_status:{guest,display,machine}});
+          const r={vm:true,state:'running',binding:create('unverified')};
+          const node=vmSignals(r);
+          const rows=[node.textContent];
+          node.update(create('waiting','running','waiting'));rows.push(node.textContent);
+          node.update(create('agent_ready'));rows.push(node.textContent);
+          node.update(create('guest_agent_connected'));rows.push(node.textContent);
+          node.update(null);rows.push(node.textContent);
+          return [rows,node.getAttribute('role'),vmSignals({...r,vm:false})===null];
+        }""")
+        states,role,normal=signals
+        assert role=="status" and normal
+        assert "显示已验证" in states[0] and "系统未确认" in states[0] and "系统就绪" not in states[0]
+        assert "等待客体服务" in states[1] and "等待显示" in states[1]
+        assert "系统就绪" in states[2] and "可执行命令" in states[2]
+        assert "系统服务已响应" in states[3] and "可执行命令" not in states[3]
+        assert "系统未确认" in states[4] and "已验证" not in states[4]
+        panel.get_by_label("操作系统",exact=True).select_option("linux")
+        expect(panel.get_by_label("可用功能",exact=True)).to_be_disabled()
+        expect(panel.locator("progress")).to_be_hidden()
+        fits()
+        page.locator("#close").click()
+        page.evaluate("location.hash='templates'")
+        expect(main.locator(".wb-template").filter(has_text="Generic QEMU")).to_be_visible()
+        flags["windows_profile"]="unavailable"
+        page.evaluate("location.hash='images'")
+        expect(main).to_contain_text("暂时只能导入 Linux 系统盘")
+        btn("导入系统盘").click()
+        expect(panel.get_by_label("操作系统",exact=True)).to_have_value("linux")
+        expect(panel.get_by_label("操作系统",exact=True).locator("option[value=windows]:disabled")).to_have_count(1)
+        expect(panel.get_by_label("可用功能",exact=True)).to_be_disabled()
+        page.locator("#close").click()
+        flags["windows_profile"]="optimized"
+        page.evaluate("location.hash='templates'")
+        tile=main.locator(".wb-template").filter(has_text="Generic QEMU")
+        expect(tile).to_contain_text("仅桌面")
+        tile.get_by_text("使用模板").click()
+        expect(panel.get_by_label("开发环境",exact=True)).to_have_value(vm_ref)
+        expect(panel.get_by_label("停止时",exact=True)).to_have_value("temporary")
+        page.locator("#close").click()
+        flags["show_vm"]=True
+        page.evaluate("location.hash='sandboxes'")
+        live_vm=main.locator(".vm-state")
+        expect(live_vm).to_contain_text("虚拟机运行中")
+        expect(live_vm).to_contain_text("显示已验证")
+        expect(live_vm).to_contain_text("系统未确认")
+        expect(main.get_by_role("button",name="终端",exact=True)).to_have_count(0)
+        fits()
+        btn("更多 · 图形测试").click()
+        expect(panel.locator(".vm-state")).to_contain_text("系统未确认")
+        page.locator("#close").click()
+        flags["show_vm"]=False
         page.locator("#logout").click()
         flags["admin"]=False
         connect()

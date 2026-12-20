@@ -135,6 +135,7 @@ function scope(g){
   if(p.save)parts.push(p.auto_save?"执行成功后自动保存":"可保存版本");
   if(p.wake)parts.push("允许唤醒及连接新实例");
   if(g.online&&p.role!=="viewer")parts.push("使用已授权网络");
+  if(p.power)parts.push("重启与停止此虚拟机");
   if(p.network)parts.push("修改本项目白名单");
   if(p.delete)parts.push("删除已停止的项目");
   if(p.max_runs)parts.push("提交 "+g.runs+" / "+p.max_runs+" 次");
@@ -188,9 +189,10 @@ function invite(ctx,record){
   const save=toggle("允许保存项目版本",files);
   const auto=toggle("命令成功后自动保存",files);
   const wake=toggle("允许唤醒及跟随此项目的新实例",record.state!=="running");
+  const power=toggle("允许重启和停止这台虚拟机");
   const network=toggle("允许调整项目联网白名单");
   const deletion=toggle("允许删除已停止的项目");
-  const options=group("pair-options",save.box,auto.box,wake.box,network.box,deletion.box);
+  const options=group("pair-options",save.box,auto.box,wake.box,power.box,network.box,deletion.box);
   const note=element("small");
   note.setAttribute("role","status");
   const form=ctx.form([group("pair-fields",name.label,role.label,hours.label,max.label),options,note],
@@ -199,6 +201,7 @@ function invite(ctx,record){
       const active=ctx.panels.guard();
       const policy={role:role.input.value,save:permitted(save),auto_save:permitted(save)&&permitted(auto),wake:permitted(wake),
         network:permitted(network),delete:permitted(deletion),max_runs:role.input.value==="viewer"?0:max.input.valueAsNumber};
+      if(permitted(power))policy.power=true;
       const [result,assets]=await Promise.all([ctx.post(pairPath,{name:name.input.value.trim(),policy,hours:Number(hours.input.value),logical_id:b.id,
         sandbox_id:b.sandbox_id,generation:b.generation}),distributions(ctx)]);
       if(active())pairPanel(ctx,result,assets);
@@ -208,13 +211,14 @@ function invite(ctx,record){
     save.box.hidden=!edit||!files;
     auto.box.hidden=save.box.hidden||!save.input.checked;
     wake.box.hidden=!edit||b.persistence==="temporary";
+    power.box.hidden=!record.vm||!edit||wake.box.hidden||!wake.input.checked||(files&&!save.input.checked);
     network.box.hidden=!manage||record.network!=="allowlist";
-    deletion.box.hidden=!manage||!files;
+    deletion.box.hidden=!manage||(!files&&b.persistence!=="machine");
     max.label.hidden=!edit;
     const needsWake=record.state!=="running"&&(!edit||!wake.input.checked);
     form.querySelector("button.primary").disabled=needsWake;
     note.textContent=needsWake?"已停止的项目需要授权唤醒。":!edit?"可读取文件，不能执行命令或保存版本。":
-      "次数填 0 表示不限。保存后只保留最近三个版本。"+(!wake.box.hidden&&wake.input.checked?"重新打开后可继续访问同一项目。":"授权仅限当前运行实例。")+
+      "次数填 0 表示不限。"+(files?"保存后只保留最近三个版本。":"")+(!wake.box.hidden&&wake.input.checked?"重新打开后可继续访问同一项目。":"授权仅限当前运行实例。")+
       (record.network&&record.network!=="offline"?"执行者可使用已授权的网络和服务凭据。":"");
   };
   form.addEventListener("change",update);update();

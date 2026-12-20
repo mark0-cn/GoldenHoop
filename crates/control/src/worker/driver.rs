@@ -426,3 +426,40 @@ impl WorkerDriver for goldenhoop_firecracker::lifecycle::FirecrackerDriver {
         goldenhoop_firecracker::lifecycle::FirecrackerDriver::reap_expired(self).await
     }
 }
+
+#[async_trait]
+impl DesktopBackend for crate::qemu::Driver {
+    async fn connect_desktop(
+        &self,
+        handle: &RuntimeHandle,
+    ) -> Result<Box<dyn crate::desktop_relay::DesktopIo>, ApiError> {
+        Ok(Box::new(self.vnc(handle).await?))
+    }
+}
+#[async_trait]
+impl WorkerDriver for crate::qemu::Driver {
+    fn desktop_backend(&self) -> Option<&dyn DesktopBackend> {
+        Some(self)
+    }
+    fn validate_warm_template(&self, r: &CreateSandbox) -> Result<(), ApiError> {
+        self.warm(r)
+    }
+    fn create_requires_observation(&self) -> bool {
+        true
+    }
+    async fn recover_runtime(&self, id: Uuid) -> Result<Option<RuntimeHandle>, ApiError> {
+        self.recover(id)
+    }
+    async fn fence_unopened_runtime(&self, id: Uuid) -> Result<(), ApiError> {
+        if let Some(handle) = self.recover(id)? {
+            self.remove(&handle).await?;
+        }
+        Ok(())
+    }
+    async fn profile_snapshot(&self) -> RuntimeProfile {
+        self.probe().await
+    }
+    async fn reap_expired(&self) -> Result<Vec<Uuid>, ApiError> {
+        Ok(vec![])
+    }
+}

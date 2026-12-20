@@ -39,3 +39,5 @@ if current["state"] == "running" and current["sandbox_id"] == binding["sandbox_i
 使用 `client.set_sandbox_variables(current, {"MODE": "test"}, expected_revision=revision)` 修改后续进程变量。项目保存用 `client.sandbox_action(current, "save")`。收到其他代数时先确认目标。
 
 使用已安全配置配对凭据的客户端时，调用 `current = client.agent_connect(logical_id)`。用 `current["binding"]["sandbox_id"]` 运行命令。保存时调用 `current = client.agent_save(current, key=request_key)`，核对版本增加一次。异步客户端使用相同方法并加 await。不要把本机凭据复制到远程项目。
+
+QEMU 使用 `client.sandbox_catalog()` 中的已发布环境名。例如 `client.launch_sandbox(name, key=request_id, desktop=True, persistence="temporary")`。已有版本 UUID 时也可调用 `client.launch_qemu(version_id, key=request_id, desktop=True)`。不要在程序中固定服务 IP 或密钥。

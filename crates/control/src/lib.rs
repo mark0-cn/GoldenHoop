@@ -7,6 +7,7 @@ pub mod fleet;
 pub mod host_process;
 pub mod http;
 pub mod interactive;
+pub mod qemu;
 pub mod security;
 mod telemetry;
 pub mod worker;

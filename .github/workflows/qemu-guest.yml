@@ -1,0 +1,34 @@
+name: QEMU isolated guest
+on:
+  pull_request:
+    paths:
+      - 'crates/agent/src/service/win*/**'
+      - 'crates/agent/src/service/win.rs'
+      - 'crates/protocol/src/qemu.rs'
+      - 'crates/cli/src/qemu_images.rs'
+      - 'crates/control/src/qemu*'
+      - 'crates/control/src/qemu/**'
+      - 'tests/qemu_*.py'
+      - '.github/workflows/qemu-guest.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  disk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare signed runner tools
+        run: bash scripts/ci_ubuntu_packages.sh qemu-system-x86 qemu-utils seabios busybox-static syslinux syslinux-common mtools
+      - name: Boot disposable disks and confirm cleanup
+        run: |
+          set -euo pipefail
+          python3 -B tests/qemu_disk_smoke.py --accel tcg
+          kernel="/boot/vmlinuz-$(uname -r)"
+          test -f "$kernel"
+          sudo -n cat "$kernel" > "$RUNNER_TEMP/qemu-kernel"
+          trap 'rm -f -- "$RUNNER_TEMP/qemu-kernel"' EXIT
+          python3 -B tests/qemu_linux_boot.py --accel tcg --kernel "$RUNNER_TEMP/qemu-kernel" --busybox "$(command -v busybox)" --ldlinux /usr/lib/syslinux/modules/bios/ldlinux.c32

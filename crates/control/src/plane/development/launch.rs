@@ -20,7 +20,9 @@ impl Workspace {
             name: self.settings.name.clone(),
             environment: self.settings.environment.clone(),
             desktop: self.settings.display.is_some(),
-            persistence: if self.settings.memory {
+            persistence: if self.settings.machine {
+                Keep::Machine
+            } else if self.settings.memory {
                 Keep::Memory
             } else if self.settings.temporary {
                 Keep::Temporary
@@ -29,10 +31,25 @@ impl Workspace {
             },
             state: state.into(),
             startup_execution: self.startup_execution,
+            vm_status: None,
         }
     }
     pub(super) fn from_launch(owner: Uuid, req: LaunchSandbox) -> Result<Self, Fault> {
         let memory = req.persistence == Keep::Memory;
+        let machine = req.persistence == Keep::Machine;
+        let qemu = goldenhoop_protocol::qemu::version(&req.environment).is_some();
+        if (machine && !qemu)
+            || (qemu
+                && (memory
+                    || req.workspace_mib.is_some()
+                    || !req.connections.is_empty()
+                    || !req.cpu_millis.unwrap_or(2000).is_multiple_of(1000)))
+        {
+            return Err(Fault(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Select an available QEMU disk, whole CPU cores and a supported storage policy",
+            ));
+        }
         let id = Uuid::new_v4();
         let name = if req.name.is_empty() {
             format!("{}-{}", req.environment, &id.simple().to_string()[..8])
@@ -77,6 +94,7 @@ impl Workspace {
             temporary: req.persistence == Keep::Temporary,
             prefer_warm: req.prefer_warm,
             memory,
+            machine,
             display,
             idle_seconds: req.idle_seconds.unwrap_or(0),
             retention_seconds: req.retention_seconds.unwrap_or(0),
@@ -140,11 +158,25 @@ impl Unified {
         });
         let command = ready(self.catalog_profile());
         let defaults = hub.defaults.borrow().clone();
-        let options=self.dev_envs()?.into_iter().map(|name|{
+        let mut options=self.dev_envs()?.into_iter().map(|name|{
             let paired=hub.displays.contains(&name) && command.is_some();
             json!({"name":name,"ready":command.is_some(),"desktop":paired,
                 "hibernate":name=="base" && desktop.is_some(),"online_resize": name!="base" && member.scheduled && command.is_some()})
         }).collect::<Vec<_>>();
+        if let Some(registry) = &hub.qemu {
+            for image in registry
+                .list()
+                .map_err(vm::fault)?
+                .into_iter()
+                .filter(|i| i.phase == goldenhoop_protocol::qemu::Phase::Published)
+            {
+                let managed = image.spec.managed;
+                options.push(json!({"name":goldenhoop_protocol::qemu::environment(image.id),"title":image.spec.name,"os":image.spec.os,
+                    "profile":image.profile(),"image":image.reference().map_err(vm::fault)?,"qemu":true,"managed":managed,
+                    "ready":ready(image.profile()).is_some(),"desktop":true,"hibernate":false,"online_resize":false,
+                    "machine":registry.clones_enabled(),"commands":managed,"files":managed,"network":managed}));
+            }
+        }
         Ok(Json(json!({"environments":options,"can_create":self.dev_permit(true,Network::Offline).is_ok(),
             "service_connections":hub.vault.is_some() && self.dev_permit(true,Network::Allowlist).is_ok(),
             "can_network":self.dev_permit(true,Network::Allowlist).is_ok(),"history":3,
@@ -183,7 +215,7 @@ impl Unified {
         proposal
             .extra_hosts
             .retain(|h| !hub.defaults.borrow().domains.contains(h));
-        proposal.settings.check(&self.dev_envs()?)?;
+        self.check_environment(hub, &proposal.settings)?;
         self.check_display(config, &proposal.settings)?;
         hub.check_connections(owner, &proposal.settings).await?;
         let id = self
@@ -217,7 +249,7 @@ impl Unified {
         {
             self.open_workspace(config, limit, hub, &mut w).await?;
         }
-        let resolved = self.resolve_binding(&w).await?;
+        let resolved = self.resolve_binding(hub, &w).await?;
         Ok((
             if id == proposal.id {
                 StatusCode::CREATED
@@ -246,7 +278,21 @@ impl Unified {
         self.open_dev(config, limit, hub, w, true).await
     }
 
-    pub(super) async fn resolve_binding(&self, w: &Workspace) -> Result<SandboxBinding, Fault> {
+    pub(super) async fn resolve_binding(
+        &self,
+        hub: &Hub,
+        w: &Workspace,
+    ) -> Result<SandboxBinding, Fault> {
+        let mut b = self.current_binding(w).await?;
+        if w.settings.vm()
+            && let Some(images) = hub.qemu.as_ref()
+        {
+            b.vm_status = Some(images.vm_status(&b, w.ready));
+        }
+        Ok(b)
+    }
+
+    async fn current_binding(&self, w: &Workspace) -> Result<SandboxBinding, Fault> {
         let Some(sid) = w.sandbox else {
             return Ok(w.binding("stopped"));
         };
@@ -305,7 +351,7 @@ impl Unified {
         change: Action,
     ) -> Result<Response, Fault> {
         self.dev_permit(true, w.settings.network)?;
-        let current = self.resolve_binding(&w).await?;
+        let current = self.resolve_binding(hub, &w).await?;
         if current.generation != change.generation || current.sandbox_id != change.sandbox_id {
             return Err(Fault::conflict(
                 "Sandbox generation changed. Refresh before acting",
@@ -322,6 +368,27 @@ impl Unified {
             hub.disconnect(expired);
             w.released();
             hub.update(&w).await?;
+        }
+        if action == "restart" && w.settings.vm() {
+            let sid = current.sandbox_id.ok_or_else(invalid)?;
+            if !w.ready || current.state != "running" {
+                return Err(Fault::conflict("VM must be running before a restart"));
+            }
+            let stored = self.store()?.sandbox(sid).await.map_err(vm::fault)?;
+            let h = stored
+                .handle
+                .as_ref()
+                .filter(|h| h.sandbox_id == sid)
+                .ok_or_else(invalid)?;
+            hub.qemu
+                .as_ref()
+                .ok_or_else(missing)?
+                .reboot(h)
+                .await
+                .map_err(vm::fault)?;
+            let mut binding = w.binding("restarting");
+            binding.vm_status = hub.qemu.as_ref().map(|r| r.vm_status(&binding, false));
+            return Ok((StatusCode::ACCEPTED, Json(binding)).into_response());
         }
         if action == "display" {
             if w.settings.memory || !w.ready || current.state != "running" {
@@ -425,7 +492,7 @@ impl Unified {
                 return Ok(StatusCode::NO_CONTENT.into_response());
             }
         }
-        Ok(Json(self.resolve_binding(&w).await?).into_response())
+        Ok(Json(self.resolve_binding(hub, &w).await?).into_response())
     }
 
     pub(in crate::plane) async fn workbench(
@@ -460,7 +527,7 @@ impl Unified {
                 if let Some(w) = hub.attached(sid).await?
                     && w.id == logical
                 {
-                    let mut b = self.resolve_binding(&w).await?;
+                    let mut b = self.resolve_binding(hub, &w).await?;
                     if b.sandbox_id == Some(sid) {
                         b.startup_execution = None;
                         return Ok(Json(b).into_response());
@@ -491,8 +558,9 @@ impl Unified {
                 use futures_util::{StreamExt, TryStreamExt, stream};
                 let items=stream::iter(hub.list(owner).await?)
                     .map(|w|async move{
-                        let binding=self.resolve_binding(&w).await?;
-                        Ok::<_,Fault>(json!({"binding":binding,"settings":w.settings,"settings_revision":w.settings_revision,"extra_hosts":w.extra_hosts,
+                        let binding=self.resolve_binding(hub,&w).await?;
+                        let vm=goldenhoop_protocol::qemu::version(&w.settings.environment).and_then(|_|hub.qemu.as_ref()?.version_info(&w.settings.environment).ok()).map(|image|json!({"title":image.spec.name,"os":image.spec.os,"managed":image.spec.managed}));
+                        Ok::<_,Fault>(json!({"binding":binding,"vm":vm,"settings":w.settings,"settings_revision":w.settings_revision,"extra_hosts":w.extra_hosts,
                             "ready":w.ready,"warm_pool":w.warm_pool,"saved_at":w.saved_at,"version":w.version,"expires_at":w.expires_at,
                             "workspace_mib":w.workspace_mib,"retained_workspace_mib":w.retained_workspace_mib}))
                     }).buffered(4).try_collect::<Vec<_>>().await?;
@@ -505,7 +573,7 @@ impl Unified {
                 let w = hub
                     .read(owner, Uuid::parse_str(id).map_err(|_| invalid())?)
                     .await?;
-                Ok(Json(self.resolve_binding(&w).await?).into_response())
+                Ok(Json(self.resolve_binding(hub, &w).await?).into_response())
             }
             (&Method::PUT, ["v1", "sandboxes", id, "variables"]) => {
                 let id = Uuid::parse_str(id).map_err(|_| invalid())?;
@@ -516,7 +584,7 @@ impl Unified {
                     .map_err(|_| Fault::conflict("Sandbox busy. Wait for the pending operation"))?;
                 let mut w = hub.read(owner, id).await?;
                 self.dev_permit(true, w.settings.network)?;
-                let target = self.resolve_binding(&w).await?;
+                let target = self.resolve_binding(hub, &w).await?;
                 if change.generation != target.generation || change.sandbox_id != target.sandbox_id
                 {
                     return Err(Fault::conflict(

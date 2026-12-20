@@ -60,6 +60,8 @@ pub enum Isolation {
     Kata,
     /// A microVM managed with Firecracker.
     Firecracker,
+    /// Hardware-accelerated QEMU virtual machine scheduled through KubeVirt.
+    Qemu,
 }
 
 /// Readiness of the selected profile on this installation. Only `Available` confirms it can

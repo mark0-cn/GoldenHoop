@@ -392,6 +392,7 @@ mod tests {
                 save: true,
                 auto_save: false,
                 wake: true,
+                power: false,
                 network: false,
                 delete: false,
                 max_runs: 2,

@@ -252,6 +252,17 @@ def shared_control(c, spec, plan):
               "Shared control requires gVisor, the desktop assets and both node configuration files")
     paths = {name: Path(c.protected_file(spec[name], private=name != "desktopAssets"))
              for name in SHARED_FILES}
+    if "qemuConfig" in spec:
+        disk = Path(c.protected_file(spec["qemuConfig"], private=True))
+        q = json.loads(disk.read_bytes())
+        c.require(q["installation"] == plan["installation_id"] and q["namespace"] != plan["namespace"]
+                  and str(UUID(q["namespace_uid"])) == q["namespace_uid"]
+                  and urlsplit(q["api_server"]).scheme == "https" and Path(q["root"]).is_absolute(),
+                  "QEMU requires a separate namespace and matching installation")
+        for name in ("ca", "token_file", "upload_ca", "object_storage"):
+            if q.get(name):
+                c.protected_file(q[name], private=name in ("token_file", "object_storage"))
+        paths["qemuConfig"] = disk
     c.require(len(set(paths.values())) == len(paths), "Shared configuration files must be distinct")
     cfg = json.loads(paths["controlConfig"].read_bytes())
     vm = json.loads(paths["firecrackerConfig"].read_bytes())
@@ -279,6 +290,7 @@ def shared_control(c, spec, plan):
 def inspect(c, path, scope, plan, *, port_check=True):
     spec = json.loads(Path(c.protected_file(str(path),private=True)).read_bytes())
     choices = [FIELDS, FIELDS | SHARED_FILES, FIELDS | SHARED_FILES | {"credentialKeyFile"}]
+    choices += [base | {"qemuConfig"} for base in choices if SHARED_FILES.issubset(base)]
     c.require(isinstance(spec,dict) and any(set(spec) in (base,base | {"nodeObserverDir","clusterUid"}) for base in choices)
               and all(isinstance(s,str) and s.isprintable() for s in spec.values()),
               "Service JSON requires precisely: " + ", ".join(sorted(FIELDS)))
@@ -415,12 +427,16 @@ def run(c, folder, plan, scope, path, *, check=False):
         raise KeyboardInterrupt()
     signals={s:signal.signal(s,stop) for s in (signal.SIGINT,signal.SIGTERM)}
     try:
-        start(api,{**base, **observer_environment(c, spec, plan)})
+        vm = {"GOLDENHOOP_QEMU_CONFIG":spec["qemuConfig"]} if "qemuConfig" in spec else {}
+        start(api,{**base, **observer_environment(c, spec, plan), **vm})
         health=await_state(lambda: fetch(addr,token,"/healthz",children[0].pid),30,"Owned API did not report its identity")
         c.require(health["installation_id"]==plan["installation_id"] and health["worker_ready"] is False,
                   "Metadata identity changed or another worker is already registered")
-        start(worker,{**base,**artifacts})
+        start(worker,{**base,**artifacts,**vm})
         expected={"kubernetes-"+plan["backend"]}
+        if vm:
+            c.require(health.get("qemu") == 1, "The API did not load the QEMU provider")
+            expected.update(("kubernetes-qemu","kubernetes-qemu-console"))
         if "controlConfig" in spec:
             c.require(health.get("shared_control") is True,"Shared API did not confirm its control mode")
             expected.add("local-firecracker")

@@ -56,6 +56,7 @@ struct Change {
     generation: u64,
     #[serde(default)]
     confirm_delete: bool,
+    expected_version: Option<i64>,
     policy: Option<Value>,
 }
 
@@ -95,7 +96,7 @@ fn report(g: &AgentGrant, b: &SandboxBinding, w: &Workspace) -> Value {
         })
         .map(|entry| &entry.4);
     json!({"last_save_key_sha256":last_save,"agent_id":g.agent_id,"key_id":g.key_id,"name":g.name,"binding":b,
-           "policy":g.policy,"expires_at":g.expires_at,"version":w.version,
+           "policy":g.policy,"expires_at":g.expires_at,"version":w.version,"os":if w.settings.vm(){"windows"}else{"linux"},
            "network_revision":w.network_revision,"project_root":if w.settings.memory{"/workspace"}else{"/workspace/project"},
            "online":g.online,"runs":g.runs,"remaining_runs":(g.policy.max_runs>0).then(||g.policy.max_runs.saturating_sub(g.runs))})
 }
@@ -152,12 +153,20 @@ impl Unified {
                     return Err(invalid());
                 }
                 let w = hub.read(self.id, input.logical_id).await?;
-                let b = self.resolve_binding(&w).await?;
+                let b = self.resolve_binding(hub, &w).await?;
                 if (b.generation, b.sandbox_id) != (input.generation, input.sandbox_id) {
                     return Err(stale());
                 }
-                let files = !w.settings.memory && !w.settings.temporary;
+                let files = !w.settings.memory && !w.settings.temporary && !w.settings.machine;
+                if w.settings.vm() && !hub.vm_image(&w.settings)?.spec.managed {
+                    return Err(Fault(
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        "The image has no verified guest agent",
+                    ));
+                }
                 if !input.policy.valid()
+                    || (input.policy.power
+                        && (!w.settings.vm() || (!w.settings.machine && !input.policy.save)))
                     || (input.policy.save && !files)
                     || (input.policy.wake && w.settings.temporary)
                     || (input.policy.network && w.settings.network != Network::Allowlist)
@@ -213,7 +222,7 @@ impl Unified {
                     .try_lock()
                     .map_err(|_| stale())?;
                 let w = hub.read(self.id, g.logical_id).await?;
-                let binding = self.resolve_binding(&w).await?;
+                let binding = self.resolve_binding(hub, &w).await?;
                 check_project(&w, &binding, &g)?;
                 if !current(&binding, &g) {
                     return Err(stale());
@@ -262,12 +271,14 @@ impl Unified {
             return Err(forbidden());
         }
         let mut w = hub.read(g.owner, g.logical_id).await?;
-        let mut b = controller.resolve_binding(&w).await?;
+        let mut b = controller.resolve_binding(hub, &w).await?;
         check_project(&w, &b, &g)?;
         let request_id = Uuid::new_v4();
         let action = match (req.method(), parts) {
             (&Method::POST, ["v1", "agent", "connect"]) => AuditAction::Read,
-            (&Method::POST, ["v1", "agent", "save" | "delete"]) => AuditAction::Write,
+            (&Method::POST, ["v1", "agent", "save" | "delete" | "release" | "restart"]) => {
+                AuditAction::Write
+            }
             (&Method::PUT, ["v1", "agent", "allowlist"]) => AuditAction::Network,
             _ => return Err(missing()),
         };
@@ -319,7 +330,7 @@ impl Unified {
                         .apply_workspace_action(config, limit, hub, w, change)
                         .await?;
                     w = hub.read(g.owner, g.logical_id).await?;
-                    b = controller.resolve_binding(&w).await?;
+                    b = controller.resolve_binding(hub, &w).await?;
                     check_project(&w, &b, &g)?;
                 }
                 if !(current(&b, &g) || g.policy.wake || (stopped && g.policy.delete)) {
@@ -345,6 +356,7 @@ impl Unified {
                 if !g.policy.save
                     || w.settings.memory
                     || w.settings.temporary
+                    || w.settings.machine
                     || b.state != "running"
                 {
                     return Err(forbidden());
@@ -380,7 +392,7 @@ impl Unified {
                         .map_err(|_| internal())?;
                     let bytes = checkpoint::save(self.dev_member()?, input.sandbox_id).await?;
                     store.agent_grant(key.id).await.map_err(store_fault)?;
-                    if !current(&controller.resolve_binding(&w).await?, &g) {
+                    if !current(&controller.resolve_binding(hub, &w).await?, &g) {
                         return Err(stale());
                     }
                     w.agent_save = Some(receipt);
@@ -391,6 +403,29 @@ impl Unified {
             let op: Change = json_body(req, 16384).await?;
             if (op.logical_id, op.generation, op.sandbox_id) != (b.id, b.generation, b.sandbox_id) {
                 return Err(stale());
+            }
+            if matches!(parts[2], "restart" | "release") {
+                if !g.policy.power
+                    || !g.policy.wake
+                    || !w.settings.vm()
+                    || w.settings.temporary
+                    || b.state != "running"
+                    || (!w.settings.machine && !g.policy.save)
+                {
+                    return Err(forbidden());
+                }
+                if op.expected_version != Some(w.version) {
+                    return Err(stale());
+                }
+                let mut change = b.action(if parts[2] == "restart" {
+                    "restart"
+                } else {
+                    "close"
+                });
+                change.discard_unsaved = false;
+                return controller
+                    .apply_workspace_action(config, limit, hub, w, change)
+                    .await;
             }
             if parts[2] == "allowlist" && g.policy.network && g.policy.role == AgentRole::Maintainer
             {

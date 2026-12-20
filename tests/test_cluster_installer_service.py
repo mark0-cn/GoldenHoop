@@ -58,6 +58,16 @@ class ServiceChecks(unittest.TestCase):
                 service.shared_control(core,spec,plan)
             key.write_bytes(secrets.token_bytes(32))
             self.assertIn("--control-config",api)
+            qemu=dict(installation=ident,namespace="goldenhoop-qemu",namespace_uid=str(uuid4()),
+                      api_server="https://127.0.0.1:6443",root=str(root))
+            put("qemuConfig",qemu)
+            plan["namespace"]="goldenhoop"
+            present=service.shared_control(core,spec,plan)
+            self.assertIn("qemuConfig",present["control_files"])
+            put("qemuConfig",dict(qemu,namespace="goldenhoop"))
+            with self.assertRaises(ValueError):
+                service.shared_control(core,spec,plan)
+            del spec["qemuConfig"]
             for child in (worker,node):
                 self.assertEqual(child[:3],api[:3])
                 self.assertIn("--shared-worker",child)

@@ -7,7 +7,7 @@ from ._protocol import (
     CreateIsolatedSession, CreateSnapshot, RestoreSnapshot,
     CreateTemplate, TemplateSpec, PublishTemplateVersion, AllocateTemplateVersion,
 )
-from ._workbench import SandboxBinding
+from ._workbench import SandboxBinding, VmStatus
 from .client import Client, SandboxLease
 from .development import Development, detect_environment, source_manifest
 from .desktop import Desktop
@@ -20,7 +20,7 @@ from ._desktop import DesktopLifecycleState, DesktopViewerLink, WorkspaceDesktop
 
 __all__ = [
     "GoldenHoop", "Sandbox", "ManagedSandbox", "Development", "detect_environment", "source_manifest",
-    "Client", "AsyncClient", "SandboxBinding", "SandboxLease", "AsyncSandboxLease", "Command",
+    "Client", "AsyncClient", "SandboxBinding", "VmStatus", "SandboxLease", "AsyncSandboxLease", "Command",
     "CreateSandbox", "CreateArtifact", "ArtifactError", "RunOutput", "Error", "ApiError", "ProtocolError",
     "CreateSandboxBatch", "CreateSandboxPool",
     "Desktop", "DesktopLifecycleState", "DesktopViewerLink", "WorkspaceDesktop", "desktop_socket_path",

@@ -16,6 +16,8 @@ pub struct AgentConnection {
     pub network_revision: u64,
     pub project_root: String,
     pub online: bool,
+    #[serde(default)]
+    pub os: Option<String>,
     pub runs: u32,
     pub remaining_runs: Option<u32>,
     #[serde(default)]
@@ -116,6 +118,40 @@ impl Client {
                 .await?,
         )
         .await
+    }
+    /// Release a retained VM or request a soft reboot of the verified generation.
+    /// No automatic retry: reconcile after a lost reply before submitting again.
+    pub async fn agent_power(
+        &self,
+        current: &AgentConnection,
+        restart: bool,
+    ) -> Result<SandboxBinding> {
+        let sid = current.run_id()?;
+        let b = &current.binding;
+        if !current.policy.power || !current.policy.wake || qemu::version(&b.environment).is_none()
+        {
+            return Err(Error::Protocol("QEMU power operations were not delegated"));
+        }
+        let op = if restart { "restart" } else { "release" };
+        let input = json!({"logical_id":b.id,"generation":b.generation,"sandbox_id":sid,"expected_version":current.version});
+        let result: SandboxBinding = Self::json(
+            self.send(Method::POST, &format!("v1/agent/{op}"), Some(input), None)
+                .await?,
+        )
+        .await?;
+        let state_ok = if restart {
+            result.sandbox_id == Some(sid) && result.state == "restarting"
+        } else {
+            result.sandbox_id.is_none() && result.state == "stopped"
+        };
+        if result.id != b.id
+            || result.generation != b.generation
+            || result.environment != b.environment
+            || !state_ok
+        {
+            return Err(Error::Protocol("power operation receipt mismatch"));
+        }
+        Ok(result)
     }
     /// Permanently delete a stopped, explicitly delegated project.
     pub async fn agent_delete(&self, current: &AgentConnection, confirm: Uuid) -> Result<()> {

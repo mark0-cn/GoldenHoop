@@ -4,7 +4,10 @@ use sha2::{Digest, Sha256};
 use terminal::Pty;
 
 pub(super) enum InputSink {
+    #[cfg(target_os = "linux")]
     Pipe(Option<tokio::process::ChildStdin>),
+    #[cfg(windows)]
+    Pipe(Option<tokio::fs::File>),
     Terminal(Pty),
 }
 
@@ -111,6 +114,7 @@ impl Agent {
         Ok(AgentResponse::SessionControl(receipt.1.clone()))
     }
 
+    #[cfg(target_os = "linux")]
     pub(super) async fn read_terminal(&self, job: &Job, pty: Pty, limit: u64) {
         let mut bytes = [0; 8192];
         loop {

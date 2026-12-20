@@ -9,6 +9,7 @@ const MAX_TOTAL: i64 = goldenhoop_store::WORKSPACE_ARCHIVE_BUDGET;
 pub(crate) struct Hub {
     pub(super) db: AnyPool,
     pub(in crate::plane) vault: Option<goldenhoop_credentials::VaultKey>,
+    pub(in crate::plane) qemu: Option<goldenhoop_control::qemu::Registry>,
     pub(in crate::plane) registry: Option<goldenhoop_store::Store>,
     postgres: bool,
     pub(in crate::plane) displays: std::collections::BTreeSet<String>,
@@ -89,6 +90,7 @@ impl Hub {
             db,
             postgres,
             vault: None,
+            qemu: None,
             registry: None,
             displays: Default::default(),
             locks: std::array::from_fn(|_| tokio::sync::Mutex::new(())),
@@ -281,6 +283,17 @@ impl Hub {
         Ok(())
     }
     pub(super) async fn remove(&self, w: &Workspace) -> Result<(), Fault> {
+        if w.settings.machine {
+            if w.sandbox.is_some() {
+                return Err(Fault::conflict("Stop the QEMU guest first"));
+            }
+            self.qemu
+                .as_ref()
+                .ok_or_else(missing)?
+                .delete_system(w.id)
+                .await
+                .map_err(vm::fault)?;
+        }
         let n = sqlx::query("DELETE FROM workspaces WHERE id=$1 AND owner=$2 AND sandbox IS NULL")
             .bind(w.id.to_string())
             .bind(w.owner.to_string())

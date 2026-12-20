@@ -6,10 +6,10 @@ import {agentConnect,agentStatus,agentInstaller} from "./agent.js";
 import {cards,fold,variableFields} from "./launch.js";
 import {explorer} from "./explorer.js";
 import {catalog as recipes} from "./choices.js";
-import {sandboxDesk} from "./desk.js";
+import {sandboxDesk,vmSignals} from "./desk.js";
 
 const netNames={offline:"离线",allowlist:"默认白名单",public:"开放公网"};
-const storageNames={shared:"仅限本次运行",temporary:"临时使用",files:"保留项目",memory:"保留运行状态",volume:"持久卷"};
+const storageNames={machine:"保留整机磁盘",shared:"仅限本次运行",temporary:"临时使用",files:"保留项目",memory:"保留运行状态",volume:"持久卷"};
 const transient=new Set(["resuming","hibernating","preparing","pending","starting","stopping","pausing","discarding"]);
 const retired=new Set(["discarded","collected","terminated"]);
 const cleanState=w=>w.phase==="active"?"running":w.phase;
@@ -81,6 +81,7 @@ export function workspaceUI(source){
     const anchor=new Map((desktops||[]).map(d=>[d.workspace_id,d]));
     for(const info of logical?.items||[]){
       const b=info.binding;
+      if(info.vm?.title)environmentNames[b.environment]=info.vm.title;
       if(b.sandbox_id)represented.add(b.sandbox_id);
       if(b.desktop_workspace_id)accounts.add(b.desktop_workspace_id);
       const box=byId.get(b.sandbox_id);
@@ -88,7 +89,7 @@ export function workspaceUI(source){
       const state=b.state==="unavailable"&&box?.cleanup==="complete"?"terminated":b.state;
       const w={...info,id:b.id,sandbox:b.sandbox_id,ready:state==="running"};
       rows.push({id:b.id,name:b.name,environment:b.environment,mode:b.persistence,
-        state,desktop,box,work:w,binding:b,graphical:b.desktop,
+        state,desktop,box,work:w,binding:b,graphical:b.desktop,vm:!!info.vm,viewer:info.vm?.managed===false,
         expires:box?.expires_at||info.expires_at,resources:box?.resources,network:info.settings.network});
     }
     for(const proj of projects||[]){
@@ -135,10 +136,11 @@ export function workspaceUI(source){
     return {workspaces,boxes:rows.map(r=>r.box).filter(Boolean),action,
       rights:{write:grant()&&can("write"),launch:eligible(),view:can("execute"),fork:admin()}};
   }
-  const taskName={open:"启动",save:"保存版本",close:"保存并停止",abandon:"放弃修改",terminate:"终止",hibernate:"休眠",resume:"唤醒",discard:"删除休眠快照",delete:"永久删除",display:"启用桌面"};
+  const taskName={restart:"请求重启",open:"启动",save:"保存版本",close:"保存并停止",abandon:"放弃修改",terminate:"终止",hibernate:"休眠",resume:"唤醒",discard:"删除休眠快照",delete:"永久删除",display:"启用桌面"};
   async function act(r,action){
     const before=location.hash;
-    const label=taskName[action]||action;
+    const label=action==="close"&&r.mode==="machine"?"停止并保留磁盘":taskName[action]||action;
+    if(action==="restart"&&!await confirmAction("重启会中断桌面和正在运行的程序，请先保存文件。","重启虚拟机"))return;
     const destructive=["abandon","terminate","discard","delete"].includes(action);
     if(destructive){
       const desc={abandon:"将丢弃最近一次保存后的所有修改。",terminate:"当前程序和临时文件会被清除。",discard:"已保存的程序状态和窗口无法恢复。",delete:"此沙箱和全部保存版本将被永久删除。"}[action];
@@ -157,7 +159,7 @@ export function workspaceUI(source){
     const id=uuid(r.id),url="v1/sandboxes/"+id;
     const run=async()=>{
       const result=await operations.run(label+"「"+r.name+"」",async()=>{
-        let state=await request(url+"/lifecycle",{method:"POST",body:data,key:ctx.key(),signal:AbortSignal.timeout(410000)});
+        let state=await request(url+"/lifecycle",{method:"POST",body:data,key:ctx.key(),signal:AbortSignal.timeout(r.vm?735000:410000)});
         if(["resume","hibernate","discard"].includes(action)){
           const goal={resume:"running",hibernate:"hibernated",discard:"discarded"}[action];
           state=await until(async()=>{
@@ -171,6 +173,7 @@ export function workspaceUI(source){
       },{open:v=>v?.state==="running"?go(r.id,v.desktop?"desktop":"terminal"):toList()});
       if(before!==location.hash||!connected())return;
       if(result?.state==="running"&&["resume","open","display"].includes(action))return go(id,result.desktop?"desktop":"terminal");
+      if(action==="restart"){notice("重启请求已接受。请在桌面中确认系统重新就绪。");toList();return}
       if(action!=="save"&&!isHome())toList();
       else if(isHome())await ctx.refresh();
     };
@@ -213,20 +216,22 @@ export function workspaceUI(source){
     if(r.box){
       add("执行记录",()=>ctx.executionLog(r.box));
       add("操作时间线",()=>ctx.timeline(r.box.id,r.box.profile));
-      if(live&&can("execute"))add("新建任务",()=>ctx.jobs.submit(r.box));
+      if(live&&!r.viewer&&can("execute"))add("新建任务",()=>ctx.jobs.submit(r.box));
       if(live&&admin())add("邀请成员",()=>ctx.center().share(r.box,r.network));
       if(live&&admin())add("人工接管",()=>ctx.handoff(r.box));
       if(live&&can("write")&&ctx.capable(r.box,"rootfs_snapshot"))add("创建磁盘快照",()=>ctx.capture(r.box));
       if(live&&can("write")&&ctx.capable(r.box,"pause")&&!r.desktop)add("暂停",()=>ctx.changeBox(r.box,"pause"));
     }
     if(r.work) {
-      if(eligible())add("环境变量",()=>vars(r));
+      if(eligible()&&!r.viewer)add("环境变量",()=>vars(r));
       if(eligible())add("保存为模板",()=>publishPreset(ctx,r));
       if(eligible()&&r.mode!=="memory"){
+        if(r.vm&&live)add("重启虚拟机",()=>act(r,"restart"));
+        if(r.mode==="machine"&&live)add("停止并保留磁盘",()=>act(r,"close"));
         if(!live&&!r.work.sandbox&&r.mode==="files")add("资源与启动设置",async()=>(await devTools()).settings(r.work));
         if(r.mode==="files")add("保存记录",()=>versions(r.work));
         if(live&&r.mode==="files")add("保存版本",()=>act(r,"save"));
-        if(live&&r.environment!=="base")add("扩大工作目录",async()=>(await devTools()).expand(r.work));
+        if(live&&!r.vm&&r.environment!=="base")add("扩大工作目录",async()=>(await devTools()).expand(r.work));
         if(r.network==="allowlist"&&can("network"))add("联网管理",async()=>(await devTools()).manageNetwork(r.work));
         if(live&&!r.graphical&&ctx.health.shared_control)add("启用桌面",async()=>{
           const catalog=await request("v1/sandboxes/catalog");
@@ -235,15 +240,15 @@ export function workspaceUI(source){
         });
       }
     }
-    if(can("execute")&&["running","stopped","hibernated"].includes(r.state))add("连接 Agent",()=>connect(r));
+    if(!r.viewer&&can("execute")&&["running","stopped","hibernated"].includes(r.state))add("连接 Agent",()=>connect(r));
     if(can("write")&&grant()){
     if(r.binding&&(!r.work.sandbox||retired.has(r.state)))add("永久删除",()=>act(r,"delete"),"danger");
     else if(r.state==="hibernated")add("删除休眠快照",()=>act(r,"discard"),"danger");
     else if(r.mode==="files"&&r.work?.sandbox)add("放弃未保存更改",()=>act(r,"abandon"),"danger");
-    else if(r.box?.cleanup!=="complete"&&r.box&&!r.project&&!transient.has(r.state))add("终止并删除",()=>act(r,"terminate"),"danger");
+    else if(r.mode!=="machine"&&r.box?.cleanup!=="complete"&&r.box&&!r.project&&!transient.has(r.state))add("终止并删除",()=>act(r,"terminate"),"danger");
     }
     const info=group("wb-stack",
-      group("row",element("strong",environmentNames[r.environment]||r.environment),badge(r.state)),
+      group("row",element("strong",environmentNames[r.environment]||r.environment),vmSignals(r,true)||badge(r.state)),
       element("small",storageNames[r.mode]+(r.expires?" · 到期 "+date(r.expires):"")),
       r.work?element("small","默认目录 "+r.work.settings.working_directory+" · "+(netNames[r.network]||"离线")):null);
     const ids=fold("标识与调度",element("code","沙箱 ID "+r.id),ctx.copyButton("复制沙箱 ID",r.id),
@@ -255,8 +260,8 @@ export function workspaceUI(source){
     const actions=group("actions wb-quick");
     const add=(label,fn,kind)=>actions.append(button(label,fn,kind));
     if(r.state==="running"){
-      if(can("execute"))add(hasViewer(r)?"桌面":"终端",()=>hasViewer(r)?ctx.desktopAction(r.desktop,"connect"):go(r.id),"terminal-action");
-      add("文件",()=>go(r.id,"editor"));
+      if(can("execute")&&(!r.viewer||hasViewer(r)))add(hasViewer(r)?"桌面":"终端",()=>hasViewer(r)?ctx.desktopAction(r.desktop,"connect"):go(r.id),"terminal-action");
+      if(!r.viewer)add("文件",()=>go(r.id,"editor"));
     }else if(eligible()&&r.state==="hibernated")add("唤醒",()=>act(r,"resume"),"terminal-action");
     else if(eligible()&&r.state==="stopped")add("启动",()=>act(r,"open"),"terminal-action");
     else if(can("write")&&r.state==="paused")add("继续",()=>ctx.changeBox(r.box,"resume"),"terminal-action");
@@ -276,7 +281,7 @@ export function workspaceUI(source){
     name.title=r.name;
     const identity=group("wb-identity",labelFor(r.environment),group("wb-title",name,element("small",
       (environmentNames[r.environment]||r.environment)+(r.graphical?" · 含桌面":"")+(r.work?.warm_pool?" · 预热":""))));
-    const state=group("wb-title",badge(r.state));
+    const state=vmSignals(r,true)||group("wb-title",badge(r.state));
     if(r.box?.reason&&!retired.has(r.state))state.append(element("small",r.box.reason,"error"));
     const alive=r.box&&r.box.cleanup!=="complete";
     const allocation=alive&&r.resources?r.resources.cpu_millis/1000+" 核 · "+bytes(r.resources.memory_bytes):
@@ -407,7 +412,7 @@ export function workspaceUI(source){
     if(!ctx.health.shared_control)return ctx.center().fileCenter();
     const [items,data]=await Promise.all([optional(ctx.collection("v1/artifacts")),inventory()]);
     const outputs=(items||[]).filter(a=>a.state==="available");
-    const active=data.rows.filter(r=>r.state==="running"&&r.box);
+    const active=data.rows.filter(r=>r.state==="running"&&r.box&&!r.viewer);
     const summary=group("wb-usage",icon("folder"),element("strong","已保存制品"),
       element("span",outputs.length+" 个"),element("span",bytes(outputs.reduce((n,a)=>n+a.size_bytes,0))),
       element("small","源沙箱删除后仍可取回，直至单独删除。"));
@@ -437,12 +442,12 @@ export function workspaceUI(source){
     const gallery=group("template-catalog");
     const order=["base","python","nodejs","rust","vscode","ai-coding","browser","data-analysis","office"];
     for(const opt of [...catalog.environments].sort((a,b)=>order.indexOf(a.name)-order.indexOf(b.name))){
-      const title=environmentNames[opt.name]||opt.name;
-      const use=button("使用模板",()=>launch("develop",{environment:opt.name}),"primary");
+      const title=opt.title||environmentNames[opt.name]||opt.name;
+      const use=button("使用模板",()=>launch("develop",{environment:opt.name,desktop:!!opt.qemu}),"primary");
       use.disabled=!catalog.can_create||!opt.ready;
       gallery.append(group("box wb-template",
-        group("wb-identity",labelFor(opt.name),element("h3",title)),element("p",recipes.find(([key])=>key===opt.name)?.[1]||"Shell · 常用命令"),
-        group("row",element("small",!opt.ready?"运行环境暂不可用":opt.desktop?"终端 · 桌面":"终端"),use)));
+        group("wb-identity",labelFor(opt.name),element("h3",title)),element("p",opt.qemu?(opt.os==="windows"?"Windows":"Linux")+" · QEMU · "+opt.image.slice(-8):recipes.find(([key])=>key===opt.name)?.[1]||"Shell · 常用命令"),
+        group("row",element("small",!opt.ready?"运行环境暂不可用":opt.qemu&&!opt.managed?"仅桌面":opt.desktop?"终端 · 桌面":"终端"),use)));
     }
     if(catalog.environments.some(opt=>opt.hibernate)){
       const use=button("使用模板",()=>launch("desktop"),"primary");
@@ -450,12 +455,13 @@ export function workspaceUI(source){
       gallery.append(group("box wb-template",group("wb-identity",labelFor("desktop"),element("h3","图形桌面")),
         element("p","Linux · XFCE"),group("row",element("small","桌面 · 可休眠"),use)));
     }
-    return [group("section-title",element("h2","预置环境"),element("small","选择一个模板，再按需调整显示、存储和联网方式。")),gallery,
+    return [group("section-title",element("h2","环境模板"),admin()?links("管理系统镜像","images"):element("small","选择一个模板，再按需调整显示、存储和联网方式。")),gallery,
       ...await savedTemplates(ctx,catalog)];
   }
   async function images(){
     const records=ctx.health.instances.flatMap(m=>[...Object.entries(m.images||{}),...Object.entries(m.catalog||{})]);
-    return [element("p","镜像版本由安装清单锁定。申请沙箱时只需要选择环境。"),
+    const {imageManager}=await import("./qemu.js");
+    return [await imageManager(ctx),element("h2","已安装的运行环境"),element("p","以下版本由安装清单锁定。申请沙箱时只需要选择环境。"),
       table(["环境","镜像摘要","操作"],records.map(([name,v])=>[environmentNames[name]||({"kubernetes-gvisor":"基础命令","local-firecracker":"可休眠桌面"})[name]||name,
         element("code",v),ctx.copyButton("复制引用",v)])),ctx.runtimeTable()];
   }

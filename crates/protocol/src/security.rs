@@ -164,6 +164,10 @@ pub struct AgentPolicy {
     pub auto_save: bool,
     #[serde(default)]
     pub wake: bool,
+    /// Release or restart only the original QEMU project. Legacy grants have
+    /// no power-management permission, even if they already allow wake.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub power: bool,
     #[serde(default)]
     pub network: bool,
     #[serde(default)]
@@ -174,7 +178,8 @@ pub struct AgentPolicy {
 }
 impl AgentPolicy {
     pub fn valid(&self) -> bool {
-        !(self.auto_save && !self.save)
+        (!self.auto_save || self.save)
+            && (!self.power || (self.role != AgentRole::Viewer && self.wake))
             && (self.role == AgentRole::Maintainer || !(self.network || self.delete))
             && (self.role != AgentRole::Viewer || !(self.save || self.wake || self.max_runs > 0))
             && self.max_runs <= 10000

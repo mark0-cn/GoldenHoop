@@ -6,6 +6,8 @@
 
 请按服务版本选择 CLI 和 SDK。下文的“客户端”指运行应用的电脑，可以是 Windows。构建镜像和调整桌面联网权限要在服务器上操作。
 
+已有 QEMU 系统盘时，先[查看导入条件和保存方式](#qemu-disks)。管理员可以先做本地检查，不需要上传磁盘。
+
 <a name="project-work"></a>
 
 ## 把编译和依赖安装移出本机
@@ -128,6 +130,94 @@ goldenhoop workspace review-patch . changes.patch --repo "$REPO" --base-commit "
 
 Python 兼容入口为 `from goldenhoop.compat import Sandbox, Daytona`。支持常见的创建、命令、文件和删除调用，使用本服务的配置和权限。仅支持工作区文件路径。完整能力请用原生 SDK。
 
+<a name="qemu-disks"></a>
+
+## 用已有的 QEMU 镜像创建沙箱
+
+系统不附带操作系统或业务镜像。所有步骤都在同一控制台完成。**系统管理 → 镜像管理** 负责导入和发布，**模板库** 负责创建。是否可以使用终端取决于镜像内的执行服务。
+
+### 先在自己电脑上检查
+
+关闭源虚拟机，选择完整、独立的 QCOW2 或 RAW 系统盘。确认有权使用和复制这份系统，清理用户私钥、账户及个人数据。使用操作系统支持的母版制作流程，核实分发、激活和设备身份。不要直接复制正在运行的系统盘、依赖其他文件的差分盘或包含 TPM 绑定密钥的磁盘。
+
+```bash
+goldenhoop qemu inspect ./system.qcow2
+```
+
+这条命令只读本机文件，显示格式、文件大小、虚拟容量和 SHA-256。它不发起网络请求，也不证明系统一定可以启动。单独选择 UEFI 或 BIOS 及 SATA 或 VirtIO，保持和源系统一致。使用 VirtIO 前先确认客体已安装对应驱动。
+
+### 导入、验证和发布
+
+1. 管理员打开 **镜像管理 → 导入系统盘**，选择文件和操作系统。初次验证普通系统建议选 **仅桌面**。只有在 Windows 客体中配置了配套服务，才选 **终端和桌面**。
+2. 点击 **上传并验证** 后才会发送磁盘数据。每块 8 MiB。中途退出后，在镜像管理中选 **继续上传**，重新选原文件。已确认部分会逐块比对。完整摘要校验、CDI 导入和试启动在服务端继续。
+3. 查看验证结果。仅桌面检查显示协议握手，不能证明系统已经登录。受管模式还要确认客体 Agent 的协议响应。两种模式均要求核实 KVM 设备、虚拟机归属和试启动资源回收。失败时可核对原因并重试，或取消未发布的导入。
+4. 核对完整摘要及源系统可用性后，选择 **发布模板**。每次导入有独立版本 ID。同名的不同版本用摘要区分。**停用** 阻止新分配并保留原盘，原系统可按需重新发布。
+5. 从 **模板库 → 使用模板** 或 **沙箱 → 新建沙箱** 选择版本、整核 CPU、内存和使用期限。仅桌面模式只提供显示和输入。受管 Windows 可以关闭桌面，仍能使用 PowerShell、项目文件、任务和制品。
+
+| 保存方式 | 释放后的结果 |
+| --- | --- |
+| 删除临时数据 | 系统盘写入随实例释放。先导出需要的结果。 |
+| 保留项目文件 | 受管 Windows 将工作目录中的 project 子目录按版本归档。执行“保存并停止”后再次启动，可在新实例恢复。单个压缩版本最多 256 MiB。 |
+| 保留整机磁盘 | 需要已验证可克隆的 CSI 存储。为项目保留独立系统盘，停止后仍占存储，永久删除项目时才清理。不能领取预热实例。 |
+
+上述模式都不保存运行内存。先保存打开的文件。重启请求受理后，请再次确认系统和应用已就绪。预热池仅匹配相同版本、运行时和资源规格，领取后沿用剩余有效期。网络默认离线。受管 Windows 中，允许联网的命令通过现有受控代理访问服务，图形应用不自动获得网络。
+
+### 怎么判断系统能用了
+
+沙箱列表和详情会分别显示下面三种状态。接入 API 时，查看绑定结果里的 `vm_status`，先核对本次运行的 `sandbox_id` 和代数。
+
+| 状态 | 可以做什么 |
+| --- | --- |
+| 虚拟机运行中 | 系统已确认虚拟机和对应的启动 Pod 使用了 KVM 设备。这时 Windows 可能还在开机。 |
+| 显示已验证 | 已收到显示服务的正确响应。打开桌面可查看启动进度，浏览器连接状态单独显示。 |
+| 系统就绪 | GoldenHoop 客体服务已响应，可以提交命令。仅收到 QEMU 客体代理信号时显示“系统服务已响应”，不会开放命令权限。没有信号时显示“系统未确认”。 |
+
+字段依次为 `machine`、`display` 和 `guest`。自动执行任务前请等待 `guest` 返回 `agent_ready`，并单独检查目标程序。重启后旧状态会失效。`observed_at` 记录最近的检查时间，90 秒没有新数据时不再沿用就绪状态。登录结果请在桌面里确认。
+
+### 管理员启用 QEMU
+
+统一控制面使用同一个 Kubernetes Worker。准备 x86-64 KVM 节点、[KubeVirt](https://kubevirt.io/user-guide/cluster_admin/installation/)、[CDI](https://kubevirt.io/user-guide/storage/containerized_data_importer/) 和支持 Filesystem 的存储类。禁用软件模拟，核实实际节点有可分配的 KVM 设备。单节点本地卷可能限制调度位置。先验证存储类的克隆支持，再启用整机保留。安装这些集群级组件需单独评审。
+
+```bash
+goldenhoop qemu plan --installation "$INSTALLATION_ID" --namespace goldenhoop-qemu
+```
+
+这条命令只打印专用命名空间、服务账号和 RBAC 清单。核实命名空间未被占用后，再由集群管理员应用清单。为该账号提供可轮换的令牌文件，不使用集群管理员凭据。为 API 和 Worker 建立同一私有可写目录，权限 0700。将以下示例中的占位值改为实际值，将配置文件的绝对路径写入统一服务配置的 `qemuConfig` 字段。通过原安装向导重新审阅并应用服务计划。
+
+```json
+{
+  "installation": "<安装 ID>",
+  "namespace": "goldenhoop-qemu",
+  "namespace_uid": "<该命名空间的 UID>",
+  "root": "/var/lib/goldenhoop/qemu",
+  "api_server": "https://<集群 API 地址>",
+  "ca": "/etc/goldenhoop/qemu/api-ca.pem",
+  "token_file": "/etc/goldenhoop/qemu/token",
+  "storage_class": "<存储类名称>",
+  "upload_proxy": "https://<CDI 上传服务域名>",
+  "upload_ca": "/etc/goldenhoop/qemu/upload-ca.pem",
+  "windows_optimizations": "auto",
+  "max_upload_gib": 24,
+  "max_disk_gib": 64,
+  "max_staging_gib": 128,
+  "clone_storage": false
+}
+```
+
+配置文件和令牌权限为 0600。控制服务在集群外运行时，可用可选的 `upload_address` 指定 CDI 服务的可达 IP，TLS 仍核对域名。分片默认保存在私有目录。可选的 `object_storage` 指向私有 JSON 文件，包含 endpoint、bucket、region、access_key_file 和 secret_key_file。这里只配置密钥文件的路径。临时分片与普通制品使用不同前缀。不配置 QEMU 时其他运行时照常工作。
+
+示例允许上传最大 24 GiB 的文件，展开后的磁盘容量可以达到 64 GiB。控制台先在本机检查文件头的前 512 字节，服务端再独立校验。所有未完成的上传按完整文件大小计入 `max_staging_gib`，暂停也会保留空间。未填写 `max_upload_gib` 时，单文件上限取另两项的较小值。镜像列表接口通过 `max_bytes` 和 `max_disk_bytes` 分别返回两项上限。
+
+只有分片、转换临时文件和系统盘确实共用镜像目录所在的文件系统时，才设置 `local_free_reserve_gib`。例如保留 16 GiB 余量时，导入 10 GiB 文件、展开为 40 GiB 系统盘，至少需要 76 GiB 空闲空间，另计其他未完成的导入。还应为文件系统开销和运行时写入留出空间。独立存储使用对应存储类和配额管理。
+
+镜像管理会显示 Windows 加速是否就绪。检查通过时，镜像列表接口的 `windows_profile` 会返回 `optimized`、`standard` 或 `unavailable`。`windows_optimizations` 默认使用 `auto`。当同一台就绪的 KVM 节点具备全部必需能力时，系统会启用 [Windows 虚拟时钟和中断优化](https://kubevirt.io/user-guide/user_workloads/guest_operating_system_information/)，并限定调度到兼容节点。选择 `required` 时，缺少能力会阻止 Windows 启动。选择 `off` 会使用普通硬件配置。此项只影响新建的 Windows 虚拟机。
+
+### 配置 Windows 客体
+
+在 Windows 上从同一份代码运行 `cargo build --release --locked -p goldenhoop-agent`。仅在专门制作的隔离客体中，将该可执行文件注册为名为 `GoldenHoopGuest` 的 Windows 服务，启动参数为 `windows-service`。使用普通服务账号，授权它使用 COM1 和独立的工作目录，默认目录为 `C:\Workspace`。只在这个服务的环境中设置 `GOLDENHOOP_ISOLATED_AGENT=1`。可用 `GOLDENHOOP_GUEST_WORKSPACE` 指定已有的本机磁盘路径。不要在宿主机上启用该服务，也不要在客体内放置控制面凭据。
+
+控制面与客体通过受限串口通信，文件工具接收项目相对路径。使用 `environment_list` 或 `sandbox_catalog` 读取真实版本。全局授权可用 `sandbox_allocate` 申请，配对密钥仅允许其原项目。权限中单独勾选重启和停止，才可在配对会话中提交相应操作。已有授权不会自动增加权限。
+
 ## Windows 桌面与离线归档
 
 有 KubeVirt 的管理员可以在独立命名空间准备已授权、可从 SATA 启动的 Windows 系统盘，使用已绑定的 Filesystem PVC。运行 `goldenhoop windows --help`。以下命令只输出清单。
@@ -190,6 +280,7 @@ goldenhoop agent sync ./project --pull
 | `agent_clients` 中的平台名 | 文件名 |
 | --- | --- |
 | `windows-x86_64` | `goldenhoop-windows-x86_64-<sha256>.exe` |
+| `windows-guest-x86_64` | `goldenhoop-windows-guest-x86_64-<sha256>.exe`（可选，由 `goldenhoop-agent` 构建的 Windows 客体服务） |
 | `linux-x86_64` | `goldenhoop-linux-x86_64-<sha256>` |
 
 在配置文件中添加 `agent_clients` 对象，键为已发布的平台名，值为对应的完整摘要。在维护窗口重启控制服务后，检查 `/console/clients/manifest.json`，确认各平台下载结果与原始摘要一致。下载文件对外公开，请勿包含密钥或私人配置。未发布的平台需要提前在客户端安装已核验的同版程序。

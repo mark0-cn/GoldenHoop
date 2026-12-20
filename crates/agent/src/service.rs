@@ -1,5 +1,7 @@
 use std::collections::{HashMap, VecDeque};
+#[cfg(target_os = "linux")]
 use std::os::{fd::AsRawFd, unix::fs::PermissionsExt};
+#[cfg(target_os = "linux")]
 use std::path::Path;
 use std::sync::{
     Arc,
@@ -12,25 +14,42 @@ use chrono::Utc;
 use goldenhoop_core::validate_session;
 use goldenhoop_protocol::*;
 use serde_json::json;
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
+#[cfg(target_os = "linux")]
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+#[cfg(target_os = "linux")]
 use tokio::net::{UnixListener, UnixStream};
+#[cfg(target_os = "linux")]
 use tokio::process::Command;
 use tokio::sync::{Mutex, Semaphore, oneshot};
 use uuid::Uuid;
 
 use crate::filesystem::Workspace;
 
+#[cfg(target_os = "linux")]
 mod contexts;
 mod interactive;
 mod preview;
+#[cfg(target_os = "linux")]
 mod process;
+#[cfg(target_os = "linux")]
 mod session_users;
+#[cfg(target_os = "linux")]
 mod tasks;
+#[cfg(target_os = "linux")]
 mod terminal;
+#[cfg(windows)]
+mod win;
 use interactive::{InputSink, SessionInput};
+#[cfg(windows)]
+use win::terminal;
+#[cfg(windows)]
+pub use win::windows_guest;
 
+#[cfg(target_os = "linux")]
 const MAX_FRAME: u64 = AGENT_RPC_FRAME_LIMIT as u64;
 const MAX_BUFFERED_EVENTS: usize = 16 * 1024 * 1024;
+#[cfg(target_os = "linux")]
 const WORKLOAD_UID: u32 = 1000;
 
 struct EventBuffer {
@@ -53,14 +72,27 @@ struct Agent {
     // Legacy container commands serialize for UID-scoped collection. The guest
     // explicitly supplies per-task ownership before admitting parallel commands.
     commands: Arc<Semaphore>,
+    #[cfg(target_os = "linux")]
     session_users: Option<session_users::SessionUsers>,
+    #[cfg(target_os = "linux")]
     task_groups: Option<tasks::TaskGroups>,
     guest_task_limit: Option<u32>,
     buffered: AtomicUsize,
+    #[cfg(target_os = "linux")]
     contexts: contexts::Contexts,
 }
 
 impl Agent {
+    fn has_cgroups(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            self.task_groups.is_some()
+        }
+        #[cfg(windows)]
+        {
+            false
+        }
+    }
     async fn push(&self, job: &Job, kind: EventKind, data: serde_json::Value) {
         let size = data.to_string().len() + 256;
         let mut buffer = job.events.lock().await;
@@ -157,7 +189,11 @@ impl Agent {
         match request {
             AgentRequest::Preview { request } => self
                 .preview
-                .handle(request, self.session_users.as_ref())
+                .handle(
+                    request,
+                    #[cfg(target_os = "linux")]
+                    self.session_users.as_ref(),
+                )
                 .await
                 .map(AgentResponse::Preview),
             AgentRequest::Ping => Ok(AgentResponse::Pong {
@@ -165,8 +201,8 @@ impl Agent {
             }),
             AgentRequest::TaskOwnership {} => Ok(AgentResponse::TaskOwnership(TaskOwnershipInfo {
                 protocol: 1,
-                rooted_cgroup2: self.task_groups.is_some(),
-                max_parallel_commands: if self.task_groups.is_some() { 4 } else { 1 },
+                rooted_cgroup2: self.has_cgroups(),
+                max_parallel_commands: if self.has_cgroups() { 4 } else { 1 },
             })),
             AgentRequest::Start { id, command } => {
                 self.start_job(
@@ -218,19 +254,25 @@ impl Agent {
                         .collect(),
                 ))
             }
+            #[cfg(target_os = "linux")]
             AgentRequest::CodeContextCreate { id, spec } => self.create_context(id, spec).await,
+            #[cfg(target_os = "linux")]
             AgentRequest::CodeContextGet { id } => Ok(AgentResponse::CodeContext(
                 self.context(id).await?.record.lock().await.clone(),
             )),
+            #[cfg(target_os = "linux")]
             AgentRequest::CodeContextClose { id } => {
                 self.close_context(id, "context close requested").await
             }
+            #[cfg(target_os = "linux")]
             AgentRequest::CodeContextEvents { id, after } => self.context_events(id, after).await,
+            #[cfg(target_os = "linux")]
             AgentRequest::CodeRunStart {
                 context_id,
                 id,
                 spec,
             } => self.start_code(context_id, id, spec).await,
+            #[cfg(target_os = "linux")]
             AgentRequest::CodeRunGet { context_id, id } => Ok(AgentResponse::CodeRun(
                 self.code_job(context_id, id)
                     .await?
@@ -239,6 +281,7 @@ impl Agent {
                     .await
                     .clone(),
             )),
+            #[cfg(target_os = "linux")]
             AgentRequest::CodeRunCancel { context_id, id } => {
                 let job = self.code_job(context_id, id).await?;
                 if !job.record.lock().await.state.is_terminal() {
@@ -246,6 +289,17 @@ impl Agent {
                 }
                 Ok(AgentResponse::CodeRun(job.record.lock().await.clone()))
             }
+            #[cfg(windows)]
+            AgentRequest::CodeContextCreate { .. }
+            | AgentRequest::CodeContextGet { .. }
+            | AgentRequest::CodeContextClose { .. }
+            | AgentRequest::CodeContextEvents { .. }
+            | AgentRequest::CodeRunStart { .. }
+            | AgentRequest::CodeRunGet { .. }
+            | AgentRequest::CodeRunCancel { .. } => Err(ApiError::new(
+                ErrorCode::UnsupportedCapability,
+                "Interpreter contexts are unavailable in this guest",
+            )),
             AgentRequest::Transfer { id, request } => {
                 let agent = self.clone();
                 tokio::task::spawn_blocking(move || agent.workspace.transfer(id, request))
@@ -370,6 +424,7 @@ impl Agent {
         }
     }
 
+    #[cfg(target_os = "linux")]
     async fn run(
         self: Arc<Self>,
         job: Arc<Job>,
@@ -573,6 +628,7 @@ fn internal(error: impl std::fmt::Display) -> ApiError {
     ApiError::new(ErrorCode::Internal, error.to_string())
 }
 
+#[cfg(target_os = "linux")]
 async fn collect_uid_processes(uid: u32) -> bool {
     for _ in 0..40 {
         let entries = match std::fs::read_dir("/proc") {
@@ -628,6 +684,7 @@ async fn collect_uid_processes(uid: u32) -> bool {
     false
 }
 
+#[cfg(target_os = "linux")]
 async fn read_frame<R: AsyncRead + Unpin>(reader: R) -> Result<Vec<u8>, ApiError> {
     let mut bytes = Vec::new();
     BufReader::new(reader)
@@ -644,10 +701,12 @@ async fn read_frame<R: AsyncRead + Unpin>(reader: R) -> Result<Vec<u8>, ApiError
     Ok(bytes)
 }
 
+#[cfg(target_os = "linux")]
 pub async fn serve(socket: &Path, workspace: &Path) -> Result<(), Box<dyn std::error::Error>> {
     serve_with_task_groups(socket, workspace, false).await
 }
 
+#[cfg(target_os = "linux")]
 pub async fn serve_with_task_groups(
     socket: &Path,
     workspace: &Path,
@@ -658,6 +717,7 @@ pub async fn serve_with_task_groups(
 
 /// The dedicated guest process applies the exact workload limit before it
 /// binds the command socket. Its children run as the fixed non-root UID.
+#[cfg(target_os = "linux")]
 pub async fn serve_with_limits(
     socket: &Path,
     workspace: &Path,
@@ -747,6 +807,7 @@ pub async fn serve_with_limits(
     }
 }
 
+#[cfg(target_os = "linux")]
 pub async fn rpc_stdio(socket: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let request = read_frame(tokio::io::stdin()).await?;
     let mut stream = UnixStream::connect(socket).await?;
@@ -762,6 +823,7 @@ pub async fn rpc_stdio(socket: &Path) -> Result<(), Box<dyn std::error::Error>> 
 }
 
 /// Check the exact local supervisor without accepting an input request.
+#[cfg(target_os = "linux")]
 pub async fn ready(socket: &Path) -> Result<(), Box<dyn std::error::Error>> {
     tokio::time::timeout(Duration::from_secs(1), async {
         let mut stream = UnixStream::connect(socket).await?;

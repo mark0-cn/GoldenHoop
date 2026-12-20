@@ -139,6 +139,11 @@ function userMessage(error) {
   if (error.name==="TimeoutError") return "服务响应超时。请刷新查看进度，已提交的操作可能仍在执行。";
   if (error instanceof TypeError && /fetch/i.test(error.message)) return "连接中断。请检查网络，刷新核对操作结果。";
   const known=[
+    [/Image file exceeds upload limit/,"镜像文件超过单文件上限，请核对镜像管理中的限额。"],
+    [/Virtual disk capacity/,"展开后的系统盘超过虚拟磁盘容量上限。压缩文件不会改变虚拟容量。"],
+    [/Not enough shared disk space/,"节点磁盘空间不足。需为上传、临时副本和系统盘保留空间。"],
+    [/QEMU staging budget exceeded/,"上传空间不足。请先完成或取消其他导入。"],
+    [/No Ready KVM node with the required Windows/,"没有就绪的节点支持所需的 Windows 虚拟时钟和中断功能。"],
     [/Online execution requires/,"此密钥没有当前沙箱的联网执行权限。请让所有者签发绑定本次运行的联网权限。"],
     [/Workspace checksum|Saved file checksum/i,"归档校验不一致。请保留原沙箱，在保存记录中检查其他版本。"],
     [/Connection was revoked|service connection target/,"服务凭据已撤销或变更，请移除旧引用并重新选择。"],
@@ -253,14 +258,18 @@ function detail(title, value) {
   return button(title, () => openPanel(title, element("pre", JSON.stringify(value, null, 2))));
 }
 
-async function request(path, { method="GET", body, key, stream=false, signal } = {}) {
+async function request(path, { method="GET", body, key, stream=false, signal, partHash } = {}) {
   const url = new URL(path, root);
   check(token && url.origin === root.origin && url.pathname.startsWith(root.pathname), "无效的服务地址。");
   const headers = { Authorization:"Bearer " + token };
-  if (body !== undefined) headers["Content-Type"] = "application/json";
+  if(partHash!==undefined){
+    check(method==="PUT"&&/^v1\/qemu\/images\/[a-f0-9-]+\/parts\/\d+$/.test(path)&&body instanceof Blob&&/^[a-f0-9]{64}$/.test(partHash),"镜像分片无效。");
+    headers["Content-Type"]="application/octet-stream";
+    headers["X-Content-SHA256"]=partHash;
+  }else if (body !== undefined) headers["Content-Type"] = "application/json";
   if (key) headers["Idempotency-Key"] = key;
   const signals = [lifetime.signal, signal || AbortSignal.timeout(30000)];
-  const response = await fetch(url, {method, headers, body:JSON.stringify(body), redirect:"error",
+  const response = await fetch(url, {method, headers, body:partHash?body:JSON.stringify(body), redirect:"error",
     credentials:"omit", cache:"no-store", referrerPolicy:"no-referrer", signal:AbortSignal.any(signals)});
   if (response.ok && stream) return response;
   if (response.status === 204) return null;
@@ -335,7 +344,8 @@ async function imageSources(cached = {}) {
     cached.pools ?? (poolProfiles().length ? optional(() => collection("v1/sandbox-pools"),[]) : []),
     profile("local-firecracker") ? optional(() => request("desktop/defaults.json"),null) : null
   ]);
-  return {boxes,pools,desktop,prepared:ownerFor(commandProfile())?.catalog||{},
+  const disks=health.qemu===1?(await optional(()=>request("v1/sandboxes/catalog"),{})).environments?.filter(e=>e.qemu&&e.ready)||[]:[];
+  return {boxes,pools,desktop,disks,prepared:ownerFor(commandProfile())?.catalog||{},
     approved:health.instances?.flatMap(m => Object.entries(m.images || {})) || []};
 }
 
@@ -349,6 +359,8 @@ function commandProfile() {
   return health?.kubernetes_only?"kubernetes-gvisor":"local-gvisor";
 }
 function environmentLabel(id) {
+  if(id==="kubernetes-qemu")return "QEMU · 桌面与终端";
+  if(id==="kubernetes-qemu-console")return "QEMU · 仅桌面";
   if (health?.shared_control) return id==="local-firecracker"?"可休眠桌面沙箱":id==="kubernetes-gvisor"?"常规沙箱":runtimeName(id);
   if (!health?.kubernetes_only) return runtimeName(id);
   return id==="local-firecracker"?"云电脑":"命令沙箱";
@@ -1650,7 +1662,7 @@ function poolProfiles() {
 }
 
 function newPool(sources) {
-  const available = poolProfiles();
+  const available = poolProfiles().filter(p=>!p.id.startsWith("kubernetes-qemu")||sources.disks?.some(d=>d.profile===p.id));
   check(available.length,"没有可预热的运行环境。");
   const runtime = runtimeSelect(available);
   const image = imagePicker(sources,{pool:true});
@@ -1670,6 +1682,9 @@ function newPool(sources) {
     const p = profile(runtime.input.value);
     const desktop = p.id === "local-firecracker";
     image.reset(p);
+    const vm=p.id.startsWith("kubernetes-qemu");
+    size.input.replaceChildren(...(vm?[["2 核 · 4 GiB","2000"],["4 核 · 8 GiB","4000"],["8 核 · 16 GiB","8000"]]:
+      [["1 核 · 1 GiB","1000"],["2 核 · 2 GiB","2000"],["0.25 核 · 384 MiB","250"]]).map(([t,v])=>new Option(t,v)));
     size.label.hidden=size.input.disabled=desktop;
     idle.input.value = desktop ? "1" : "2";
     minimum.input.value = "1";
@@ -1688,10 +1703,12 @@ function newPool(sources) {
     const source = image.value();
     check(usableImage(p,source,true),"请选择预热镜像，或填写该运行环境要求的完整摘要。");
     check(!desktop || source === sources.desktop?.image,"默认桌面镜像不可用。请检查桌面服务。");
-    const template = {profile:p.id,image:source,ttl_seconds:desktop ? 1200 : 900, metadata:{},
+    const vm=p.id.startsWith("kubernetes-qemu");
+    if(vm)check(sources.disks?.some(d=>d.profile===p.id&&d.image===source),"请先发布并选择 QEMU 镜像。");
+    const template = {profile:p.id,image:source,ttl_seconds:desktop ? 1200 : vm?28800:900, metadata:{},
       resources:desktop ? {cpu_millis:1000,memory_bytes:536870912,pids:256} :
-        {cpu_millis:Number(size.input.value),memory_bytes:size.input.value==="250"?402653184:Number(size.input.value)/1000*2**30,pids:p.id === "kubernetes-gvisor" ? p.max_resources.pids : 256},
-      required_capabilities:desktop ? ["commands","files","memory_snapshot","network_isolation"] : ["commands","files"]};
+        {cpu_millis:Number(size.input.value),memory_bytes:size.input.value==="250"?402653184:Number(size.input.value)/1000*2**30*(vm?2:1),pids:p.id === "kubernetes-gvisor" ? p.max_resources.pids : 256},
+      required_capabilities:desktop ? ["commands","files","memory_snapshot","network_isolation"] : vm?["network_isolation"]:["commands","files"]};
     if (+minimum.input.value < +idle.input.value) {
       template.metadata["goldenhoop.pool.min_idle"] = minimum.input.value;
       if (forecast.input.value === "5m") template.metadata["goldenhoop.pool.forecast"] = "5m";
@@ -2089,7 +2106,7 @@ let intervalSeconds = 0;
 let timer;
 function schedule() {
   clearTimeout(timer);
-  if (!token || !["#overview","#projects","#files","#jobs","#cluster","#workspaces","#sandboxes","#snapshots","#pools","#skill",""].includes(location.hash)) return;
+  if (!token || !["#overview","#projects","#files","#jobs","#cluster","#workspaces","#sandboxes","#snapshots","#pools","#skill","#images",""].includes(location.hash)) return;
   const busy=content.querySelector(".in-progress,[data-pending=true]");
   const live=content.querySelector("[data-live=true]");
   const delay=busy?3000:live?10000:intervalSeconds*1000;

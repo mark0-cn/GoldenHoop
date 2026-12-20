@@ -198,8 +198,9 @@ export async function openTerminal(box, {recipe, button, openPanel, streamEvents
     write("\x1b[36m"+box.profile+"\x1b[0m · 独立命令模式\r\n$ ");
     connected=true;status.textContent="就绪";return;
   }
-  const argv=pty ? ["/bin/sh","-c","if [ -x /bin/bash ]; then exec /bin/bash --noprofile --norc -i; else exec /bin/sh -i; fi"] : ["/bin/sh"];
-  const spec={command:{argv,timeout_seconds:600,env:{TERM:pty?"xterm-256color":"dumb",PS1:"$ ",HISTFILE:"/dev/null"}}};
+  const windows=box.profile==="kubernetes-qemu";
+  const argv=windows?["powershell.exe","-NoLogo","-NoProfile"]:pty ? ["/bin/sh","-c","if [ -x /bin/bash ]; then exec /bin/bash --noprofile --norc -i; else exec /bin/sh -i; fi"] : ["/bin/sh"];
+  const spec={command:{argv,timeout_seconds:600,env:windows?{}:{TERM:pty?"xterm-256color":"dumb",PS1:"$ ",HISTFILE:"/dev/null"}}};
   if (pty) spec.terminal=size();
   if(box.metadata?.["goldenhoop.project"])spec.command.cwd="/workspace/volumes/project";
   if (recipe==="rust" && box.profile==="local-gvisor") spec.command.env.CARGO_TARGET_DIR="/tmp/cargo-target";

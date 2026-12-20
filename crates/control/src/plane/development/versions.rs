@@ -31,7 +31,7 @@ impl Unified {
         }
         let original = hub.read(owner, source).await?;
         let mut settings = original.settings;
-        if settings.memory || settings.temporary {
+        if settings.memory || settings.temporary || settings.machine {
             return Err(invalid());
         }
         settings.name = spec.name.clone();
@@ -40,7 +40,7 @@ impl Unified {
         settings.network = Network::Offline;
         settings.startup.clear();
         settings.connections.clear();
-        settings.check(&self.dev_envs()?)?;
+        self.check_environment(hub, &settings)?;
         let mut next = Workspace::new(owner, settings);
         next.retained_workspace_mib = original.retained_workspace_mib;
         next.version = 1;
@@ -58,7 +58,7 @@ impl Unified {
             .await
             .map_err(presets::store_fault)?;
         let target = hub.read(owner, id).await?;
-        let result = self.resolve_binding(&target).await?;
+        let result = self.resolve_binding(hub, &target).await?;
         Ok((
             if next.id == id {
                 StatusCode::CREATED

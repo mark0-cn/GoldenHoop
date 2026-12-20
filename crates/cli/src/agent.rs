@@ -379,7 +379,7 @@ async fn confirm(name: &str, wait: bool) -> CliResult<()> {
 
 fn summary(c: &AgentConnection) -> Value {
     json!({"agent_id":c.agent_id,"key_id":c.key_id,"logical_id":c.binding.id,"sandbox_id":c.binding.sandbox_id,
-        "generation":c.binding.generation,"state":c.binding.state,"version":c.version,"policy":c.policy,
+        "generation":c.binding.generation,"state":c.binding.state,"version":c.version,"policy":c.policy,"os":c.os,"environment":c.binding.environment,"persistence":c.binding.persistence,
         "project_root":c.project_root,"expires_at":c.expires_at,"expires_soon":c.expires_at-chrono::Utc::now()<chrono::Duration::hours(24),
         "remaining_runs":c.remaining_runs,"network_revision":c.network_revision})
 }

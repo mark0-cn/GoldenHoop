@@ -30,7 +30,9 @@ fn generation(row: &MetadataRow) -> Result<NonZeroU64, ApiError> {
 fn target_ok(stored: &StoredSandbox, id: Uuid, active_display: bool) -> Result<(), ApiError> {
     let sandbox = &stored.sandbox;
     let container = sandbox.profile == "kubernetes-gvisor" && active_display;
-    if (!container && sandbox.profile != "local-firecracker")
+    let vm = goldenhoop_protocol::qemu::profile(&sandbox.profile);
+    if (!container && !vm && sandbox.profile != "local-firecracker")
+        || (vm && stored.request.feature_limit.is_some())
         || stored.request.profile != sandbox.profile
         || stored.request.network != NetworkPolicy::default()
         || !stored.request.volumes.is_empty()

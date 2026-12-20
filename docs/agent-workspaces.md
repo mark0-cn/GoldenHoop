@@ -6,6 +6,8 @@ On the unified workbench, [pair a sandbox](#pair-agent). For a standalone SDK, [
 
 Choose the CLI and SDK for your server version. The client can run on Windows. Build images and adjust desktop network access on the server.
 
+For a preconfigured QEMU system disk, see [import and retention](#qemu-disks). You can inspect a local file without transferring it.
+
 <a name="project-work"></a>
 
 ## Move builds and dependency installation off your computer
@@ -128,6 +130,95 @@ Run `python -m goldenhoop.job_events --checkpoint ./deliveries.db` on a trusted 
 
 For common creation, command, file and cleanup calls, use `from goldenhoop.compat import Sandbox, Daytona`. These adapters use GoldenHoop credentials and workspace paths. Use native clients for the full API.
 
+<a name="qemu-disks"></a>
+
+## Use a QEMU disk as a sandbox
+
+GoldenHoop includes no operating system disk. Administrators import versions under **System management → Images**. Users launch the approved versions under **Templates** or **Sandboxes → New sandbox**.
+
+### Inspect locally
+
+Shut down the source VM and select one standalone raw or qcow2 system disk. Verify your rights to distribute it, remove personal data and credentials, and follow the operating system's image preparation procedure. Do not use a live disk, an overlay referencing a backing file or a disk tied to an external TPM state.
+
+```bash
+goldenhoop qemu inspect ./system.qcow2
+```
+
+Inspection reads the local file and reports the format, length, virtual capacity and SHA-256 digest. It sends no network requests. A separate boot test is required. Match the original firmware and disk controller. Use VirtIO only if the guest already contains the corresponding driver.
+
+### Import, verify and publish
+
+1. As administrator, choose **Images → Import system disk** and select the file, OS, firmware and bus. Choose **Display only** for a regular image. Only select the managed mode for a prepared Windows guest.
+2. Only **Upload and verify** transmits the data. Uploads use 8 MiB chunks. To continue, select the same file in the pending import. The browser checks each committed chunk. After upload, the server verifies the complete digest, imports the volume with CDI and starts a trial guest.
+3. A display handshake confirms display transport only. Managed mode additionally requires the guest protocol handshake. Both modes require a verified KVM device and confirmed removal of the trial. Inspect failed imports, retry verification or cancel an unpublished import.
+4. Confirm the complete digest and guest suitability before **Publish template**. Each import has a new version ID. Retiring a version blocks new allocations and keeps the source disk available for republication.
+5. Choose whole CPU cores, memory and a lifetime. A display-only guest offers screen and input. A managed Windows guest also offers PowerShell, files, tasks and artifacts with or without a visible desktop.
+
+| Mode | What survives release |
+| --- | --- |
+| Temporary | Export results first. The instance disk changes are discarded. |
+| Files | Managed Windows saves the project subdirectory as a versioned archive. Save and stop before expiry. The compressed size limit is 256 MiB per revision. |
+| Machine | A verified clone-capable CSI storage class is required. The private system disk consumes storage until permanent deletion. Warm claims are unavailable for this mode. |
+
+All three modes start a fresh operating system after a stop. Save open files before restarting. Check readiness again after a reboot request. Warm claims require a matching template, runtime and resources and inherit the original expiry. Networking defaults to offline. Managed commands can use the controlled proxy when authorized. Desktop applications do not automatically inherit proxy settings.
+
+### What the QEMU status tells you
+
+The sandbox list and detail view show separate observations. The binding API adds an optional `vm_status` object to QEMU responses. Check the current generation and `sandbox_id` before using these signals.
+
+| Field | What it confirms |
+| --- | --- |
+| `machine` | `running` requires a live VMI and a matching launcher with an allocated KVM device. |
+| `display` | `verified` means the enrolled display returned the expected RFB greeting. The viewer reports its own current connection separately. |
+| `guest` | `agent_ready` confirms a response from the GoldenHoop service. `guest_agent_connected` reports a KubeVirt guest-agent connection only. `unverified` means no current proof of OS readiness. |
+| `observed_at` | Last worker observation in UTC. Stale observations expire after 90 seconds. |
+
+A reboot request invalidates earlier observations. The guest may still be starting when you connect to the screen. Verify the login and applications in the guest. For automation, wait for the managed service and check the expected application explicitly.
+
+### Enable the provider
+
+Use a shared installation with the Kubernetes worker, x86-64 KVM nodes, [KubeVirt](https://kubevirt.io/user-guide/cluster_admin/installation/), [CDI](https://kubevirt.io/user-guide/storage/containerized_data_importer/) and a Filesystem storage class. Review these cluster-wide dependencies separately. Disable software emulation and verify allocatable KVM devices. Local volumes may restrict placement to one node. Verify CSI cloning before enabling retained systems.
+
+```bash
+goldenhoop qemu plan --installation "$INSTALLATION_ID" --namespace goldenhoop-qemu
+```
+
+The command prints a namespace, service account and RBAC plan without applying it. Have the cluster administrator confirm that the namespace is unused before applying the plan. Provision a rotating token file for that account. Keep administrative credentials out of the provider. Prepare one private directory shared by the API and worker with mode 0700. Replace the placeholders below and set `qemuConfig` in the shared service settings to the absolute path of the resulting private file. Review and apply a new service plan using the existing installer.
+
+```json
+{
+  "installation": "<installation UUID>",
+  "namespace": "goldenhoop-qemu",
+  "namespace_uid": "<namespace UID>",
+  "root": "/var/lib/goldenhoop/qemu",
+  "api_server": "https://<cluster endpoint>",
+  "ca": "/etc/goldenhoop/qemu/api-ca.pem",
+  "token_file": "/etc/goldenhoop/qemu/token",
+  "storage_class": "<storage class>",
+  "upload_proxy": "https://<CDI upload service hostname>",
+  "upload_ca": "/etc/goldenhoop/qemu/upload-ca.pem",
+  "windows_optimizations": "auto",
+  "max_upload_gib": 24,
+  "max_disk_gib": 64,
+  "max_staging_gib": 128,
+  "clone_storage": false
+}
+```
+
+Use mode 0600 for the configuration and token files. For controllers outside the cluster, optional `upload_address` pins the reachable CDI IP while retaining hostname verification. Staging defaults to the private directory. Optional `object_storage` points to a private JSON file with endpoint, bucket, region, access_key_file and secret_key_file. Use credential file paths only. Temporary blocks use a separate prefix from artifacts. Existing runtimes can operate without configuring this provider.
+
+The example permits a 24 GiB transfer and a 64 GiB expanded disk. The console checks the first 512 bytes locally before uploading. The controller enforces both limits and reserves the full file length against `max_staging_gib`, including paused transfers. With no explicit `max_upload_gib`, the lower of the other two limits applies to transfers. The image-list API exposes the transfer limit as `max_bytes` and the expanded limit as `max_disk_bytes`.
+
+Set `local_free_reserve_gib` only when staged files, scratch volumes and imported disks share the registry filesystem. For example, with a 16 GiB reserve, importing a 10 GiB file with a 40 GiB virtual disk needs at least 76 GiB free before other outstanding reservations. Allow extra space for filesystem overhead and guest writes. On independent storage, use storage-class limits and quotas instead.
+
+Image management reports the current profile. The API returns `windows_profile` as `optimized`, `standard` or `unavailable` after a successful check. The default `auto` policy applies [Windows virtual clock and interrupt optimizations](https://kubevirt.io/user-guide/user_workloads/guest_operating_system_information/) when one ready KVM node advertises all required features. Node selectors keep the guest on compatible hardware. Use `required` to reject Windows starts on an incompatible cluster or `off` to use the ordinary virtual hardware. Linux guests are unchanged. These options affect newly created VMs.
+
+### Prepare a Windows guest
+
+Build the matching agent on Windows with `cargo build --release --locked -p goldenhoop-agent`. Inside a dedicated isolated guest only, register the executable as the `GoldenHoopGuest` Windows service with argument `windows-service`. Use a non-administrative service identity with access to COM1 and its own workspace, which defaults to `C:\Workspace`. Set `GOLDENHOOP_ISOLATED_AGENT=1` in the service environment only. Use `GOLDENHOOP_GUEST_WORKSPACE` to select another guest-local path. Keep this service off the host and never install control credentials in the guest.
+
+The controller uses the private serial interface. File tools take project-relative paths. Discover the actual versions using `environment_list` or `sandbox_catalog`. A global creation grant can use `sandbox_allocate`. A paired grant stays bound to the original project. Reboot and stop require a separate explicit grant. Existing grants retain their permissions.
+
 ## Windows desktops and offline archives
 
 Use a dedicated KubeVirt namespace and a licensed, preinstalled SATA-compatible Windows disk on a bound Filesystem PVC. Run `goldenhoop windows --help`. This command only prints the planned object.
@@ -190,6 +281,7 @@ The administrator can provide the matching CLI through the same HTTPS origin as 
 | Platform key in `agent_clients` | File name |
 | --- | --- |
 | `windows-x86_64` | `goldenhoop-windows-x86_64-<sha256>.exe` |
+| `windows-guest-x86_64` | `goldenhoop-windows-guest-x86_64-<sha256>.exe` (optional Windows guest service, built from `goldenhoop-agent`) |
 | `linux-x86_64` | `goldenhoop-linux-x86_64-<sha256>` |
 
 In that JSON file set `agent_clients` to a map from each published platform key to its full digest. Reload the control service during a maintenance window. Verify `/console/clients/manifest.json` and compare each published download with its original digest. These files are public. Keep credentials and private configuration out of them. If a platform is omitted, install a verified matching CLI on that client first.

@@ -41,12 +41,22 @@ impl Unified {
             return Ok(());
         }
         let s = &w.settings;
-        let profile = if s.memory {
+        let vm = if s.vm() { Some(hub.vm_image(s)?) } else { None };
+        let profile = if let Some(im) = &vm {
+            im.profile()
+        } else if s.memory {
             "local-firecracker"
         } else {
             self.catalog_profile()
         };
-        let image = if s.memory || s.environment == "base" {
+        let vm_ref = vm
+            .as_ref()
+            .map(|im| im.reference())
+            .transpose()
+            .map_err(vm::fault)?;
+        let image = if vm_ref.is_some() {
+            vm_ref.as_ref()
+        } else if s.memory || s.environment == "base" {
             member.images.get(profile)
         } else {
             member.catalog.get(&s.environment)
@@ -67,7 +77,7 @@ impl Unified {
                 Ok(())
             };
         };
-        let pids = if s.memory {
+        let pids = if s.memory || s.vm() {
             256
         } else {
             runtime.max_resources.pids
