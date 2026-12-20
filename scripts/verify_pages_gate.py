@@ -17,11 +17,40 @@ class Pending(GateError):
 
 def pages(endpoint):
     separator = "&" if "?" in endpoint else "?"
+    # Jobs include every step. A full acceptance run can exceed GitHub's
+    # response budget at 100 jobs per page, even after a successful run.
+    jobs = endpoint.partition("?")[0].endswith("/jobs")
+    size = 50 if jobs else 100
     output = subprocess.check_output(
-        ["gh", "api", "--paginate", "--slurp", f"{endpoint}{separator}per_page=100"],
+        ["gh", "api", "--paginate", "--slurp", f"{endpoint}{separator}per_page={size}"],
         encoding="utf-8",
     )
-    return json.loads(output)
+    result = json.loads(output)
+    if jobs:
+        verify_job_pages(result)
+    return result
+
+
+def verify_job_pages(result):
+    """Require complete, non-overlapping evidence for one workflow attempt."""
+    if not isinstance(result, list) or not result:
+        raise GateError("Missing workflow job pages")
+    seen = set()
+    expected = None
+    for page in result:
+        if not isinstance(page, dict) or not isinstance(page.get("jobs"), list):
+            raise GateError("Invalid workflow job page")
+        count = page.get("total_count")
+        if type(count) is not int or count < 0 or (expected is not None and count != expected):
+            raise GateError("Invalid or inconsistent workflow job count")
+        expected = count
+        for job in page["jobs"]:
+            job_id = job.get("id") if isinstance(job, dict) else None
+            if type(job_id) is not int or job_id <= 0 or job_id in seen:
+                raise GateError("Invalid or duplicate workflow job ID")
+            seen.add(job_id)
+    if len(seen) != expected:
+        raise GateError(f"Expected {expected} workflow jobs, received {len(seen)}")
 
 
 def verify(repo, sha, get=pages):
