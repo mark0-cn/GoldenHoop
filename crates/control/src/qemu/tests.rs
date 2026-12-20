@@ -157,6 +157,44 @@ fn identity_is_pinned_across_plan_admission_and_cleanup() {
     assert!(Driver::new(r, false).warm(&request).is_err());
 }
 #[test]
+fn private_review_cannot_enter_the_public_catalog_or_warm_pool() {
+    let (_dir, r) = isolated();
+    let id = Uuid::new_v4();
+    r.begin(id, spec()).unwrap();
+    let mut row = r.record(id).unwrap();
+    row.image.phase = Phase::Review;
+    row.image.sha256 = Some("a".repeat(64));
+    row.pv_uid = Some(Uuid::new_v4());
+    let env = environment(id);
+    let mut req = CreateSandbox::new(CONSOLE, row.image.reference().unwrap());
+    let driver = Driver::new(r.clone(), false);
+    r.write(&row).unwrap();
+    assert!(r.selected(&env, true).is_err());
+    row.image.admin_only = true;
+    row.cleared = true;
+    r.write(&row).unwrap();
+    assert!(r.published(&env).is_err());
+    assert!(r.selected(&env, true).unwrap().admin_only);
+    assert!(r.selected(&env, false).is_err());
+    assert_eq!(Registry::staging_usage(&r.list().unwrap()), 0);
+    assert!(driver.validate(&req).is_err());
+    req.metadata
+        .insert(ADMIN_TRIAL.into(), Uuid::new_v4().to_string());
+    driver.validate(&req).unwrap();
+    assert!(driver.warm(&req).is_err());
+    row.image.spec.managed = true;
+    r.write(&row).unwrap();
+    assert!(r.selected(&env, true).is_err());
+    row.image.spec.managed = false;
+    row.image.admin_only = false;
+    row.image.phase = Phase::Published;
+    r.write(&row).unwrap();
+    assert!(driver.validate(&req).is_err());
+    req.metadata.clear();
+    driver.validate(&req).unwrap();
+}
+
+#[test]
 fn profile_cannot_promote_a_console_disk_to_an_agent() {
     let (_dir, r) = isolated();
     let id = Uuid::new_v4();

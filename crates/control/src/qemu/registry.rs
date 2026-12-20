@@ -272,14 +272,25 @@ impl Registry {
         let image = self
             .record(version(environment).ok_or_else(missing)?)?
             .image;
-        if !matches!(image.phase, Phase::Published | Phase::Retired) {
+        if !image.selectable(true) && image.phase != Phase::Retired {
             return Err(missing());
         }
         Ok(image)
     }
     pub fn published(&self, environment: &str) -> Result<Image> {
+        self.selected(environment, false)
+    }
+    /// Only a verified installation administrator may opt into the private
+    /// review path. Prewarming and ordinary API requests use published().
+    pub fn selected(&self, environment: &str, administrator: bool) -> Result<Image> {
         let r = self.record(version(environment).ok_or_else(missing)?)?;
-        if r.image.phase != Phase::Published || r.pv_uid.is_none() {
+        if !administrator && r.image.admin_only {
+            return Err(missing());
+        }
+        if !r.image.selectable(administrator)
+            || r.pv_uid.is_none()
+            || (r.image.admin_only && (!r.cleared || r.trial_uid.is_some()))
+        {
             return Err(conflict("QEMU template has not been published"));
         }
         Ok(r.image)
@@ -325,6 +336,7 @@ impl Registry {
             id,
             spec,
             phase: Phase::Uploading,
+            admin_only: false,
             created_at: Utc::now(),
             received: 0,
             virtual_bytes: None,

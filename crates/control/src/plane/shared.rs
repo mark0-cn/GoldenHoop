@@ -120,7 +120,7 @@ pub(crate) async fn router(
         settings.public_ip,
         vault.clone(),
     )?);
-    let api = api.layer(axum::Extension(goldenhoop_control::api::SharedControl));
+    let mut api = api.layer(axum::Extension(goldenhoop_control::api::SharedControl));
     let mut control_auth = HeaderValue::from_str(&format!("Bearer {token}"))?;
     control_auth.set_sensitive(true);
     let mut member = Member {
@@ -173,6 +173,9 @@ pub(crate) async fn router(
             .profiles
             .extend([CONSOLE.to_string(), MANAGED.to_string()]);
         registry.resume()?;
+        // External admission gets the published catalog only. The in-process
+        // member above is separately fenced by workspace owner and lease.
+        api = api.layer(axum::Extension(registry.clone()));
     }
     let group = Unified {
         id,
@@ -1055,6 +1058,77 @@ mod tests {
         );
     }
 
+    async fn private_disk_scope(
+        api: &Router,
+        store: &Store,
+        profile: &RuntimeProfile,
+        member: &str,
+        admin: &str,
+    ) {
+        let logical = Uuid::new_v4();
+        let lease = Uuid::new_v4();
+        let env = qemu::environment(Uuid::new_v4());
+        let mut vm = profile.clone();
+        vm.id = qemu::CONSOLE.into();
+        vm.isolation = Isolation::Qemu;
+        let mut req = CreateSandbox::new(qemu::CONSOLE, format!("{env}@sha256:{}", "a".repeat(64)));
+        req.metadata
+            .insert(qemu::ADMIN_TRIAL.into(), logical.to_string());
+        let admission = format!("dev-{logical}-{lease}");
+        let pool = store.development_catalog().unwrap();
+        let record =
+            json!({"id":logical,"lease":lease,"settings":{"environment":env,"temporary":true}});
+        sqlx::query("INSERT INTO workspaces(id,owner,name,record) VALUES($1,$2,'review',$3)")
+            .bind(logical.to_string())
+            .bind(Uuid::new_v4().to_string())
+            .bind(record.to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+        // A valid-looking label from a different project or a stale lease cannot authorize a run.
+        assert_eq!(
+            store
+                .admit_sandbox(&vm, &req, &admission)
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::Forbidden
+        );
+        sqlx::query("UPDATE workspaces SET owner=$1 WHERE id=$2")
+            .bind(store.installation_id().to_string())
+            .bind(logical.to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            store
+                .admit_sandbox(&vm, &req, &Uuid::new_v4().to_string())
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::Forbidden
+        );
+        let (created, fresh) = store.admit_sandbox(&vm, &req, &admission).await.unwrap();
+        assert!(fresh);
+        assert!(!store.admit_sandbox(&vm, &req, &admission).await.unwrap().1);
+        let sid = created.sandbox.id;
+        assert!(store.private_review(sid).await.unwrap());
+        let path = format!("/v1/sandboxes/{sid}");
+        assert_eq!(
+            call(api, member, Method::GET, &path, Value::Null).await.0,
+            FORBIDDEN
+        );
+        assert_eq!(
+            call(api, admin, Method::GET, &path, Value::Null).await.0,
+            StatusCode::OK
+        );
+        for path in ["/v1/sandboxes", "/v1/sandbox-overview"] {
+            let (s, page) = call(api, member, Method::GET, path, Value::Null).await;
+            assert_eq!(s, StatusCode::OK);
+            assert!(!page.to_string().contains(&sid.to_string()));
+        }
+    }
+
     #[tokio::test]
     #[ignore = "requires a disposable PostgreSQL database"]
     async fn single_authority_roundtrip() {
@@ -1341,6 +1415,30 @@ mod tests {
         assert_eq!(effective["revision"], 1);
         assert_eq!(effective["added"], json!(["packages.example.org"]));
         assert_eq!(effective["removed"], json!(["pypi.org"]));
+        let key = store
+            .issue_api_key(
+                &CreateApiKey {
+                    permissions: [
+                        KeyPermission::Read,
+                        KeyPermission::Write,
+                        KeyPermission::Execute,
+                    ]
+                    .into(),
+                    resources: KeyResources::All,
+                    expires_at: chrono::Utc::now() + chrono::Duration::minutes(15),
+                },
+                Uuid::new_v4(),
+            )
+            .await
+            .unwrap();
+        private_disk_scope(
+            &api,
+            &store,
+            &reg("kubernetes-gvisor", Isolation::Gvisor).profiles[0],
+            &key.token,
+            &admin,
+        )
+        .await;
         store.close().await;
         node.close().await;
         kube.close().await;

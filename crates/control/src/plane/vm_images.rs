@@ -78,6 +78,10 @@ async fn handle(vm: &Registry, req: Request<Body>, parts: &[&str]) -> Result<Res
             return Ok(Json(json!({"sha256":p.sha256,"bytes":p.size_bytes})).into_response());
         }
         (Method::POST, ["verify"]) => vm.verify(id)?,
+        (Method::POST, ["admin-review"]) => {
+            let review: Review = body(req).await?;
+            vm.admin_review(id, &review.sha256).await?
+        }
         (Method::POST, [action @ ("publish" | "retire")]) => {
             let review: Review = body(req).await?;
             vm.publish(id, &review.sha256, *action == "retire").await?

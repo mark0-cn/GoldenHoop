@@ -163,6 +163,12 @@ goldenhoop qemu inspect ./system.qcow2
 
 Inspection reads the local file and reports the format, length, virtual capacity and SHA-256 digest. It sends no network requests. A separate boot test is required. Match the original firmware and disk controller. Use VirtIO only if the guest already contains the corresponding driver.
 
+### Review a disk before sharing
+
+For a **display-only** disk that passed verification, select **Administrator review** and confirm its digest. Use **Create review desktop** or select the restricted entry in the template library. Only the installation administrator can launch temporary, offline review copies. Warm pools, retained machines and agent delegation cannot use the review disk. Staged upload parts are released while the verified base stays intact.
+
+Check automatic sign-in, installed software, licensing, personal data and credentials. Changes in the review layer cannot sanitize the base image. If necessary, retire it and import a sanitized source. Choose **Publish to members** only when sharing has been approved. Existing private sessions remain restricted.
+
 ### Sharing a disk across users
 
 Import a system disk once and reuse the published version. In temporary mode KubeVirt mounts the same read-only backing volume and gives each VM its own copy-on-write layer. Writes stay private to that VM. Collection removes the layer. Managed guests can save project files separately. Whole-machine retention requires a storage class capable of cloning and keeps a dedicated volume.

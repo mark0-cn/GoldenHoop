@@ -203,7 +203,9 @@ impl Store {
             && let KeyResources::Sandboxes(ids) = &key.resources
         {
             for id in ids {
-                let crate::DbFlag(exists) = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sandboxes s WHERE s.id=$1 AND NOT EXISTS(SELECT 1 FROM sandbox_pool_slots p WHERE p.sandbox_id=s.id AND p.claimed_at IS NULL))")
+                let crate::DbFlag(exists) = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sandboxes s WHERE s.id=$1
+                    AND NOT EXISTS(SELECT 1 FROM sandbox_pool_slots p WHERE p.sandbox_id=s.id AND p.claimed_at IS NULL)
+                    AND NOT EXISTS(SELECT 1 FROM meta m WHERE m.key='private-review-v1.' || s.id))")
                         .bind(id.to_string())
                         .fetch_one(&mut *tx)
                         .await

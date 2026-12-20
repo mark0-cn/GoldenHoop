@@ -358,7 +358,7 @@ export async function launchForm(ctx,preset="develop",initial={}){
     displayHelp.textContent=viewer?"可先连接桌面查看开机过程。没有客体服务时，系统是否已启动需要在桌面中确认。":vm?"客体服务响应后才可使用终端。桌面分辨率由虚拟机管理。":native?"可以休眠并恢复已打开的程序。":item?.desktop?
       "桌面在当前环境中运行，共用相同的文件和资源。":"该环境尚无配套桌面镜像。需要桌面时请选择支持的环境或图形桌面预设。";
     const tools=recipes.find(([k])=>k===item?.name)?.[1]||"Shell · 常用命令";
-    environmentNote.textContent=vm?[item.os==="windows"?"Windows":"Linux","QEMU",viewer?"仅桌面":"支持 Guest Agent"].join(" · "):native?"Linux · XFCE":tools;
+    environmentNote.textContent=vm?[item.os==="windows"?"Windows":"Linux","QEMU",item.admin_only?"仅管理员 · 离线试用":viewer?"仅桌面":"支持 Guest Agent"].join(" · "):native?"Linux · XFCE":tools;
     const net=network.input.value;
     netTip.textContent=viewer?"此镜像不接入网络。":vm&&net!=="offline"?"联网仅适用于终端内使用代理的程序。":native?"可休眠桌面使用独立的网络策略。":!catalog.can_network?"当前密钥无联网管理权限。":
       net==="offline"?"只在沙箱内运行。安装依赖可选默认白名单。":net==="allowlist"?
@@ -382,7 +382,7 @@ export async function launchForm(ctx,preset="develop",initial={}){
       "保存并停止会保留项目和缓存。到期前请保存，未保存的更改会丢失。":"停止或到期后，临时文件将被删除。";
     replicas.label.hidden=replicas.input.disabled=project.kind.value!=="empty";
     const quantity=replicas.input.disabled?1:Math.max(1,replicas.input.valueAsNumber||1);
-    warm.label.hidden=warm.input.disabled=mode==="machine"||!catalog.prewarm||native&&(idle.input.value!=="0"||retention.input.value!=="0");
+    warm.label.hidden=warm.input.disabled=item?.admin_only||mode==="machine"||!catalog.prewarm||native&&(idle.input.value!=="0"||retention.input.value!=="0");
     const pool=warm.input.checked&&!warm.input.disabled;
     const limit=available&&!pool&&(available.sandboxes<quantity||available.memory_bytes<quantity*Number(memory.input.value)*2**30||available.cpu_millis<quantity*Number(cpu.input.value)*1000||
       Number.isFinite(available.pids)&&available.pids<quantity*(caps?.pids||0));

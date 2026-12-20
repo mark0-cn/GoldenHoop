@@ -169,7 +169,7 @@ impl Registry {
         let mut counts = HashMap::new();
         let sources: HashMap<String, Uuid> = images
             .iter()
-            .filter(|im| matches!(im.phase, Phase::Published | Phase::Retired))
+            .filter(|im| im.selectable(true) || im.phase == Phase::Retired)
             .map(|im| Ok((im.reference()?, im.id)))
             .collect::<Result<_>>()?;
         for entry in std::fs::read_dir(self.root()).map_err(io)? {
@@ -374,7 +374,14 @@ impl Driver {
     }
     pub fn validate(&self, r: &CreateSandbox) -> Result<Image> {
         let (env, _) = r.image.split_once('@').ok_or_else(missing)?;
-        let image = self.registry.published(env)?;
+        let review = r.metadata.contains_key(ADMIN_TRIAL);
+        let image = self.registry.selected(env, review)?;
+        if image.admin_only != review
+            || (review
+                && (r.metadata.len() != 1 || r.metadata[ADMIN_TRIAL].parse::<Uuid>().is_err()))
+        {
+            return Err(invalid("Invalid private review binding"));
+        }
         if r.profile != self.profile()
             || image.profile() != self.profile()
             || image.reference()? != r.image
@@ -389,7 +396,7 @@ impl Driver {
             || r.resources.pids != 256
             || r.metadata
                 .keys()
-                .any(|k| k.starts_with("goldenhoop.qemu.") && k != DISK)
+                .any(|k| k.starts_with("goldenhoop.qemu.") && k != DISK && k != ADMIN_TRIAL)
         {
             return Err(invalid(
                 "Use a published QEMU version, whole CPU cores and an isolated disk",
@@ -399,8 +406,8 @@ impl Driver {
     }
     pub fn warm(&self, r: &CreateSandbox) -> Result<()> {
         self.validate(r)?;
-        if r.metadata.contains_key(DISK) {
-            return Err(invalid("Retained systems cannot join a warm pool"));
+        if r.metadata.contains_key(DISK) || r.metadata.contains_key(ADMIN_TRIAL) {
+            return Err(invalid("Retained or review disks cannot join a warm pool"));
         }
         Ok(())
     }

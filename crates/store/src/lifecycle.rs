@@ -58,6 +58,68 @@ pub(super) async fn insert_sandbox(
     insert_sandbox_record(tx, id, request, now, expires_at, charge).await
 }
 
+// A request-supplied label is not an authorization. Require the installation
+// owner's unbound workspace, its current lease, and this transaction's newly
+// reserved root submission. Pool slots and batches cannot supply that proof.
+async fn validate_private_review(
+    tx: &mut crate::MetadataTx<'_>,
+    id: Uuid,
+    request: &CreateSandbox,
+) -> Result<(), ApiError> {
+    use goldenhoop_protocol::qemu;
+    let Some(logical) = request.metadata.get(qemu::ADMIN_TRIAL) else {
+        return Ok(());
+    };
+    let denied = || {
+        ApiError::new(
+            ErrorCode::Forbidden,
+            "Administrator workspace required for this disk",
+        )
+    };
+    if request.profile != qemu::CONSOLE
+        || request.metadata.len() != 1
+        || logical.parse::<Uuid>().is_err()
+        || request.network != NetworkPolicy::default()
+    {
+        return Err(denied());
+    }
+    let (env, digest) = request.image.split_once("@sha256:").ok_or_else(denied)?;
+    if qemu::version(env).is_none() || !qemu::digest(digest) {
+        return Err(denied());
+    }
+    let binding: Option<(String, String)> = sqlx::query_as(
+        "SELECT w.record,i.client_key FROM workspaces w
+         JOIN idempotency i ON i.resource_id=$1 AND i.scope='sandboxes:create'
+         WHERE w.id=$2 AND w.sandbox IS NULL
+         AND w.owner=(SELECT CAST(installation_id AS TEXT) FROM metadata WHERE singleton)",
+    )
+    .bind(id.to_string())
+    .bind(logical)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db)?;
+    let (data, key) = binding.ok_or_else(denied)?;
+    let record: serde_json::Value = decode(&data)?;
+    let lease = record["lease"]
+        .as_str()
+        .and_then(|v| v.parse::<Uuid>().ok())
+        .ok_or_else(denied)?;
+    if key != format!("dev-{logical}-{lease}")
+        || record["id"].as_str() != Some(logical.as_str())
+        || record["settings"]["environment"] != env
+        || record["settings"]["temporary"] != true
+    {
+        return Err(denied());
+    }
+    sqlx::query("INSERT INTO meta(key,value) VALUES($1,$2)")
+        .bind(format!("private-review-v1.{id}"))
+        .bind(logical)
+        .execute(&mut **tx)
+        .await
+        .map_err(db)?;
+    Ok(())
+}
+
 pub(super) async fn insert_sandbox_record(
     tx: &mut crate::MetadataTx<'_>,
     id: Uuid,
@@ -66,6 +128,7 @@ pub(super) async fn insert_sandbox_record(
     expires_at: DateTime<Utc>,
     charge: &ResourceLimits,
 ) -> Result<SandboxCreated, ApiError> {
+    validate_private_review(tx, id, request).await?;
     let created = pending_sandbox(id, request, now, expires_at);
     let SandboxCreated { sandbox, operation } = &created;
     sqlx::query("INSERT INTO sandboxes(id,desired,state,cleanup,payload,request,cpu_millis,memory_bytes,pids,create_operation) VALUES($1,'running','pending','pending',$2,$3,$4,$5,$6,$7)")
@@ -246,6 +309,17 @@ impl Store {
         super::isolated::insert_scope(&mut tx, id, None, request).await?;
         tx.commit().await.map_err(db)?;
         Ok((created, true))
+    }
+
+    /// Resolve the private review marker written atomically with a sandbox.
+    /// Only bootstrap callers can use such a desktop, even after publication.
+    pub async fn private_review(&self, id: Uuid) -> Result<bool, ApiError> {
+        let flag: Option<String> = sqlx::query_scalar("SELECT value FROM meta WHERE key=$1")
+            .bind(format!("private-review-v1.{id}"))
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(db)?;
+        Ok(flag.is_some())
     }
 
     pub async fn list_sandboxes(

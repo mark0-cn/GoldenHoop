@@ -44,7 +44,7 @@ pub(super) async fn list(
     }
     Ok(Json(
         app.store
-            .desktop_page(query.after, query.limit.unwrap_or(30))
+            .visible_desktops(query.after, query.limit.unwrap_or(30), p.key.is_none())
             .await?,
     ))
 }
