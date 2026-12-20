@@ -1,12 +1,13 @@
 """Only evidence for the merged PR can authorize deployment."""
 
+import json
 import sys
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from verify_pages_gate import GateError, Pending, verify
+from verify_pages_gate import GateError, Pending, pages, verify
 
 
 class PagesGateTest(unittest.TestCase):
@@ -40,6 +41,34 @@ class PagesGateTest(unittest.TestCase):
 
     def test_successful_gate_for_merged_pr(self):
         self.assertIn("PR #42", self.check())
+
+    def test_gate_on_second_page_of_a_large_attempt(self):
+        jobs = [{"id": i, "name": f"check-{i}"} for i in range(1, 85)]
+        jobs.append(dict(self.job, id=85))
+        results = [
+            [[self.pr]],
+            [{"workflow_runs": self.runs}],
+            [{"total_count": 85, "jobs": jobs[:50]}, {"total_count": 85, "jobs": jobs[50:]}],
+        ]
+        with patch("verify_pages_gate.subprocess.check_output", side_effect=map(json.dumps, results)) as command:
+            self.assertIn("PR #42", verify("owner/repo", "merged"))
+        self.assertEqual(command.call_args.args[0], [
+            "gh", "api", "--paginate", "--slurp",
+            "repos/owner/repo/actions/runs/107/attempts/2/jobs?per_page=50",
+        ])
+        self.assertIn("&per_page=100", command.call_args_list[1].args[0][-1])
+
+    def test_partial_or_overlapping_attempt_cannot_authorize_pages(self):
+        first = {"total_count": 2, "jobs": [dict(self.job, id=1)]}
+        for response in (
+            [], [first], [first, first],
+            [first, {"total_count": 3, "jobs": [{"id": 2}]}],
+            [first, {"total_count": 2, "jobs": [{}]}],
+        ):
+            with self.subTest(response=response), patch(
+                "verify_pages_gate.subprocess.check_output", return_value=json.dumps(response)
+            ), self.assertRaises(GateError):
+                pages("repos/owner/repo/actions/runs/107/attempts/2/jobs")
 
     def test_direct_push_or_wrong_merge(self):
         self.pulls = []
