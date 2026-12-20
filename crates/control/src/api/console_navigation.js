@@ -42,9 +42,9 @@ export function decorate() {
 
 const titles={sandboxes:"沙箱",workspaces:"桌面",projects:"开发工作区",files:"存储",archives:"项目归档",snapshots:"恢复点",volumes:"持久卷",
   overview:"运行概览",jobs:"任务中心",evaluation:"Agent 评测",templates:"模板库",skill:"Agent 接入",keys:"API 密钥",
-  cluster:"集群与节点",pools:"预热池",audit:"审计日志",settings:"实例设置",images:"镜像管理",connections:"服务凭据",network:"联网策略",client:"偏好设置",sandbox:"沙箱详情"};
-const admin=["overview","cluster","pools","images","network","connections","audit","settings"];
-export function navigation(route,capabilities,health) {
+  users:"账号管理",cluster:"集群与节点",pools:"预热池",audit:"审计日志",settings:"实例设置",images:"镜像管理",connections:"服务凭据",network:"联网策略",client:"偏好设置",sandbox:"沙箱详情"};
+const admin=["overview","users","cluster","pools","images","network","connections","audit","settings"];
+export function navigation(route,capabilities,health,emailLogin=false) {
   const isAdmin=capabilities?.administrator===true;
   const main=route.split("/")[0];
   const old=!health.shared_control;
@@ -61,6 +61,7 @@ export function navigation(route,capabilities,health) {
   const sections=document.getElementById("sections");
   const menu=document.getElementById("navigation");
   menu.querySelector("#adminNav").hidden=!isAdmin;
+  for(const item of menu.querySelectorAll("a[href='#jobs'],a[href='#skill'],.nav-group:nth-of-type(2)")) item.hidden=!!capabilities?.personal;
   for(const link of menu.querySelectorAll("a")) {
     if(link.hash==="#"+side)link.setAttribute("aria-current","page");
     else link.removeAttribute("aria-current");
@@ -68,11 +69,13 @@ export function navigation(route,capabilities,health) {
   const heading=document.getElementById("heading");
   heading.textContent=titles[name];
   const sectionsList=tabs.filter(k=>{
+    if(k==="users")return isAdmin&&emailLogin;
+    if(k==="snapshots"&&capabilities?.personal)return false;
     if(k==="connections"||k==="network")return !old;
     if(k==="projects")return old;
     if(k==="keys")return isAdmin;
     if(k==="volumes")return capabilities?.actions?.some(a=>a.id==="volume"&&a.authorized&&a.profiles.length);
-    if(k==="archives")return !old&&capabilities?.global_access;
+    if(k==="archives")return !old&&(capabilities?.global_access||capabilities?.personal);
     if(k==="images")return !old;
     return true;
   });
@@ -85,7 +88,9 @@ export function navigation(route,capabilities,health) {
     if(k===name)a.setAttribute("aria-current","page");
     sections.append(a);
   }
-  const blocked=capabilities?.administrator===false&&!isAdmin&&(admin.includes(name)||name==="keys");
+  const blocked=(name==="users"&&(!emailLogin||!isAdmin))||
+    (capabilities?.administrator===false&&!isAdmin&&(admin.includes(name)||name==="keys"))||
+    (capabilities?.personal&&["jobs","evaluation","skill","snapshots","volumes"].includes(name));
   return {name,blocked};
 }
 

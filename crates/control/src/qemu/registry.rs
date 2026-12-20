@@ -69,9 +69,9 @@ pub(super) fn lock(path: &Path) -> Result<File> {
     try_lock(path, Duration::ZERO)
 }
 
-// Only registry initialization waits. Mutations retain immediate contention
-// errors and never block a Tokio worker behind a guest operation.
-fn try_lock(path: &Path, budget: Duration) -> Result<File> {
+// Only initialization and short off-thread capacity admissions wait. Never
+// block a Tokio worker behind a guest operation.
+pub(super) fn try_lock(path: &Path, budget: Duration) -> Result<File> {
     let file = File::options()
         .create(true)
         .truncate(false)

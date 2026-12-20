@@ -114,7 +114,12 @@ pub(crate) async fn router(
     if settings.installation != id || !settings.public_ip.is_private() || port < 1024 {
         return Err("control plane identity, address or port mismatch".into());
     }
-    let downloads = downloads(path, &settings.agent_clients)?;
+    let downloads = downloads(path, &settings.agent_clients)?.merge(accounts::routes(
+        store.clone(),
+        BearerAuth::new(token)?,
+        settings.public_ip,
+        vault.clone(),
+    )?);
     let api = api.layer(axum::Extension(goldenhoop_control::api::SharedControl));
     let mut control_auth = HeaderValue::from_str(&format!("Bearer {token}"))?;
     control_auth.set_sensitive(true);
@@ -316,6 +321,7 @@ impl Unified {
         }
         let controller = agent_path.then(|| self.clone());
         let mut paired = false;
+        let mut internal_project = false;
         if !self.authenticated(req.headers()) {
             paired = keys::bearer(req.headers()).is_some_and(|s| s.starts_with("gha_"));
             let secret = keys::bearer(req.headers()).ok_or(StatusCode::UNAUTHORIZED)?;
@@ -332,7 +338,26 @@ impl Unified {
             {
                 return Err(FORBIDDEN);
             }
-            if key.resources == goldenhoop_protocol::KeyResources::All {
+            if secret.starts_with("ghs_") {
+                let owner = accounts::owner(self.store()?, key.id).await?;
+                self.principal = Some(owner);
+                // Only these handlers consult the owner's logical workspaces.
+                // They construct their own requests to the in-process runtime.
+                // A client-supplied runtime request always uses its own scoped
+                // session, including commands, files, previews and viewer tickets.
+                if workbench
+                    || matches!(parts.as_slice(), ["v1", "dev-workspaces", ..])
+                    || (get && path == "/v1/capabilities")
+                {
+                    if !get
+                        && (!key.permissions.contains(&KeyPermission::Write)
+                            || !key.permissions.contains(&KeyPermission::Execute))
+                    {
+                        return Err(FORBIDDEN);
+                    }
+                    internal_project = true;
+                }
+            } else if key.resources == goldenhoop_protocol::KeyResources::All {
                 self.principal = Some(
                     self.store()?
                         .workspace_principal(key.id)
@@ -348,7 +373,9 @@ impl Unified {
             .ok_or(StatusCode::UNAUTHORIZED)?
             .clone();
         auth.set_sensitive(true);
-        self.members[0].authorization = auth;
+        if !internal_project {
+            self.members[0].authorization = auth;
+        }
         if rotate {
             if self.caller.is_some() || req.uri().query().is_some() {
                 return Err(FORBIDDEN);
@@ -599,6 +626,7 @@ mod tests {
             .header(header::AUTHORIZATION, format!("Bearer {token}"))
             .header(header::CONTENT_TYPE, "application/json")
             .header("idempotency-key", Uuid::new_v4().to_string())
+            .header("x-goldenhoop-console", "1")
             .body(Body::from(serde_json::to_vec(&body).unwrap()))
             .unwrap();
         let res = api.clone().oneshot(req).await.unwrap();
@@ -849,6 +877,184 @@ mod tests {
         );
     }
 
+    // The existing shared-control test runs against an isolated PostgreSQL
+    // installation. Use two independent accounts, not two grants of the same
+    // principal. A new session must keep workspace ownership after rotation.
+    async fn account_isolation(api: &Router, admin: &str) {
+        let email = "developer@example.test";
+        let create = |email: &str| json!({"email":email});
+        let (s, created) = call(
+            api,
+            admin,
+            Method::POST,
+            "/console/auth/create",
+            create(email),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        let id = created["user"]["id"].clone();
+        let login = json!({"email":email,"password":created["temporary_password"],"new_password":"a long fixture password"});
+        let (s, user) = call(api, "", Method::POST, "/console/auth/login", login).await;
+        assert_eq!(s, StatusCode::OK);
+        let first = user["session"].as_str().unwrap();
+        let project = json!({"name":"my-project","environment":"python","network":"offline"});
+        assert_eq!(
+            call(
+                api,
+                first,
+                Method::POST,
+                "/v1/dev-workspaces",
+                project.clone()
+            )
+            .await
+            .0,
+            FORBIDDEN
+        );
+        assert_eq!(
+            call(api, first, Method::GET, "/console/auth/admin", Value::Null)
+                .await
+                .0,
+            FORBIDDEN
+        );
+        assert_eq!(
+            call(
+                api,
+                admin,
+                Method::POST,
+                "/console/auth/update",
+                json!({"id":id,"role":"developer","enabled":true})
+            )
+            .await
+            .0,
+            StatusCode::OK
+        );
+        assert_eq!(
+            call(api, first, Method::GET, "/healthz", Value::Null)
+                .await
+                .0,
+            StatusCode::UNAUTHORIZED
+        );
+        let credentials = json!({"email":email,"password":"a long fixture password"});
+        let (s, user) = call(
+            api,
+            "",
+            Method::POST,
+            "/console/auth/login",
+            credentials.clone(),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        let token = user["session"].as_str().unwrap();
+        for path in [
+            "/v1/sandbox-inventory",
+            "/v1/sandboxes/catalog",
+            "/v1/profiles",
+            "/v1/capabilities",
+        ] {
+            assert_eq!(
+                call(api, token, Method::GET, path, Value::Null).await.0,
+                StatusCode::OK,
+                "{path}"
+            );
+        }
+        for path in [
+            "/v1/sandboxes",
+            "/v1/api-keys",
+            "/v1/overview",
+            "/v1/qemu/images",
+            "/console/auth/admin",
+        ] {
+            assert_eq!(
+                call(api, token, Method::GET, path, Value::Null).await.0,
+                FORBIDDEN,
+                "{path}"
+            );
+        }
+        let (_, access) = call(api, token, Method::GET, "/v1/capabilities", Value::Null).await;
+        assert_eq!(access["administrator"], false);
+        assert_eq!(access["global_access"], false);
+        assert!(
+            access["actions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|x| x["id"] == "sandbox_launch" && x["authorized"] == true)
+        );
+        let (s, created) = call(api, token, Method::POST, "/v1/dev-workspaces", project).await;
+        assert_eq!(s, StatusCode::CREATED);
+        let pid = created["id"].as_str().unwrap();
+        let (_, other) = call(
+            api,
+            admin,
+            Method::POST,
+            "/console/auth/create",
+            create("other@example.test"),
+        )
+        .await;
+        let (_,second)=call(api,"",Method::POST,"/console/auth/login",json!({"email":"other@example.test","password":other["temporary_password"],"new_password":"a second long fixture password"})).await;
+        let viewer = second["session"].as_str().unwrap();
+        let (s, empty) = call(
+            api,
+            viewer,
+            Method::GET,
+            "/v1/sandbox-inventory",
+            Value::Null,
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(empty["items"], json!([]));
+        assert_eq!(
+            call(
+                api,
+                viewer,
+                Method::GET,
+                &format!("/v1/sandboxes/{pid}/binding"),
+                Value::Null
+            )
+            .await
+            .0,
+            StatusCode::NOT_FOUND
+        );
+        let (_, new) = call(api, "", Method::POST, "/console/auth/login", credentials).await;
+        let renewed = new["session"].as_str().unwrap();
+        let (s, list) = call(
+            api,
+            renewed,
+            Method::GET,
+            "/v1/sandbox-inventory",
+            Value::Null,
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(list["items"][0]["binding"]["id"], pid);
+        assert_eq!(
+            call(
+                api,
+                admin,
+                Method::POST,
+                "/console/auth/update",
+                json!({"id":id,"role":"viewer","enabled":false})
+            )
+            .await
+            .0,
+            StatusCode::OK
+        );
+        for session in [token, renewed] {
+            assert_eq!(
+                call(api, session, Method::GET, "/healthz", Value::Null)
+                    .await
+                    .0,
+                StatusCode::UNAUTHORIZED
+            );
+        }
+        assert_eq!(
+            call(api, viewer, Method::POST, "/console/auth/logout", json!({}))
+                .await
+                .0,
+            StatusCode::OK
+        );
+    }
+
     #[tokio::test]
     #[ignore = "requires a disposable PostgreSQL database"]
     async fn single_authority_roundtrip() {
@@ -913,6 +1119,7 @@ mod tests {
         assert_eq!(health["shared_control"], true);
         assert_eq!(health["instances"].as_array().unwrap().len(), 1);
         assert_eq!(health["profiles_ready"].as_array().unwrap().len(), 2);
+        account_isolation(&api, &admin).await;
         for path in [
             "/v1/overview",
             "/v1/capabilities",

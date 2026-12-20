@@ -174,7 +174,7 @@ impl Unified {
                 options.push(json!({"name":goldenhoop_protocol::qemu::environment(image.id),"title":image.spec.name,"os":image.spec.os,
                     "profile":image.profile(),"image":image.reference().map_err(vm::fault)?,"qemu":true,"managed":managed,
                     "ready":ready(image.profile()).is_some(),"desktop":true,"hibernate":false,"online_resize":false,
-                    "machine":registry.clones_enabled(),"commands":managed,"files":managed,"network":managed}));
+                    "machine":registry.clones_enabled(),"virtual_bytes":image.virtual_bytes,"temporary_disk":"copy_on_write","commands":managed,"files":managed,"network":managed}));
             }
         }
         Ok(Json(json!({"environments":options,"can_create":self.dev_permit(true,Network::Offline).is_ok(),
@@ -506,6 +506,7 @@ impl Unified {
         let owner = self.dev_actor();
         if req.method() == Method::GET
             && parts == ["v1", "sandbox-inventory"]
+            && self.principal.is_none()
             && let Some(key) = &self.caller
             && key.permissions.contains(&KeyPermission::Read)
             && let KeyResources::Sandboxes(ids) = &key.resources
@@ -516,6 +517,7 @@ impl Unified {
         }
         if req.method() == Method::GET
             && let ["v1", "sandboxes", id, "binding"] = parts
+            && self.principal.is_none()
             && let Some(k) = self.caller.as_ref()
             && let KeyResources::Sandboxes(ids) = &k.resources
         {

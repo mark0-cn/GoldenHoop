@@ -36,7 +36,7 @@ async fn handle(vm: &Registry, req: Request<Body>, parts: &[&str]) -> Result<Res
         return Ok(Json(json!({"items":items,"upload_enabled":vm.uploads_enabled(),
           "clones":vm.clones_enabled(),"max_bytes":vm.max_size(),"max_disk_bytes":vm.max_disk_size(),
           "max_staging_bytes":vm.max_staging_size(),"remaining_staging_bytes":free_staging,
-          "windows_profile":windows,"local_budget_bytes":local,"part_bytes":qemu::PART,"problem":problem})).into_response());
+          "windows_profile":windows,"local_budget_bytes":local,"private_layers":vm.layer_counts(&items)?,"part_bytes":qemu::PART,"problem":problem})).into_response());
     }
     let ["images", raw, rest @ ..] = parts else {
         return Err(bad());

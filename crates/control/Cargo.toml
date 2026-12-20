@@ -50,6 +50,8 @@ hyper = { version = "1.13", features = ["client", "server", "http1"] }
 hyper-util = { version = "0.1.21", features = ["tokio"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+argon2 = { version = "0.6", features = ["zeroize"] }
+lettre = { version = "0.11.26", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls", "aws-lc-rs", "webpki-roots"] }
 ipnet = { workspace = true, features = ["serde"] }
 libc.workspace = true
 sqlx.workspace = true
@@ -58,6 +60,8 @@ goldenhoop-images.workspace = true
 goldenhoop-kubernetes = { workspace = true, optional = true, features = ["runtime", "node-firecracker"] }
 
 [dev-dependencies]
+argon2 = { version = "0.6", features = ["zeroize"] }
+lettre = { version = "0.11.26", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls", "aws-lc-rs", "webpki-roots"] }
 ipnet = { workspace = true, features = ["serde"] }
 sqlx.workspace = true
 tempfile.workspace = true

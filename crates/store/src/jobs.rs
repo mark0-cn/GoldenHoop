@@ -124,7 +124,8 @@ async fn permitted(tx: &mut Tx<'_>, actor: Option<Uuid>, sandbox: Uuid) -> Resul
         .await
         .map_err(db)?;
     let Some(raw) = row else { return Ok(false) };
-    let key: ApiKey = decode(&raw)?;
+    let mut key: ApiKey = decode(&raw)?;
+    crate::security::browser_scope(tx, &mut key).await?;
     Ok(key.revoked_at.is_none()
         && key.expires_at > Utc::now()
         && key.resources.permits(sandbox)

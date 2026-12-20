@@ -234,7 +234,7 @@ function projectSource(ctx,onDetected) {
 export async function launchForm(ctx,preset="develop",initial={}){
   const {button,panels,notice,check,environmentNames,request}=ctx;
   const current=panels.guard();
-  const [catalog,quota]=await Promise.all([request("v1/sandboxes/catalog"),request("v1/quota").catch(()=>null)]);
+  const [catalog,quota]=await Promise.all([request("v1/sandboxes/catalog"),ctx.access?.personal?null:request("v1/quota").catch(()=>null)]);
   if(!current())return;
   check(catalog.can_create,"此令牌没有创建沙箱的权限。");
   const options=catalog.environments;
@@ -374,11 +374,11 @@ export async function launchForm(ctx,preset="develop",initial={}){
     if(space.input.selectedOptions[0]?.disabled)space.input.value="auto";
     const caps=native?catalog.desktop_limits:catalog.command_limits;
     if(!native)memory.input.max=String(Math.min(16,(caps?.memory_bytes||16*2**30)/2**30));
-    resourceHint.textContent=vm?"分配整核 CPU 和独立系统盘，虚拟机还需占用额外的节点内存。":(native?"释放计算资源请先休眠。":"目录数据占用沙箱内存，可用容量受内存上限约束。")+
+    resourceHint.textContent=vm?(persistence.input.value==="machine"?"每个项目单独保留一份系统盘。":"共用只读基础盘，每台只保存自己的改动。")+(item?.virtual_bytes?"单台虚拟容量 "+bytes(item.virtual_bytes)+"，实际占用随写入增长。":""):(native?"释放计算资源请先休眠。":"目录数据占用沙箱内存，可用容量受内存上限约束。")+
       (caps?.pids?"此环境固定最多 "+(native?Math.min(256,caps.pids):caps.pids)+" 个进程。":"");
     const mode=persistence.input.value;
     const available=quota?.available;
-    const message=mode==="machine"?"停止后保留独立的系统盘，继续占用存储。请在关机前保存已打开的文件。":vm&&mode==="files"?"保存项目目录。系统盘的其他更改在释放后丢弃。":native?"到期前请主动休眠，或设置空闲休眠。":mode==="files"?
+    const message=mode==="machine"?"停止后保留独立的系统盘，继续占用存储。请在关机前保存已打开的文件。":vm&&mode==="files"?"保存项目目录。系统盘的其他更改在释放后丢弃。":vm?"终止或到期会删除本机的改动，不影响基础盘或其他人的桌面。":native?"到期前请主动休眠，或设置空闲休眠。":mode==="files"?
       "保存并停止会保留项目和缓存。到期前请保存，未保存的更改会丢失。":"停止或到期后，临时文件将被删除。";
     replicas.label.hidden=replicas.input.disabled=project.kind.value!=="empty";
     const quantity=replicas.input.disabled?1:Math.max(1,replicas.input.valueAsNumber||1);
