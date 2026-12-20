@@ -327,7 +327,17 @@ async fn scheduler_retries_preserve_uid_and_missing_api_is_not_cleanup() {
         reopened.inspect(&handle).await.unwrap().state,
         ObservedState::Running
     );
+    assert!(!reopened.confirmed_shutdown(&handle).await.unwrap());
+    current.lock().unwrap().as_mut().unwrap()["status"]["phase"] = json!("Failed");
+    assert!(!reopened.confirmed_shutdown(&handle).await.unwrap());
+    current.lock().unwrap().as_mut().unwrap()["status"]["phase"] = json!("Succeeded");
+    assert!(reopened.confirmed_shutdown(&handle).await.unwrap());
+    current.lock().unwrap().as_mut().unwrap()["metadata"]["deletionTimestamp"] =
+        json!("2026-02-01T00:00:00Z");
+    assert!(!reopened.confirmed_shutdown(&handle).await.unwrap());
+    current.lock().unwrap().as_mut().unwrap()["metadata"]["deletionTimestamp"] = Value::Null;
     current.lock().unwrap().as_mut().unwrap()["metadata"]["uid"] = json!(Uuid::new_v4());
+    assert!(reopened.confirmed_shutdown(&handle).await.is_err());
     assert!(reopened.remove(&handle).await.is_err());
     current.lock().unwrap().as_mut().unwrap()["metadata"]["uid"] = json!(run_uid);
     uncertain.store(true, std::sync::atomic::Ordering::SeqCst);

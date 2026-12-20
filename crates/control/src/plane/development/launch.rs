@@ -6,6 +6,20 @@ use goldenhoop_protocol::{
 
 use goldenhoop_protocol::SandboxAction as Action;
 
+fn completed_stop(w: &Workspace, current: &SandboxBinding, action: &Action) -> bool {
+    w.settings.vm()
+        && w.generation == action.generation
+        && current.generation == action.generation
+        && current.sandbox_id.is_none()
+        && w.sandbox.is_some()
+        && w.sandbox == action.sandbox_id
+        && (w.settings.machine && current.state == "stopped" && action.action == "close"
+            || w.settings.temporary
+                && current.state == "terminated"
+                && action.action == "terminate"
+                && action.discard_unsaved)
+}
+
 impl Workspace {
     pub(super) fn binding(&self, state: &str) -> SandboxBinding {
         SandboxBinding {
@@ -360,7 +374,13 @@ impl Unified {
     ) -> Result<Response, Fault> {
         self.dev_permit(true, w.settings.network)?;
         let current = self.resolve_binding(hub, &w).await?;
-        if current.generation != change.generation || current.sandbox_id != change.sandbox_id {
+        // A lost HTTP response can outlive the physical VM. Accept the original
+        // stop request only for the exact just-collected incarnation. File saves
+        // and later generations must never be inferred from runtime cleanup.
+        let ended = completed_stop(&w, &current, &change);
+        if current.generation != change.generation
+            || (current.sandbox_id != change.sandbox_id && !ended)
+        {
             return Err(Fault::conflict(
                 "Sandbox generation changed. Refresh before acting",
             ));
@@ -376,6 +396,13 @@ impl Unified {
             hub.disconnect(expired);
             w.released();
             hub.update(&w).await?;
+        }
+        if ended {
+            if w.settings.temporary {
+                hub.remove(&w).await?;
+                return Ok(StatusCode::NO_CONTENT.into_response());
+            }
+            return Ok(Json(self.resolve_binding(hub, &w).await?).into_response());
         }
         if w.settings.vm() && matches!(action, "restart" | "display" | "open") {
             self.workspace_image(hub, &w.settings).await?;
@@ -645,6 +672,44 @@ impl Unified {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_an_exact_stopped_vm_can_complete_an_interrupted_close() {
+        let mut w = Workspace::from_launch(
+            Uuid::new_v4(),
+            LaunchSandbox {
+                name: "disk".into(),
+                environment: goldenhoop_protocol::qemu::environment(Uuid::new_v4()),
+                persistence: Keep::Machine,
+                desktop: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        w.generation = 1;
+        w.sandbox = Some(Uuid::new_v4());
+        let mut b = w.binding("stopped");
+        b.sandbox_id = None;
+        let mut action: Action =
+            serde_json::from_value(json!({"action":"close","generation":1,"sandbox_id":w.sandbox}))
+                .unwrap();
+        assert!(completed_stop(&w, &b, &action));
+        action.generation = 2;
+        assert!(!completed_stop(&w, &b, &action));
+        action.generation = 1;
+        action.sandbox_id = Some(Uuid::new_v4());
+        assert!(!completed_stop(&w, &b, &action));
+        action.sandbox_id = w.sandbox;
+        action.action = "save".into();
+        assert!(!completed_stop(&w, &b, &action));
+        w.settings.machine = false;
+        w.settings.temporary = true;
+        b.state = "terminated".into();
+        action.action = "terminate".into();
+        assert!(!completed_stop(&w, &b, &action));
+        action.discard_unsaved = true;
+        assert!(completed_stop(&w, &b, &action));
+    }
+
     #[test]
     fn reject_unapproved_combinations_before_allocating() {
         let owner = Uuid::new_v4();

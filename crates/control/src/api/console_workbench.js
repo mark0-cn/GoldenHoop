@@ -77,7 +77,13 @@ export function workspaceUI(source){
           }
           if(b.desktop_workspace_id&&can("execute")){
             const d=await optional(request("v1/workspaces/"+uuid(b.desktop_workspace_id)+"/desktop"));
-            if(d&&d.workspace_id===b.desktop_workspace_id)desktops.push(d);
+            // The scoped endpoint returns a live WorkspaceDesktop, while
+            // the administrator list returns lifecycle rows with a phase.
+            // Never attach a stale or mismatched physical generation.
+            if(d&&d.workspace_id===b.desktop_workspace_id&&d.sandbox_id===b.sandbox_id&&
+                Number.isSafeInteger(d.generation)&&d.generation>0&&b.state==="running"){
+              desktops.push({...d,phase:d.phase??"active"});
+            }
           }
         }));
       }

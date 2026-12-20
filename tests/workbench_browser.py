@@ -211,6 +211,24 @@ def workbench_flows(browser, assets, origin, token):
         page.set_viewport_size({"width":1366,"height":925})
     try:
         connect()
+        scope=page.evaluate("""async ([id,sid])=>{
+          const {workspaceUI}=await import("./workbench.js");
+          const binding={id,sandbox_id:sid,desktop_workspace_id:sid,generation:2,desktop:true,
+            name:"Windows",environment:"qemu-test",persistence:"machine",state:"running"};
+          let desk={workspace_id:sid,sandbox_id:sid,generation:1,transport:"novnc"};
+          const workbench=workspaceUI({health:{shared_control:true,qemu:1},access:{personal:true,
+              permissions:["read","write","execute"]},profiles:[],uuid:x=>x,environmentNames:{},
+            request:async path=>path==="v1/disk-tasks"?{items:[]}:path.endsWith("inventory")?
+              {items:[{binding,settings:{network:"offline"},vm:{title:"Windows",managed:false}}]}:
+              path.endsWith("/desktop")?desk:{id:sid,resources:{}}});
+          const view=async()=>((await workbench.inventory()).rows[0].desktop?.phase||"absent");
+          const ok=await view();
+          desk={...desk,sandbox_id:id};
+          const mismatch=await view();
+          desk={...desk,sandbox_id:sid,generation:0};
+          return [ok,mismatch,await view()];
+        }""",[logical,physical])
+        assert scope==["active","absent","absent"],scope
         capacity=page.evaluate("""async id=>{
           const {liveCapacity}=await import("./inventory.js");
           const {skillView}=await import("./skill.js");

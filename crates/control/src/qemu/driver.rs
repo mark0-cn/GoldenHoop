@@ -437,6 +437,24 @@ impl Driver {
         }
         Ok(())
     }
+    /// Recheck an exited VM against the original VMI UID. KubeVirt reports
+    /// a normal guest power-off as Succeeded. Absence, a deletion request,
+    /// or a Failed VMI cannot serve as that confirmation.
+    pub(crate) async fn confirmed_shutdown(&self, h: &RuntimeHandle) -> Result<bool> {
+        let b = self.binding(h)?;
+        if b.released || !b.provisioned {
+            return Ok(false);
+        }
+        let c = &self.registry.cluster;
+        let Some(vm) = c.get(VMI, &name(b.id)).await? else {
+            return Ok(false);
+        };
+        let found = c.verify(&vm, &name(b.id), b.id, b.intent)?;
+        if b.vmi != Some(found) {
+            return Err(conflict("QEMU instance changed before shutdown"));
+        }
+        Ok(vm["status"]["phase"] == "Succeeded" && vm["metadata"]["deletionTimestamp"].is_null())
+    }
     fn binding(&self, h: &RuntimeHandle) -> Result<Binding> {
         let b: Binding = read(&self.registry.binding_path(h.sandbox_id))?;
         if b.id != h.sandbox_id
