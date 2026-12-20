@@ -69,6 +69,7 @@ export function optionList(label, choices, {manual = "手动输入", hint = "", 
 
 export function usableImage(p, value, pool = false) {
   if (!value || /\s/.test(value)) return false;
+  if(p.id.startsWith("kubernetes-qemu"))return /^qemu-[0-9a-f]{32}@sha256:[0-9a-f]{64}$/.test(value);
   if (p.id.startsWith("kubernetes-") && p.id !== "kubernetes-firecracker") {
     return /^[^@\s]+@sha256:[0-9a-f]{64}$/.test(value);
   }
@@ -76,7 +77,9 @@ export function usableImage(p, value, pool = false) {
   return !(pool || p.id === "local-firecracker") || /^sha256:[0-9a-f]{64}$/.test(value);
 }
 
-export function imageChoices(p, {boxes, pools, desktop, preferred, pool = false, includeCatalog = false, approved = [], prepared = {}}) {
+export function imageChoices(p, {boxes, pools, desktop, preferred, pool = false, includeCatalog = false, approved = [], prepared = {},disks=[]}) {
+  if(p.id.startsWith("kubernetes-qemu"))return disks.filter(d=>d.profile===p.id&&usableImage(p,d.image))
+    .map(d=>({value:d.image,label:d.title+" · "+d.image.slice(-8),note:"仅使用此镜像版本，领取后独立写入。"}));
   const seen = new Map();
   function add(value, source, note) {
     if (!usableImage(p,value,pool) || seen.has(value)) return;
@@ -138,7 +141,7 @@ export function imagePicker(sources, {pool = false, preferred} = {}) {
     }
     list.reset(rows,preferred?.profile === p.id ? preferred.image : undefined);
     const manual = list.input.querySelector('option[value="manual"]');
-    if (manual && pool && p.id === "local-firecracker" && rows.length) manual.remove();
+    if (manual && (p.id.startsWith("kubernetes-qemu")||pool && p.id === "local-firecracker" && rows.length)) manual.remove();
     const missing = !rows.length;
     const instruction = p.id.startsWith("kubernetes-") && p.id !== "kubernetes-firecracker"
       ? "需使用集群批准的仓库/镜像@sha256:完整摘要。"

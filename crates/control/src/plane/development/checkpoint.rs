@@ -10,7 +10,7 @@ fn unavailable() -> Fault {
     )
 }
 pub(super) async fn running(member: &Member, sid: Uuid) -> Result<(), Fault> {
-    let deadline = Instant::now() + Duration::from_secs(240);
+    let started = Instant::now();
     loop {
         let b = member.get(&format!("/v1/sandboxes/{sid}")).await?;
         if b["id"] != sid.to_string() {
@@ -19,10 +19,19 @@ pub(super) async fn running(member: &Member, sid: Uuid) -> Result<(), Fault> {
         if b["state"] == "running" {
             return Ok(());
         }
-        if b["state"] == "failed" || b["state"] == "terminated" || Instant::now() >= deadline {
+        let managed = b["profile"] == goldenhoop_protocol::qemu::MANAGED;
+        let budget = Duration::from_secs(if managed { 420 } else { 240 });
+        if b["state"] == "failed" || b["state"] == "terminated" || started.elapsed() >= budget {
             return Err(unavailable());
         }
-        sleep(Duration::from_millis(450)).await;
+        sleep(Duration::from_millis(
+            if managed && started.elapsed().as_secs() > 10 {
+                1500
+            } else {
+                450
+            },
+        ))
+        .await;
     }
 }
 pub(super) async fn close(member: &Member, sid: Uuid) -> Result<(), Fault> {
@@ -45,11 +54,14 @@ pub(super) async fn execute(
     script: &str,
     params: &[&str],
 ) -> Result<(), Fault> {
-    let mut spec = CommandSpec::new(
+    let spec = CommandSpec::new(
         ["/bin/sh", "-ceu", script, "development"]
             .into_iter()
             .chain(params.iter().copied()),
     );
+    execute_spec(m, id, spec).await
+}
+async fn execute_spec(m: &Member, id: Uuid, mut spec: CommandSpec) -> Result<(), Fault> {
     spec.timeout_seconds = 250;
     spec.max_output_bytes = 65536;
     // A probe can overlap the first reconciler observation. Keep one
@@ -136,6 +148,15 @@ pub(super) async fn prepare(
     lease: Uuid,
 ) -> Result<u64, Fault> {
     let prefix = format!("gh-{}", lease.simple());
+    let hash = push_archive(m, sid, archive, &prefix).await?;
+    prepare_linux(m, sid, &prefix, &hash).await
+}
+async fn push_archive(
+    m: &Member,
+    sid: Uuid,
+    archive: Option<Vec<u8>>,
+    prefix: &str,
+) -> Result<String, Fault> {
     let hash = if let Some(bytes) = archive {
         for (i, data) in bytes.chunks(CHUNK).enumerate() {
             let file =
@@ -152,6 +173,29 @@ pub(super) async fn prepare(
     } else {
         String::new()
     };
+    Ok(hash)
+}
+pub(super) async fn prepare_vm(
+    m: &Member,
+    sid: Uuid,
+    archive: Option<Vec<u8>>,
+    lease: Uuid,
+) -> Result<(), Fault> {
+    let prefix = format!("gh-{}", lease.simple());
+    let hash = push_archive(m, sid, archive, &prefix).await?;
+    execute_spec(
+        m,
+        sid,
+        CommandSpec::new([
+            "goldenhoop-workspace",
+            "prepare",
+            &prefix,
+            if hash.is_empty() { "empty" } else { &hash },
+        ]),
+    )
+    .await
+}
+async fn prepare_linux(m: &Member, sid: Uuid, prefix: &str, hash: &str) -> Result<u64, Fault> {
     execute(
         m,
         sid,
@@ -174,7 +218,7 @@ fi
 df -Pk /workspace | awk 'NR==2 {print $2}' > "$1.capacity"
 : > ".$1.ready"
 "#,
-        &[&prefix, &hash],
+        &[prefix, hash],
     )
     .await?;
     let bytes = read(m, sid, &format!("{prefix}.capacity")).await?;
@@ -269,6 +313,44 @@ fn verify_stream(mut archive: Vec<u8>) -> Result<Vec<u8>, Fault> {
     Ok(archive)
 }
 pub(super) async fn save(m: &Member, sid: Uuid) -> Result<Vec<u8>, Fault> {
+    let b = m.get(&format!("/v1/sandboxes/{sid}")).await?;
+    if b["id"] != sid.to_string() {
+        return Err(unavailable());
+    }
+    if b["profile"] == goldenhoop_protocol::qemu::MANAGED {
+        let prefix = format!("gh-{}", Uuid::new_v4().simple());
+        execute_spec(
+            m,
+            sid,
+            CommandSpec::new(["goldenhoop-workspace", "save", &prefix]),
+        )
+        .await?;
+        let result = async {
+            let size = read(m, sid, &format!("{prefix}.size")).await?;
+            let len = std::str::from_utf8(&size)
+                .ok()
+                .and_then(|n| n.parse::<usize>().ok())
+                .filter(|n| *n > 37 && *n <= MAX_ARCHIVE + 37)
+                .ok_or_else(unavailable)?;
+            let mut data = Vec::with_capacity(len);
+            for i in 0..len.div_ceil(CHUNK) {
+                let part = read(m, sid, &format!("{prefix}.{i:03}")).await?;
+                if part.len() != CHUNK.min(len - data.len()) {
+                    return Err(unavailable());
+                }
+                data.extend(part)
+            }
+            verify_stream(data)
+        }
+        .await;
+        execute_spec(
+            m,
+            sid,
+            CommandSpec::new(["goldenhoop-workspace", "clean", &prefix]),
+        )
+        .await?;
+        return result;
+    }
     let nonce = Uuid::new_v4();
     let port = 32000 + (nonce.as_u128() % 28000) as u16;
     let token = nonce.simple().to_string();

@@ -14,6 +14,7 @@ mod agent;
 mod backup;
 mod code;
 mod dev;
+mod qemu_images;
 mod windows;
 mod workbench;
 mod workspace;
@@ -114,6 +115,11 @@ enum Command {
     Agent(agent::Options),
     /// Operate a KubeVirt Windows guest with a prepared disk and independent Kubernetes credentials.
     Windows(windows::Options),
+    /// Inspect a local system disk or manage QEMU imports on this installation.
+    Qemu {
+        #[command(subcommand)]
+        command: qemu_images::Action,
+    },
     /// Launch a named environment, enable its desktop, or reopen a durable sandbox.
     #[command(name = "sandbox")]
     Workbench {
@@ -276,6 +282,22 @@ async fn run(args: Args) -> CliResult<u8> {
     {
         return Ok(0);
     }
+    if let Command::Qemu {
+        command:
+            qemu_images::Action::Plan {
+                installation,
+                ref namespace,
+            },
+    } = args.command
+    {
+        return qemu_images::plan(installation, namespace);
+    }
+    if let Command::Qemu {
+        command: qemu_images::Action::Inspect { ref file },
+    } = args.command
+    {
+        return qemu_images::inspect(file);
+    }
     if let Command::Windows(options) = args.command {
         return windows::run(options);
     }
@@ -326,6 +348,7 @@ async fn run(args: Args) -> CliResult<u8> {
         | Command::Catalog { .. }
         | Command::Capacity(_)
         | Command::Backup(_) => unreachable!(),
+        Command::Qemu { command } => return qemu_images::run(&client, command).await,
         Command::Workbench { command } => return workbench::run(&client, command).await,
         Command::Dev { command } => return dev::run(&client, command).await,
         Command::Workspace { command } => return workspace::run(&client, command).await,

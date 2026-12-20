@@ -36,6 +36,7 @@ impl Unified {
                 return Err(invalid());
             }
             if !s.memory
+                && !s.vm()
                 && !config
                     .dev
                     .as_ref()
@@ -127,6 +128,18 @@ impl Unified {
     ) -> Result<(), Fault> {
         let member = self.dev_member()?;
         let resolution = w.settings.display.as_deref().ok_or_else(invalid)?;
+        if w.settings.vm() {
+            let target: WorkspaceDesktop = member
+                .exchange(Method::POST, &format!("/v1/sandboxes/{sid}/desktop"), None)
+                .await?;
+            if target.sandbox_id != sid
+                || target.workspace_id != sid
+                || target.generation.get() != 1
+            {
+                return Err(internal());
+            }
+            return Ok(());
+        }
         let memory = w.settings.memory;
         let id = if let Some(id) = w.display_execution {
             id

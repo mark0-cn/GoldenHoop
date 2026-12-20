@@ -1253,16 +1253,19 @@ dependencies = [
  "cap-std",
  "chrono",
  "clap",
+ "flate2",
  "goldenhoop-core",
  "goldenhoop-jupyter",
  "goldenhoop-protocol",
  "libc",
  "serde_json",
  "sha2 0.10.9",
+ "tar",
  "tempfile",
  "tokio",
  "tokio-util",
  "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

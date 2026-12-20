@@ -306,6 +306,18 @@ impl Worker {
             drivers.insert(observed.id.clone(), driver);
             profiles.push(observed);
         }
+        #[cfg(all(target_os = "linux", feature = "kubernetes"))]
+        if drivers.contains_key("kubernetes-gvisor")
+            && let Some(images) = crate::qemu::Registry::load(store.installation_id()).await?
+        {
+            for managed in [false, true] {
+                let driver: Arc<dyn WorkerDriver> =
+                    Arc::new(crate::qemu::Driver::new(images.clone(), managed));
+                let observed = driver.probe().await;
+                drivers.insert(observed.id.clone(), driver);
+                profiles.push(observed);
+            }
+        }
         let artifact_support = match artifacts.probe().await {
             Ok(()) => true,
             Err(error) => {
@@ -720,7 +732,11 @@ async fn workload_io(
     if capability == Capability::Commands
         && !matches!(
             stored.sandbox.profile.as_str(),
-            "local-runc-dev" | "local-gvisor" | "kubernetes-gvisor" | "kubernetes-kata"
+            "local-runc-dev"
+                | "local-gvisor"
+                | "kubernetes-gvisor"
+                | "kubernetes-kata"
+                | qemu::MANAGED
         )
     {
         return Err(ApiError::new(

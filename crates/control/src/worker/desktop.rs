@@ -148,10 +148,12 @@ async fn verified_guest(
             "kubernetes-gvisor" => {
                 Box::new(container::connect(worker.clone(), handle.clone()).await?)
             }
-            "local-firecracker" => {
+            "local-firecracker"
+            | goldenhoop_protocol::qemu::MANAGED
+            | goldenhoop_protocol::qemu::CONSOLE => {
                 worker
                     .drivers
-                    .get("local-firecracker")
+                    .get(&handle.profile)
                     .and_then(|d| d.desktop_backend())
                     .ok_or_else(|| {
                         ApiError::new(
@@ -223,7 +225,9 @@ pub(super) async fn enroll(
         .store
         .authorize_work(
             id,
-            if handle.profile == "kubernetes-gvisor" {
+            if goldenhoop_protocol::qemu::profile(&handle.profile) {
+                Capability::NetworkIsolation
+            } else if handle.profile == "kubernetes-gvisor" {
                 Capability::ShellSessions
             } else {
                 Capability::MemorySnapshot

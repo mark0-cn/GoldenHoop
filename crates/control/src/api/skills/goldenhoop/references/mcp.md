@@ -18,6 +18,12 @@
 
 持续终端沿用 session_open、session_write、session_read、session_close。配对工具已经限定目标，不传 sandbox_id。命令次数预算按不同请求键计数，启动一个终端算一次，终端内的指令不单独计数。旧版工具以实际 tools/list 为准。用户要求仅远端执行时选择单独的受限启动方式，禁用本机项目操作。
 
+## 动态分配
+
+普通 MCP 在具备创建权限时可用 `environment_list` 读取真实环境名称，`sandbox_allocate` 使用同一份 spec 和 key 申请，不能根据名称猜测能力。用 `artifact_publish` 将当前文件保留在服务内。完成后，经过授权才能用 `sandbox_release` 或 `sandbox_restart`，传 logical_id、sandbox_id 和 generation。释放临时环境会丢失数据，请让用户在控制台确认。
+
+配对工具限定当前项目，只有显式授权电源操作才提供重启和停止。此时按工具声明只传 generation，绝不能改用其他身份。重启请求受理只表示开始处理。操作后重新核对绑定和就绪状态。
+
 ## 手动接入
 
 在客户端用 goldenhoop mcp --check 核对连接，goldenhoop mcp --config 输出不含令牌的接入配置。通过私有环境变量为 MCP 进程提供服务地址和密钥。MCP 工具清单会根据权限、已就绪运行时和客户端配置改变。工具列表发生变化后重新查询。

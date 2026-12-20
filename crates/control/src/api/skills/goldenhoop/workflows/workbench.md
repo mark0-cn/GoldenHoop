@@ -8,3 +8,10 @@
 6. 保留文件的项目可用 save 保存版本，用户要求释放时用 close 保存并停止。保留状态的桌面用 hibernate，等待 hibernated。仅在有对应权限时执行。受限 MCP 无权保存整个项目时请明确说明，并提示所有者点击保存版本。遇到 409 重新读取绑定和状态，不把旧动作转发给替换后的实例。
 
 可用 [HTTP](../references/http.md)、[Python](../references/python-sdk.md)、[Rust](../references/rust-sdk.md) 或 [TypeScript](../references/typescript-sdk.md) 访问同一资源。
+
+## QEMU 环境
+
+- 先查 `environment_list` 或 `sandbox_catalog`。只选择已发布且 ready 的确切环境版本。没有可用版本就停止，不能代用户导入或发布磁盘，也不能切换成 Linux 容器。
+- 仅桌面镜像要求 desktop=true，选 temporary 或服务明确支持的 machine。它不提供命令或文件工具。managed=true 的 Windows 可选 files，使用项目相对路径操作，终端选 powershell.exe。不要把本机路径或 Linux shell 命令当成 Windows 命令。
+- 读取本次绑定的 `vm_status`。虚拟机 `machine=running` 和显示 `display=verified` 都不能证明用户已经登录。需要执行命令时，等待运行状态为 running、`guest=agent_ready`，并检查授权和目标程序。仅有 `guest_agent_connected` 表示 QEMU 客体代理在线。缺少状态时重新核实，重启后丢弃旧的就绪信息，不重复提交创建请求。
+- files 在释放前核对项目版本和制品。machine 保留系统盘，不保存运行中的内存。restart 会中断工作，先取得用户确认，再核对同一代实例和系统就绪状态。

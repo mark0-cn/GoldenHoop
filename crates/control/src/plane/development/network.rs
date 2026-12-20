@@ -112,34 +112,36 @@ impl Unified {
         {
             spec.env.entry(k.clone()).or_insert_with(|| v.clone());
         }
-        if w.settings.memory {
+        if w.settings.memory || (w.settings.vm() && w.settings.network == Network::Offline) {
             goldenhoop_core::validate_command(spec).map_err(|_| invalid())?;
             return Ok(());
         }
-        if w.settings.display.is_some() && w.display_execution.is_some() {
-            spec.env
-                .entry("DISPLAY".to_owned())
-                .or_insert_with(|| ":1".to_owned());
-            spec.env
-                .entry("XAUTHORITY".to_owned())
-                .or_insert_with(|| "/tmp/goldenhoop-desktop/Xauthority".to_owned());
-        }
-        for (k, v) in [
-            ("CARGO_HOME", "/workspace/.dev-cache/cargo"),
-            ("CARGO_TARGET_DIR", "/workspace/.dev-cache/target"),
-            ("PIP_CACHE_DIR", "/workspace/.dev-cache/pip"),
-            ("UV_CACHE_DIR", "/workspace/.dev-cache/uv"),
-            ("npm_config_cache", "/workspace/.dev-cache/npm"),
-            ("npm_config_store_dir", "/workspace/.dev-cache/pnpm"),
-            ("GRADLE_USER_HOME", "/workspace/.dev-cache/gradle"),
-            (
-                "MAVEN_OPTS",
-                "-Dmaven.repo.local=/workspace/.dev-cache/maven",
-            ),
-            ("XDG_CACHE_HOME", "/workspace/.dev-cache/xdg"),
-            ("GOMODCACHE", "/workspace/.dev-cache/gomod"),
-        ] {
-            spec.env.entry(k.to_owned()).or_insert_with(|| v.to_owned());
+        if !w.settings.vm() {
+            if w.settings.display.is_some() && w.display_execution.is_some() {
+                spec.env
+                    .entry("DISPLAY".to_owned())
+                    .or_insert_with(|| ":1".to_owned());
+                spec.env
+                    .entry("XAUTHORITY".to_owned())
+                    .or_insert_with(|| "/tmp/goldenhoop-desktop/Xauthority".to_owned());
+            }
+            for (k, v) in [
+                ("CARGO_HOME", "/workspace/.dev-cache/cargo"),
+                ("CARGO_TARGET_DIR", "/workspace/.dev-cache/target"),
+                ("PIP_CACHE_DIR", "/workspace/.dev-cache/pip"),
+                ("UV_CACHE_DIR", "/workspace/.dev-cache/uv"),
+                ("npm_config_cache", "/workspace/.dev-cache/npm"),
+                ("npm_config_store_dir", "/workspace/.dev-cache/pnpm"),
+                ("GRADLE_USER_HOME", "/workspace/.dev-cache/gradle"),
+                (
+                    "MAVEN_OPTS",
+                    "-Dmaven.repo.local=/workspace/.dev-cache/maven",
+                ),
+                ("XDG_CACHE_HOME", "/workspace/.dev-cache/xdg"),
+                ("GOMODCACHE", "/workspace/.dev-cache/gomod"),
+            ] {
+                spec.env.entry(k.to_owned()).or_insert_with(|| v.to_owned());
+            }
         }
         if w.settings.network != Network::Offline {
             if w.owner == self.dev_actor() {
@@ -181,10 +183,17 @@ impl Unified {
             hub.start_relay(id, backend, w.settings.network, policy, w.owner)?;
             // Proxy variables are installed by the guest launcher. They must
             // never be accepted as caller-supplied scheduled environment data.
-            spec.argv.splice(
-                ..0,
-                ["/usr/bin/python3", "-I", "-S", "-c", RUNNER].map(str::to_owned),
-            );
+            if w.settings.vm() {
+                for name in ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"] {
+                    spec.env
+                        .insert(name.into(), "http://127.0.0.1:31808".into());
+                }
+            } else {
+                spec.argv.splice(
+                    ..0,
+                    ["/usr/bin/python3", "-I", "-S", "-c", RUNNER].map(str::to_owned),
+                );
+            }
         }
         goldenhoop_core::validate_command(spec).map_err(|_| invalid())?;
         Ok(())

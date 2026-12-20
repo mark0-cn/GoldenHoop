@@ -284,3 +284,17 @@ button:disabled:not([aria-busy=true]){cursor:not-allowed}
 .agent-grant{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;border-top:1px solid var(--border);padding-block:14px 2px}
 .agent-grant .wb-title{flex:1 1 300px;min-width:0}
 .agent-grant .actions{flex-wrap:wrap}
+
+.qemu-upload fieldset{display:grid;gap:14px;border:0;padding:0;margin:0;min-inline-size:0}
+.qemu-upload input[type=file]{max-width:100%;width:100%;padding:12px;height:auto}
+.qemu-upload progress{inline-size:100%;accent-color:var(--accent,#137667)}
+.qemu-upload [hidden]{display:none}
+.qemu-image{border-top:1px solid var(--line,#dce5e4);padding-block:16px;align-items:center;flex-wrap:wrap;gap:12px}
+.qemu-image>.wb-stack{gap:6px;flex:1 1 20rem;min-width:0;overflow-wrap:anywhere}
+.qemu-image>.actions{flex-wrap:wrap;gap:8px}
+
+.vm-signals{display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap;min-width:0}
+.vm-signals small,.vm-state small{overflow-wrap:anywhere;white-space:normal}
+.vm-signals small{flex:1 1 19rem}
+.vm-state{min-width:8rem}
+.qemu-image progress{inline-size:min(100%,20rem);accent-color:var(--accent,#127566)}

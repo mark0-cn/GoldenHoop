@@ -71,6 +71,7 @@ mod isolated;
 mod jobs;
 mod models;
 pub mod placement;
+pub mod qemu;
 mod quota;
 mod schema;
 mod security;

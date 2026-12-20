@@ -13,6 +13,31 @@ pub(super) fn tools() -> Vec<Value> {
     let specs = [
         ("profiles", "Inspect installed runtime profiles", ""),
         (
+            "environment_list",
+            "List approved environments. A QEMU version includes its exact name, OS, retention modes and agent support.",
+            "",
+        ),
+        (
+            "sandbox_allocate",
+            "Allocate a catalog environment with spec.environment and explicit policies. QEMU needs desktop=true for console-only guests. Reuse key on lost responses.",
+            "spec key",
+        ),
+        (
+            "sandbox_restart",
+            "Request a soft reboot of this QEMU generation after the user confirms. Verify readiness again before sending work.",
+            "logical_id sandbox_id generation",
+        ),
+        (
+            "sandbox_release",
+            "Release a file or retained-system sandbox while preserving data. Temporary environments require explicit removal in the console.",
+            "logical_id sandbox_id generation",
+        ),
+        (
+            "artifact_publish",
+            "Keep an output in this sandbox's authenticated artifact store. No external publication.",
+            "sandbox_id spec key",
+        ),
+        (
             "sandbox_catalog",
             "Discover approved sandbox environments and valid display, network and retention combinations.",
             "",
@@ -24,7 +49,7 @@ pub(super) fn tools() -> Vec<Value> {
         ),
         (
             "sandbox_launch",
-            "Launch a reviewed environment such as Python or Rust. Pass spec.environment, optional desktop, persistence (files, temporary, memory), network and non-secret variables. Reuse key on uncertain delivery.",
+            "Launch a reviewed environment such as Python or Rust. Pass spec.environment, optional desktop, persistence (files, temporary, memory, machine), network and non-secret variables. Reuse key on uncertain delivery.",
             "spec key",
         ),
         (
@@ -474,7 +499,7 @@ pub(super) fn tools() -> Vec<Value> {
                     "workspace_mib"=>json!({"type":"integer","minimum":1,"maximum":4096}),
                     "replicas"=>json!({"type":"integer","minimum":1,"maximum":if name=="environment_pool"{8}else{16}}),
                     "port"=>json!({"type":"integer","minimum":1024,"maximum":65535}),
-                    "sequence" => json!({"type":"integer","minimum":1}),
+                    "sequence" | "generation" => json!({"type":"integer","minimum":1}),
                     "after" => json!({"type":"integer","minimum":0}),
                     "steps" => json!({"type":"integer","minimum":-100,"maximum":100}),
                     "app" => {
@@ -734,6 +759,7 @@ pub(super) fn bound_tools(
                         | "preview_revoke"
                         | "artifact_list"
                         | "artifact_create"
+                        | "artifact_publish"
                 )
             )
         });

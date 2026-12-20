@@ -53,6 +53,24 @@ impl Workspace {
         }
         let path = path.strip_prefix("/workspace/").unwrap_or(path);
         let path = if path == "/workspace" { "." } else { path };
+        #[cfg(windows)]
+        if path.split('/').any(|p| {
+            p != "."
+                && (p.contains(':') || p.ends_with(['.', ' ']) || {
+                    let k = p.split('.').next().unwrap_or("").to_ascii_uppercase();
+                    matches!(
+                        k.as_str(),
+                        "CON" | "PRN" | "NUL" | "AUX" | "CONIN$" | "CONOUT$"
+                    ) || (k.len() == 4
+                        && (k.starts_with("COM") || k.starts_with("LPT"))
+                        && k.as_bytes()[3].is_ascii_digit())
+                })
+        }) {
+            return Err(ApiError::new(
+                ErrorCode::Forbidden,
+                "Invalid Windows workspace component",
+            ));
+        }
         let mut result = PathBuf::new();
         for component in Path::new(path).components() {
             match component {

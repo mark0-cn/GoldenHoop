@@ -1,0 +1,250 @@
+// File selection reads only a local 512-byte header. No upload occurs before submission.
+// Never persist the file handle, bearer or private path.
+import {element,group,bytes,date,field,select} from "./ui.js";
+
+const api="v1/qemu/images";
+const phases={uploading:"等待上传",verifying:"校验中",importing:"导入系统盘",booting:"试启动中",
+  review:"待确认",published:"已发布",retired:"已停用",failed:"验证失败",cancelling:"正在清理"};
+const operational=new Set(["verifying","importing","booting","cancelling"]);
+const sha=async part=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",await part.arrayBuffer())),b=>b.toString(16).padStart(2,"0")).join("");
+function sourceLabel(image){
+  return [image.spec.os==="windows"?"Windows":"Linux",image.spec.format.toUpperCase(),image.spec.firmware.toUpperCase(),
+    image.spec.bus==="virtio"?"VirtIO":"SATA",image.spec.managed?"终端和桌面":"仅桌面"].join(" · ");
+}
+
+const gib=2**30;
+function limits(data){
+  return "单文件上限 "+bytes(data.max_bytes)+" · 虚拟磁盘上限 "+bytes(data.max_disk_bytes??data.max_bytes)
+    +(Number.isSafeInteger(data.remaining_staging_bytes)?" · 剩余上传空间 "+bytes(data.remaining_staging_bytes):"");
+}
+
+// Refuse impossible imports before reserving space or sending a large first part.
+// The controller validates the same limits again on upload and before CDI conversion.
+async function inspectDisk(file,state,original,check){
+  check(file&&file.size>=512,"请选择完整的 QCOW2 或 RAW 系统盘。");
+  check(Number.isSafeInteger(state.max_bytes)&&state.max_bytes>=512,"服务端上传限额无效。");
+  check(file.size<=state.max_bytes,"文件大小 "+bytes(file.size)+"，超过单文件上限 "+bytes(state.max_bytes)+"。");
+  const h=new DataView(await file.slice(0,512).arrayBuffer());
+  const qcow=h.getUint32(0)===0x514649fb;
+  const format=qcow?"qcow2":"raw";
+  check(qcow||!file.name.toLowerCase().endsWith(".qcow2"),"文件内容与 QCOW2 格式不符。");
+  if(qcow){
+    const version=h.getUint32(4);
+    check([2,3].includes(version)&&h.getUint32(20)>=9&&h.getUint32(20)<=21,"无法识别 QCOW2 版本或块大小。");
+    check(h.getBigUint64(8)===0n&&h.getUint32(16)===0,"请先将依赖其他磁盘的差分镜像导出为独立系统盘。");
+    check(h.getUint32(32)===0,"不支持加密的 QCOW2 镜像。");
+    check(h.getUint32(60)===0&&h.getBigUint64(64)===0n,"请移除内部快照，或将需要的版本导出为独立系统盘。");
+    check(version===2||h.getBigUint64(72)===0n,"镜像包含不支持的特性或需要修复。请先离线检查。");
+  }else check(![0x4b444d56,0x76686478,0x636f6e65,0x3c3c3c20].includes(h.getUint32(0)),"请将虚拟磁盘转换为独立的 QCOW2 或 RAW 文件。");
+  const capacity=qcow?Number(h.getBigUint64(24)):file.size;
+  const maxDisk=state.max_disk_bytes??state.max_bytes;
+  check(Number.isSafeInteger(capacity)&&capacity>=512&&capacity%512===0,"磁盘容量无效，请检查文件是否完整。");
+  check(capacity<=maxDisk,"虚拟磁盘容量 "+bytes(capacity)+"，超过上限 "+bytes(maxDisk)+"。压缩文件不能缩小虚拟磁盘容量。");
+  if(original){
+    check(file.size===original.spec.bytes&&format===original.spec.format&&(!original.virtual_bytes||capacity===original.virtual_bytes),
+      "文件大小、格式或容量已变化，请选择原来的系统盘。");
+  }else{
+    if(Number.isSafeInteger(state.remaining_staging_bytes))check(file.size<=state.remaining_staging_bytes,"上传空间不足。请先完成或取消其他导入。");
+    if(Number.isSafeInteger(state.local_budget_bytes))check(2*file.size+Math.ceil(capacity/gib)*gib<=state.local_budget_bytes,
+      "节点空间不足。需要同时存放上传分片、转换临时文件和展开后的系统盘。");
+  }
+  return {format,capacity};
+}
+
+function upload(ctx,state,original){
+  const {check,button,request,openPanel}=ctx;
+  const file=field("系统盘文件","","file",{accept:".qcow2,.raw,.img"});
+  const name=field("模板名称",original?.spec.name||"","text",{maxLength:60,placeholder:"例如 Windows 11 开发环境"});
+  const os=select("操作系统",[["windows","Windows"],["linux","Linux"]]);
+  if(state.windows_profile==="unavailable"&&!original){
+    os.input.querySelector('[value="windows"]').disabled=true;
+    os.input.value="linux";
+  }
+  const firmware=select("启动方式",[["uefi","UEFI"],["bios","传统 BIOS"]]);
+  const bus=select("磁盘接口",[["sata","SATA"],["virtio","VirtIO（已安装驱动）"]]);
+  const agent=select("可用功能",[["console","仅桌面"],["managed","终端和桌面（已安装 Guest Agent）"]]);
+  const digest=field("预期 SHA-256（可选）","","text",{required:false,pattern:"[a-fA-F0-9]{64}",maxLength:64});
+  const fields=group("wb-fields",name.label,os.label,firmware.label,bus.label,agent.label,digest.label);
+  const status=element("p","请选择已正常关机、无外部依赖的完整系统盘。");
+  status.setAttribute("role","status");
+  const native=element("progress");
+  native.setAttribute("aria-label","已确认的镜像数据");native.hidden=true;
+  const problem=element("p","","error");problem.setAttribute("role","alert");
+  const outcome=element("p");outcome.setAttribute("role","status");
+  const fieldset=element("fieldset");fieldset.append(file.label,fields);
+  const update=()=>{
+    const windows=os.input.value==="windows";
+    agent.input.disabled=!windows;
+    if(!windows)agent.input.value="console";
+  };
+  os.input.onchange=update;update();
+  if(original){
+    fields.hidden=true;
+    for(const control of fields.querySelectorAll("input,select"))control.disabled=true;
+    status.textContent=sourceLabel(original)+"。选择原文件后，先逐块核对已上传的数据。";
+  }
+  let record=original, pending=null, stop;
+  let selection=0;
+  file.input.onchange=async()=>{
+    const rev=++selection,selected=file.input.files[0];
+    problem.textContent=outcome.textContent="";
+    native.hidden=true;submit.disabled=true;
+    if(!selected){status.textContent="请选择完整的系统盘。";return}
+    if(!record)pending=null;
+    if(!name.input.value)name.input.value=selected.name.replace(/\.(qcow2|raw|img)$/i,"").slice(0,60);
+    status.textContent="正在本机检查磁盘信息…";
+    try{
+      const d=await inspectDisk(selected,state,record,check);
+      if(rev!==selection||!form.isConnected)return;
+      status.textContent=d.format.toUpperCase()+" · 文件 "+bytes(selected.size)+" · 虚拟磁盘 "+bytes(d.capacity)
+        +(record?" · 将逐块核对已上传的数据。":" · 请核对原虚拟机的启动方式和磁盘接口。");
+      submit.disabled=false;
+    }catch(e){
+      if(rev!==selection||!form.isConnected)return;
+      status.textContent="本机检查未通过，未上传文件。";
+      problem.textContent=e.message;
+    }
+  };
+  const submit=element("button",original?"继续上传":"上传并验证","primary");
+  submit.type="submit";submit.disabled=true;
+  const pause=button("暂停上传",()=>stop?.abort());
+  pause.hidden=true;
+  const cancel=button("返回",()=>ctx.panels.back());
+  const form=element("form","","wb-stack qemu-upload");form.method="post";
+  form.append(element("small",limits(state)),fieldset,element("small","支持 QCOW2、RAW。仅桌面不开放命令和文件访问。验证完成后还需管理员确认发布。"),
+    status,native,problem,outcome,group("form-actions",cancel,pause,submit));
+  openPanel(original?"继续上传 · "+original.spec.name:"导入 QEMU 系统盘",form);
+  const current=ctx.panels.guard();
+  form.onsubmit=async event=>{
+    event.preventDefault();if(submit.disabled)return;
+    stop=new AbortController();
+    const {signal}=stop;
+    const opts=()=>({signal:AbortSignal.any([signal,AbortSignal.timeout(180000)])});
+    problem.textContent=outcome.textContent="";
+    fieldset.disabled=submit.disabled=true;cancel.hidden=true;pause.hidden=false;
+    submit.setAttribute("aria-busy","true");submit.textContent="正在处理…";
+    try{
+      const selected=file.input.files[0];
+      const {format}=await inspectDisk(selected,state,record,check);
+      signal.throwIfAborted();if(!current())return;
+      check(Number.isSafeInteger(state.part_bytes)&&state.part_bytes>0&&state.part_bytes<=16*1024*1024,"服务端分片配置无效。");
+      const spec=original?.spec||{name:name.input.value.trim(),os:os.input.value,firmware:firmware.input.value,bus:bus.input.value,
+        managed:agent.input.value==="managed",format,bytes:selected.size,sha256:digest.input.value.trim().toLowerCase()||null};
+      check(spec.bytes===selected.size&&format===spec.format,"请重新选择同一份系统盘。");
+      if(!pending)pending=record?.id||ctx.key();
+      const url=api+"/"+ctx.uuid(pending);
+      record=await request(url,{method:"PUT",body:spec,...opts()});
+      check(record.id===pending&&record.phase==="uploading"&&record.received<=selected.size,"上传状态已变化，请返回镜像管理核实。");
+      native.max=selected.size;native.value=record.received;native.hidden=false;
+      const start=performance.now(),previous=record.received;
+      for(let off=0,index=0;off<selected.size;off+=state.part_bytes,index++){
+        signal.throwIfAborted();if(!current())return;
+        const part=selected.slice(off,off+state.part_bytes);
+        const hash=await sha(part);
+        signal.throwIfAborted();if(!current())return;
+        const path=url+"/parts/"+index;
+        if(off<record.received){
+          status.textContent="正在核对已有分片 "+(index+1);
+          const old=await request(path,opts());
+          check(old.sha256===hash&&old.bytes===part.size,"文件前半部分已变化。请换回原文件，或另建导入。");
+          continue;
+        }
+        check(off===record.received,"上传进度发生变化，请重新核对。");
+        status.textContent="正在上传第 "+(index+1)+" 块 · "+bytes(off)+" / "+bytes(selected.size);
+        const next=await request(path,{method:"PUT",body:part,partHash:hash,...opts()});
+        check(next.id===pending&&next.received===off+part.size,"服务未确认完整分片，请重新连接。");
+        record=next;native.value=record.received;
+        const speed=(native.value-previous)*1000/Math.max(1,performance.now()-start);
+        status.textContent=bytes(native.value)+" / "+bytes(native.max)+" · "+bytes(speed)+"/秒 · 约剩 "+Math.ceil((native.max-native.value)/speed)+" 秒";
+      }
+      if(!current())return;
+      const verified=await request(url+"/verify",{method:"POST",body:{},...opts()});
+      check(verified.id===pending&&operational.has(verified.phase),"请返回镜像管理核实校验状态。");
+      outcome.textContent="上传完成，后台正在验证镜像。";
+      await ctx.panels.back();await ctx.refresh();ctx.notice("已提交镜像验证，可在镜像管理查看进度。");
+    }catch(e){
+      if(!current())return;
+      if(signal.aborted)outcome.textContent="上传已暂停。服务器保留已确认的分片。";
+      else problem.textContent=e.message+" 可以选取原文件继续上传。";
+    }finally{
+      fieldset.disabled=submit.disabled=false;pause.hidden=true;cancel.hidden=false;
+      submit.removeAttribute("aria-busy");submit.textContent=record?"继续上传":"重试";
+    }
+  };
+}
+
+export async function imageManager(ctx){
+  const {button,request,refresh,notice,confirmAction,uuid}=ctx;
+  const wrap=group("box wb-stack qemu-images");
+  const title=element("h2","QEMU 系统镜像");
+  const guide=element("details","","agent-advanced");
+  guide.append(element("summary","如何准备系统盘"),element("p","先关闭虚拟机，准备单个独立的 QCOW2 或 RAW 系统盘。在本机运行以下命令可以离线检查，文件不会上传。"),
+    element("code","goldenhoop qemu inspect system.qcow2"));
+  try{
+    const res=await fetch(new URL("console/clients/manifest.json",ctx.root),{credentials:"omit",cache:"no-store",referrerPolicy:"no-referrer",redirect:"error",signal:AbortSignal.timeout(4500)});
+    if(res.ok){
+      const digest=(await res.json())["windows-guest-x86_64"]?.sha256;
+      if(/^[a-f0-9]{64}$/.test(digest||"")){
+        const guest=element("a","下载 Windows 客体服务","skill-link");
+        guest.href=new URL("console/clients/windows-guest-x86_64",ctx.root).href;
+        guest.download="goldenhoop-agent.exe";
+        guide.append(element("p","只有需要命令和文件功能的 Windows 虚拟机才需要这个服务。请核对摘要，仅在虚拟机内配置。"),
+          group("actions",guest,ctx.copyButton("复制服务摘要",digest)));
+      }
+    }
+  }catch{
+    guide.append(element("small","当前无法检查客体服务下载。"));
+  }
+  if(ctx.health.qemu!==1){
+    wrap.append(title,element("p","尚未接入 QEMU。管理员配置 KubeVirt、CDI 和专用存储后，可导入自己的系统盘。"),guide);
+    return wrap;
+  }
+  const data=await request(api);
+  const create=button("导入系统盘",()=>upload(ctx,data),"primary");
+  create.disabled=!!data.problem||!data.upload_enabled;
+  wrap.append(group("section-title",title,create),
+    element("small",limits(data)),
+    element("small",data.problem?"暂不可导入 · "+data.problem:"支持 QCOW2 和 RAW。每次导入生成独立版本，确认发布后即可在模板库选用。"));
+  const profile={optimized:"Windows 加速已就绪 · 将使用兼容节点的虚拟时钟和中断优化。",
+    standard:"Windows 使用标准虚拟硬件。",
+    unavailable:"没有节点满足 Windows 加速要求，暂时只能导入 Linux 系统盘。"}[data.windows_profile];
+  if(profile)wrap.append(element("small",profile));
+  wrap.append(guide);
+  if(!data.items.length)wrap.append(element("p","还没有系统镜像。准备一份完整的 QEMU 系统盘即可开始。"));
+  for(const im of data.items){
+    const url=api+"/"+uuid(im.id);
+    const actions=group("actions");
+    const pending=operational.has(im.phase);
+    if(pending)wrap.dataset.live="true";
+    const state=element("span",phases[im.phase]||"待核实","badge "+(pending?"waiting in-progress":im.phase==="published"?"good":im.phase==="failed"?"bad":"waiting"));
+    const text=group("wb-stack",group("actions",element("strong",im.spec.name),state),
+      element("small",sourceLabel(im)+" · "+date(im.created_at)),
+      element("small","已接收 "+bytes(im.received)+" / "+bytes(im.spec.bytes)+(im.virtual_bytes?" · 磁盘容量 "+bytes(im.virtual_bytes):"")));
+    if(im.phase==="uploading"){
+      const meter=element("progress");
+      meter.setAttribute("aria-label",im.spec.name+" 已确认的上传进度");
+      meter.max=im.spec.bytes;meter.value=im.received;text.append(meter);
+    }
+    if(im.phase==="booting")text.append(element("small",im.spec.managed?"等待系统启动和客体服务响应。":"等待虚拟机运行并验证显示连接。"));
+    if(im.phase==="review")text.append(element("small",im.spec.managed?"客体服务已响应。请另行核对登录和所需应用。":"显示通道已验证，系统启动和登录仍需在桌面中确认。"));
+    if(im.detail)text.append(element("small",im.detail,"error"));
+    if(im.sha256)text.append(group("actions",element("code",im.sha256.slice(0,16)+"…"),ctx.copyButton("复制摘要",im.sha256)));
+    async function op(action,question,label,message){
+      if(question&&!await confirmAction(question,label))return;
+      const value=action==="cancel"?await ctx.remove(url):await ctx.post(url+"/"+action,{sha256:im.sha256});
+      ctx.check(value.id===im.id,"镜像身份不匹配，请刷新。");
+      await refresh();notice(message);
+    }
+    if(im.phase==="uploading")actions.append(button("继续上传",()=>upload(ctx,data,im)));
+    if(im.phase==="failed")actions.append(button("重试验证",()=>op("verify",null,null,"已重新提交校验")));
+    if(["review","retired"].includes(im.phase))actions.append(button("发布模板",()=>op("publish","请确认该系统盘允许共享，已清理账号、密钥和个人数据，并已验证启动。","确认发布","模板已发布"),"primary"));
+    if(im.phase==="published"){
+      actions.append(button("创建沙箱",()=>ctx.launch("develop",{environment:"qemu-"+im.id.replaceAll("-",""),desktop:true,memory_mib:4096})),
+        button("停用",()=>op("retire","停用后仍保留磁盘，暂停从此版本创建或重新启动沙箱。","确认停用","已停止新分配")));
+    }else if(!pending&&im.phase!=="retired"||im.phase==="cancelling"){
+      actions.append(button("取消导入",()=>op("cancel","删除此次导入的分片和未发布的磁盘？","确认删除","导入记录已清理"),"danger"));
+    }
+    wrap.append(group("row qemu-image",text,actions));
+  }
+  return wrap;
+}

@@ -211,7 +211,7 @@ class InteractivePreview(TypedDict):
     id: str
     url: str
 
-Isolation: TypeAlias = Literal["oci", "gvisor", "kata", "firecracker"]
+Isolation: TypeAlias = Literal["oci", "gvisor", "kata", "firecracker", "qemu"]
 
 JobPhase: TypeAlias = Literal["awaiting_approval", "scheduled", "running", "cancelling", "cancelled", "succeeded", "failed", "expired", "revoked"]
 

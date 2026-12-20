@@ -12,6 +12,9 @@ struct Args {
 }
 #[derive(Subcommand)]
 enum Action {
+    /// Run in a dedicated Windows guest, connected to COM1 through the SCM.
+    #[cfg(windows)]
+    WindowsService,
     ResolverConfig {
         gateway: std::net::Ipv4Addr,
     },
@@ -66,10 +69,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .await?;
         }
     }
+    #[cfg(windows)]
+    if matches!(&args.command, Action::WindowsService) {
+        if std::env::var("GOLDENHOOP_ISOLATED_AGENT").as_deref() != Ok("1") {
+            return Err("This service requires an explicitly isolated Windows guest".into());
+        }
+        return goldenhoop_agent::service::windows_guest();
+    }
     #[cfg(not(target_os = "linux"))]
     {
         let _ = args;
-        return Err("the execution agent requires a Linux sandbox".into());
+        return Err("use the Linux sandbox agent or a Windows guest service".into());
     }
     #[allow(unreachable_code)]
     Ok(())

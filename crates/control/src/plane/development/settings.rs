@@ -82,7 +82,18 @@ impl Unified {
         w: &Workspace,
         sid: Uuid,
     ) -> Result<Uuid, Fault> {
-        let mut spec = CommandSpec::new(["/bin/sh", "-c", &w.settings.startup]);
+        let mut spec = if w.settings.vm() {
+            CommandSpec::new([
+                "powershell.exe",
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                &w.settings.startup,
+            ])
+        } else {
+            CommandSpec::new(["/bin/sh", "-c", &w.settings.startup])
+        };
         spec.timeout_seconds = w.settings.ttl_seconds.saturating_sub(60).max(1);
         self.configure_command(hub, w, sid, &mut spec, "commands")?;
         let execution: goldenhoop_protocol::Execution = self

@@ -168,6 +168,17 @@ impl AgentServer {
                 json!({"execution_id":id,"after":seq}),
             ),
         ]);
+        if qemu::version(&info.binding.environment).is_some() {
+            tools.push(tool(
+                "environment_list",
+                "Return the one project and version authorized by this grant.",
+                json!({}),
+            ));
+            if info.policy.power {
+                tools.push(tool("sandbox_release","Stop this project after preserving files or the system disk. Requires the observed generation.",json!({"generation":seq})));
+                tools.push(tool("sandbox_restart","Request reboot of this exact VM after user confirmation. Verify readiness before more work.",json!({"generation":seq})));
+            }
+        }
         if info.policy.role == AgentRole::Viewer {
             return tools;
         }
@@ -222,6 +233,7 @@ impl AgentServer {
                     | "sandbox_diagnostics"
                     | "artifact_list"
                     | "artifact_create"
+                    | "artifact_publish"
                     | "execution_get"
                     | "execution_cancel"
             ) {
@@ -260,6 +272,17 @@ impl AgentServer {
         let string = |k: &str| args[k].as_str().ok_or("Missing argument");
         let id = |k: &str| -> CliResult<Uuid> { Ok(string(k)?.parse()?) };
         let result = match name {
+            "environment_list" => {
+                json!({"environments":[{"name":info.binding.environment,"os":info.os,"desktop":info.binding.desktop,"persistence":info.binding.persistence}]})
+            }
+            "sandbox_release" | "sandbox_restart" => {
+                if args["generation"].as_u64() != Some(info.binding.generation) {
+                    return Err("The observed VM generation no longer matches".into());
+                }
+                let result = c.agent_power(info, name == "sandbox_restart").await?;
+                self.session = None;
+                return Ok(response(json!(result)));
+            }
             "files_list" => json!(
                 c.list_files(sid, &sync::remote(info, string("path")?, true)?)
                     .await?

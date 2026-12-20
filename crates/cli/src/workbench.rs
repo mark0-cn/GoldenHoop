@@ -20,7 +20,7 @@ pub(super) enum Action {
         name: Option<String>,
         #[arg(long)]
         desktop: bool,
-        #[arg(long,value_parser=["files","memory","temporary"])]
+        #[arg(long,value_parser=["files","memory","temporary","machine"])]
         keep: Option<String>,
         #[arg(long,value_parser=["offline","allowlist","public"])]
         network: Option<String>,
@@ -31,7 +31,7 @@ pub(super) enum Action {
     /// Apply a transition to the last observed generation. Omit --run only if stopped.
     Apply {
         id: Uuid,
-        #[arg(value_parser=["open","display","save","close","abandon","terminate","hibernate","resume","discard","delete"])]
+        #[arg(value_parser=["open","display","save","close","restart","abandon","terminate","hibernate","resume","discard","delete"])]
         action: String,
         #[arg(long)]
         generation: u64,

@@ -4,6 +4,39 @@ import {icon,tabControl} from "./navigation.js";
 import {projectTools} from "./source.js";
 import {explorer} from "./explorer.js";
 
+// The operational state controls permitted actions. The three observation
+// labels explain what the worker has actually seen during the current boot.
+export function vmSignals(row,compact=false){
+  if(!row.vm||!["running","starting","pending","preparing","unknown","restarting"].includes(row.state))return null;
+  const node=group(compact?"wb-title vm-state":"vm-signals");
+  if(!compact)node.setAttribute("role","status");
+  let previous="";
+  node.update=(binding)=>{
+    const v=binding?.vm_status;
+    const machine={running:"虚拟机运行中",starting:"虚拟机启动中",stopped:"虚拟机已停止"}[v?.machine]||"虚拟机状态未确认";
+    const display={disabled:"未启用桌面",verified:"显示已验证",waiting:"等待显示",unknown:"显示未确认"}[v?.display]||"显示未确认";
+    const guest={waiting:"等待客体服务",agent_ready:"系统就绪 · 可执行命令",guest_agent_connected:"系统服务已响应",unverified:"系统未确认"}[v?.guest]||"系统未确认";
+    const message=v?.guest==="agent_ready"?"客体服务已响应，登录状态请在桌面确认。":
+      v?.guest==="guest_agent_connected"?"QEMU 客体代理已连接，登录状态请在桌面确认。":
+      v?.guest==="waiting"?"正在等待客体服务响应，暂时不能执行命令。":
+      v?.display==="verified"?"可以连接桌面查看启动进度，系统是否已登录需在桌面确认。":"等待最新的虚拟机和系统状态。";
+    const key=[machine,display,guest,message].join("/");
+    node.title=(v?.observed_at?"最近检查 "+date(v.observed_at)+" · ":"")+message;
+    if(previous===key)return;
+    previous=key;
+    const tag=(label,confirmed,busy)=>element("span",label,"badge "+(confirmed?"good":busy?"waiting in-progress":"waiting"));
+    const vm=tag(machine,v?.machine==="running",v?.machine==="starting");
+    if(compact){
+      node.replaceChildren(vm,element("small",[display,guest].join(" · ")));
+    }else{
+      node.replaceChildren(vm,tag(display,v?.display==="verified",v?.display==="waiting"),
+        tag(guest,["agent_ready","guest_agent_connected"].includes(v?.guest),v?.guest==="waiting"),element("small",message));
+    }
+  };
+  node.update(row.binding);
+  return node;
+}
+
 function linkedButton(ctx,title,glyph,fn,cls=""){
   const button=ctx.button(title,fn,"wb-icon "+cls);
   button.prepend(icon(glyph));
@@ -117,7 +150,7 @@ function displayPanel(ctx,r,pane){
       const timer=setTimeout(()=>{if(seq===revision&&!closed&&input.disabled){rfb?.disconnect();sync.hidden=false;status.textContent="连接超时，可以重试。"}},30000);
       rfb.addEventListener("connect",()=>{
         clearTimeout(timer);if(seq!==revision)return;
-        status.textContent="已连接";input.disabled=false;control(true);
+        status.textContent=r.vm?"显示已连接":"已连接";input.disabled=false;control(true);
       });
       rfb.addEventListener("disconnect",()=>{
         clearTimeout(timer);if(seq!==revision||closed)return;
@@ -176,22 +209,26 @@ export function sandboxDesk(ctx,current,preferred){
   const {button,can,admin,openPanel,check,notice}=ctx;
   const node=group("wb-stack sandbox-desk");
   const back=linkedButton(ctx,"我的沙箱","arrow",async()=>{if(!files||await files.dirtyGuard())ctx.toList()},"wb-link");
-  const head=group("desk-lead",back,badge(r.state),
-    element("small",(ctx.environmentNames[r.environment]||r.environment)+" · "+(r.graphical?"图形桌面 · ":"")+(r.mode==="memory"?"可休眠":r.mode==="files"?"保留项目":r.mode==="volume"?"持久卷":"临时使用")));
+  const signals=vmSignals(r);
+  const head=group("desk-lead",back,signals?null:badge(r.state),
+    element("small",(ctx.environmentNames[r.environment]||r.environment)+" · "+(r.graphical?"图形桌面 · ":"")+(r.mode==="memory"?"可休眠":r.mode==="files"?"保留项目":r.mode==="volume"?"持久卷":r.mode==="machine"?"保留整机磁盘":"临时使用")));
   const action=group("actions");
   const run=r.state==="running"&&r.box?.state==="running";
-  if(run&&can("execute"))action.append(linkedButton(ctx,"连接 Agent","plug",()=>ctx.connect(r),"terminal-action"));
+  if(run&&!r.viewer&&can("execute"))action.append(linkedButton(ctx,"连接 Agent","plug",()=>ctx.connect(r),"terminal-action"));
   action.append(linkedButton(ctx,"设置","settings",()=>ctx.config(r)));
   if(run&&can("write")){
+    if(r.mode==="machine")action.append(button("停止并保留磁盘",()=>ctx.act(r,"close")));
     if(r.mode==="files")action.append(button("保存并停止",()=>ctx.act(r,"close")));
     if(r.mode==="memory")action.append(button("休眠",()=>ctx.act(r,"hibernate")));
     if(r.mode==="temporary")action.append(button("停止并删除",()=>ctx.act(r,"terminate"),"danger"));
   }
   const alert=group("desk-alerts");
-  node.append(group("row desk-tools",head,action),alert);
+  node.append(group("row desk-tools",head,action));
+  if(signals)node.append(signals);
+  node.append(alert);
   let files,terminal,desktop,preview;
-  const view={id:r.id,sid:r.box?.id,state:r.state,node,update(next){r=next;},dirty:()=>!!files?.dirty(),guardDirty:()=>files?.dirtyGuard()??true,prepareLeave:async()=>{
-    if(!files)return true;
+  const view={id:r.id,sid:r.box?.id,state:r.state,node,update(next){r=next;signals?.update(next.binding);},dirty:()=>!!files?.dirty(),guardDirty:()=>files?.dirtyGuard()??true,prepareLeave:async()=>{
+    if(!files){desktop?.dispose();return true;}
     if(!await files.dirtyGuard())return false;
     desktop?.dispose();
     await terminal?.closeAll();
@@ -204,9 +241,13 @@ export function sandboxDesk(ctx,current,preferred){
     const body=group("box wb-stack",element("h2",r.name),badge(r.state));
     if(r.state==="stopped"&&can("write"))body.append(element("p","启动后可继续使用已保存的文件。"),button("启动沙箱",()=>ctx.act(r,"open"),"primary"));
     else if(r.state==="hibernated"&&can("write"))body.append(element("p","程序和文件已保存，可从休眠处继续。"),button("唤醒沙箱",()=>ctx.act(r,"resume"),"primary"));
-    else body.append(element("p",r.box?.reason||"此实例暂不可操作，请查看运行记录。"),button("刷新状态",()=>ctx.refresh()));
+    else body.append(element("p",r.box?.reason||(signals?"正在核对虚拟机和显示状态。":"此实例暂不可操作，请查看运行记录。")),button("刷新状态",()=>ctx.refresh()));
     node.append(body);
-    view.mount=()=>{};
+    view.mount=()=>{
+      if(!signals||started)return;
+      started=true;
+      taskTimer=setInterval(()=>{if(alive&&!document.hidden&&!ctx.login.aborted)ctx.refresh()},5000);
+    };
     return view;
   }
   const ui=group("work-split");
@@ -215,9 +256,10 @@ export function sandboxDesk(ctx,current,preferred){
   const pages=[];
   const add=(key,name)=>{pages.push([key,name]);const p=group("desk-pane pane-"+key);panes.set(key,p);return p};
   const term=can("execute")&&ctx.capable(r.box,"commands")?add("terminal","终端"):null;
-  const editor=add("editor","编辑器");
+  const editor=r.viewer?null:add("editor","编辑器");
   const graph=ctx.hasViewer(r)&&can("execute")?add("desktop","桌面"):null;
-  const port=can("execute")&&["kubernetes-gvisor","kubernetes-kata","local-gvisor","local-runc-dev"].includes(r.box.profile)?add("preview","预览"):null;
+  const port=can("execute")&&["kubernetes-qemu","kubernetes-gvisor","kubernetes-kata","local-gvisor","local-runc-dev"].includes(r.box.profile)?add("preview","预览"):null;
+  if(!pages.length){node.append(group("box empty",element("p","桌面暂时无法连接。请检查执行权限及实例状态。"),button("刷新",()=>ctx.refresh())));view.mount=()=>{};return view}
   let activeTab=panes.has(preferred)?preferred:pages[0][0];
   const tabs=tabControl("沙箱工具",pages,activate);
   const toggle=linkedButton(ctx,"文件","folder",()=>{
@@ -232,32 +274,32 @@ export function sandboxDesk(ctx,current,preferred){
     if(id==="desktop")desktop?.show();
     if(id==="preview")preview?.poll(true);
   }
-  files=explorer(ctx,r,()=>activate("editor"));
+  if(editor)files=explorer(ctx,r,()=>activate("editor"));
   if(r.binding&&r.mode==="files"&&can("write")&&can("execute"))files.side.append(projectTools(ctx,r,files));
   if(term)terminal=terminals(ctx,r,term);
   if(graph)desktop=displayPanel(ctx,r,graph);
   if(port)preview=previews(ctx,r,port);
-  const extra=group("actions",toggle);
+  const extra=group("actions",editor?toggle:null);
   if(r.environment==="vscode"&&r.work)extra.append(button("打开 VS Code",async()=>(await ctx.devTools()).editor(r.work)));
   if(r.work&&r.network==="allowlist"&&can("network"))extra.append(button("联网管理",async()=>(await ctx.devTools()).manageNetwork(r.work)));
   right.append(group("row desk-tabs",tabs.tabs,extra));
   for(const [k,v] of panes){tabs.bind(k,v);v.hidden=k!==activeTab;right.append(v)}
-  editor.append(files.editor);
-  ui.append(files.side,right);node.append(ui);
+  if(editor){editor.append(files.editor);ui.append(files.side)}else ui.classList.add("no-files");
+  ui.append(right);node.append(ui);
   const commands=group("actions");
   const cap=r.resources;
   const monitor=group("desk-status",element("span",cap?cap.cpu_millis/1000+" 核 · "+bytes(cap.memory_bytes):"资源待确认"),
     r.work?.workspace_mib?element("span","工作目录 "+bytes(r.work.workspace_mib*2**20)):null,
     r.expires?element("span","到期 "+date(r.expires)):null,
     r.work?.saved_at?element("span","保存于 "+date(r.work.saved_at)):null);
-  if(can("execute"))commands.append(button("新建任务",()=>ctx.jobs.submit(r.box)));
+  if(can("execute")&&!r.viewer)commands.append(button("新建任务",()=>ctx.jobs.submit(r.box)));
   commands.append(button("执行日志",()=>ctx.executionLog(r.box)),button("任务时间线",()=>ctx.timeline(r.box.id,r.box.profile)));
   if(port)commands.append(button("端口",()=>activate("preview")));
   if(can("write")&&r.work&&r.mode!=="memory"){
     if(r.mode==="files")commands.append(button("保存版本",()=>ctx.act(r,"save")),button("保存记录",()=>ctx.versions(r.work)));
-    if(r.environment!=="base")commands.append(button("扩容",async()=>(await ctx.devTools()).expand(r.work)));
+    if(!r.vm&&r.environment!=="base")commands.append(button("扩容",async()=>(await ctx.devTools()).expand(r.work)));
   }
-  if(r.work&&can("write")&&can("execute"))commands.append(button("环境变量",()=>ctx.vars(r)));
+  if(!r.viewer&&r.work&&can("write")&&can("execute"))commands.append(button("环境变量",()=>ctx.vars(r)));
   if(admin())commands.append(button("人工接管",()=>ctx.handoff(r.box)));
   node.append(group("box desk-dock",commands,monitor));
   let clock=0,loading=false;
@@ -266,6 +308,22 @@ export function sandboxDesk(ctx,current,preferred){
     loading=true;
     try{
       const notices=[];
+      if(signals&&r.binding){
+        const observed=r.binding;
+        try{
+          const updated=await ctx.request("v1/sandboxes/"+ctx.uuid(r.id)+"/binding");
+          if(!alive||observed!==r.binding)return;
+          if(updated.id!==r.id||updated.sandbox_id!==observed.sandbox_id||updated.generation!==observed.generation||updated.state!==r.state){
+            signals.update(null);
+            await ctx.refresh();return;
+          }
+          signals.update(updated);
+        }catch(err){
+          if(!alive)return;
+          if(observed===r.binding)signals.update(null);
+          throw err;
+        }
+      }
       if(r.expires&&Date.parse(r.expires)-Date.now()<=180000){
         const remaining=Math.max(0,Math.ceil((Date.parse(r.expires)-Date.now())/60000));
         const prompt=remaining?"本次计算还剩约 "+remaining+" 分钟，请及时保存。":"实例已到期，请刷新核实回收情况。";
@@ -285,9 +343,9 @@ export function sandboxDesk(ctx,current,preferred){
   view.mount=()=>{
     if(started)return;
     started=true;
-    activate(activeTab);files.refresh();poll();
+    activate(activeTab);files?.refresh();poll();
     taskTimer=setInterval(poll,6500);
-    if(preferred==="agent")ctx.connect(r);
+    if(preferred==="agent"&&!r.viewer)ctx.connect(r);
   };
   return view;
 }

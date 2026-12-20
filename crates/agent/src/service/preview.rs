@@ -1,6 +1,7 @@
 //! Loopback-only relay owned by the agent. Never launch a second UID-scoped
 //! command beside a long-running application merely to forward its traffic.
 use super::*;
+#[cfg(target_os = "linux")]
 use std::collections::BTreeSet;
 use tokio::{net::TcpStream, time::timeout};
 
@@ -19,10 +20,12 @@ fn unavailable() -> ApiError {
     )
 }
 
+#[cfg(target_os = "linux")]
 fn owns_listener(uid: Option<u32>, users: Option<&session_users::SessionUsers>) -> bool {
     uid.is_some_and(|id| id == WORKLOAD_UID || users.is_some_and(|u| u.is_active(id)))
 }
 
+#[cfg(target_os = "linux")]
 async fn ports(users: Option<&session_users::SessionUsers>) -> Result<Vec<u16>, ApiError> {
     let mut ports = BTreeSet::new();
     for file in ["/proc/net/tcp", "/proc/net/tcp6"] {
@@ -52,6 +55,10 @@ async fn ports(users: Option<&session_users::SessionUsers>) -> Result<Vec<u16>, 
     Ok(ports.into_iter().collect())
 }
 
+#[cfg(windows)]
+async fn ports() -> Result<Vec<u16>, ApiError> {
+    win::ports()
+}
 impl Streams {
     pub(super) async fn reap(&self) {
         self.0.lock().await.retain(|_, s| {
@@ -64,14 +71,24 @@ impl Streams {
     pub(super) async fn handle(
         &self,
         request: PreviewRequest,
-        users: Option<&session_users::SessionUsers>,
+        #[cfg(target_os = "linux")] users: Option<&session_users::SessionUsers>,
     ) -> Result<PreviewResponse, ApiError> {
         match request {
             PreviewRequest::Ports => Ok(PreviewResponse::Ports {
-                ports: ports(users).await?,
+                ports: ports(
+                    #[cfg(target_os = "linux")]
+                    users,
+                )
+                .await?,
             }),
             PreviewRequest::Open { port } => {
-                if !ports(users).await?.contains(&port) {
+                if !ports(
+                    #[cfg(target_os = "linux")]
+                    users,
+                )
+                .await?
+                .contains(&port)
+                {
                     return Err(unavailable());
                 }
                 if self.0.lock().await.len() >= 32 {
@@ -176,7 +193,7 @@ async fn exchange(socket: &mut TcpStream, data: &[u8]) -> std::io::Result<(Vec<u
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     #[test]

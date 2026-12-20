@@ -7,6 +7,7 @@ mod keys;
 mod live;
 mod scheduling;
 pub(crate) mod shared;
+mod vm_images;
 use crate::gateway::{Config, Error, FORBIDDEN, Instance, Kind, OFFLINE, START, forward, open};
 use axum::{
     Json, Router,
@@ -559,6 +560,16 @@ impl Unified {
                 .iter()
                 .any(|r| r.profile == profile && r.ready);
             let desktop = config.dev.as_ref().is_some_and(|h| !h.displays.is_empty());
+            let published = if let Some(vms) = config.dev.as_ref().and_then(|h| h.qemu.as_ref()) {
+                vms.list()
+                    .map_err(|_| UNAVAILABLE)?
+                    .into_iter()
+                    .filter(|i| i.phase == goldenhoop_protocol::qemu::Phase::Published)
+                    .map(|i| i.profile())
+                    .collect::<HashSet<_>>()
+            } else {
+                HashSet::new()
+            };
             for (name, supported) in [
                 ("sandbox_launch", true),
                 ("workspace_variables", true),
@@ -583,13 +594,40 @@ impl Unified {
                         .is_ok(),
                     _ => allowed,
                 };
-                let ready = allowed && eligible && supported;
+                let mut supported_profiles = vec![];
+                if eligible && supported {
+                    supported_profiles.push(profile.into());
+                }
+                if matches!(
+                    name,
+                    "sandbox_launch"
+                        | "development_desktop"
+                        | "workspace_variables"
+                        | "workspace_versions"
+                        | "workspace_presets"
+                ) {
+                    for vm in &report.runtimes {
+                        if vm.ready
+                            && published.contains(vm.profile.as_str())
+                            && (vm.profile == goldenhoop_protocol::qemu::MANAGED
+                                || matches!(
+                                    name,
+                                    "sandbox_launch" | "development_desktop" | "workspace_presets"
+                                ))
+                        {
+                            supported_profiles.push(vm.profile.clone());
+                        }
+                    }
+                }
+                let ready = allowed && !supported_profiles.is_empty();
                 report.actions.push(AgentAction {
                     id: name.into(),
                     authorized: allowed,
                     ready,
-                    profiles: if ready { vec![profile.into()] } else { vec![] },
-                    reason: if !allowed {
+                    profiles: if ready { supported_profiles } else { vec![] },
+                    reason: if ready {
+                        None
+                    } else if !allowed {
                         Some("permission_denied".into())
                     } else if !supported {
                         Some("unsupported".into())

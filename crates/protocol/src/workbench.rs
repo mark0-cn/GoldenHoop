@@ -11,6 +11,8 @@ pub enum SandboxPersistence {
     Temporary,
     Files,
     Memory,
+    /// Retain the independent VM system disk across stopped generations.
+    Machine,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,6 +81,9 @@ pub struct SandboxBinding {
     pub persistence: SandboxPersistence,
     pub state: String,
     pub startup_execution: Option<Uuid>,
+    /// Optional independent KVM, display and guest observations for QEMU only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vm_status: Option<crate::qemu::VmStatus>,
 }
 
 /// Version-fenced transition of one sandbox. Send the last observed physical

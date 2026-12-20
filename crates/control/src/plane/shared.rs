@@ -27,7 +27,7 @@ fn downloads(config: &Path, clients: &BTreeMap<String, String>) -> Result<Router
     for (platform, sha) in clients {
         let (extension, magic): (&str, &[u8]) = match platform.as_str() {
             "linux-x86_64" => ("", b"\x7fELF"),
-            "windows-x86_64" => (".exe", b"MZ"),
+            "windows-x86_64" | "windows-guest-x86_64" => (".exe", b"MZ"),
             _ => return Err("unknown CLI target".into()),
         };
         if sha.len() != 64
@@ -51,7 +51,9 @@ fn downloads(config: &Path, clients: &BTreeMap<String, String>) -> Result<Router
             platform.clone(),
             json!({"bytes":bytes.len(),"sha256":sha,"version":env!("CARGO_PKG_VERSION")}),
         );
-        let filename = if extension.is_empty() {
+        let filename = if platform == "windows-guest-x86_64" {
+            "attachment; filename=goldenhoop-agent.exe"
+        } else if extension.is_empty() {
             "attachment; filename=goldenhoop"
         } else {
             "attachment; filename=goldenhoop.exe"
@@ -97,7 +99,7 @@ pub(crate) async fn router(
     let api = api.layer(axum::Extension(goldenhoop_control::api::SharedControl));
     let mut control_auth = HeaderValue::from_str(&format!("Bearer {token}"))?;
     control_auth.set_sensitive(true);
-    let member = Member {
+    let mut member = Member {
         port,
         installation: id,
         profiles: vec!["kubernetes-gvisor".into(), "local-firecracker".into()],
@@ -140,6 +142,14 @@ pub(crate) async fn router(
     hub.displays = settings.desktop_environments;
     hub.vault = vault;
     hub.registry = Some(store.clone());
+    hub.qemu = goldenhoop_control::qemu::Registry::load(id).await?;
+    if let Some(registry) = &hub.qemu {
+        use goldenhoop_protocol::qemu::{CONSOLE, MANAGED};
+        member
+            .profiles
+            .extend([CONSOLE.to_string(), MANAGED.to_string()]);
+        registry.resume()?;
+    }
     let group = Unified {
         id,
         auth: BearerAuth::new(token)?,
@@ -234,7 +244,9 @@ impl Unified {
         );
         let preview = post && matches!(parts.as_slice(), ["v1", "sandboxes", _, "preview"]);
         let rotate = post && matches!(parts.as_slice(), ["v1", "api-keys", _, "rotate"]);
-        let extension = agent_path
+        let images = matches!(parts.as_slice(), ["v1", "qemu", ..]);
+        let extension = images
+            || agent_path
             || rotate
             || preview
             || workbench
@@ -267,6 +279,15 @@ impl Unified {
                 .any(|h| h.as_bytes() != self.id.to_string().as_bytes())
         {
             return Err(FORBIDDEN);
+        }
+        if images {
+            if !self.authenticated(req.headers()) || req.uri().query().is_some() {
+                return Err(FORBIDDEN);
+            }
+            let Some(hub) = config.dev.as_ref() else {
+                return Err(UNAVAILABLE);
+            };
+            return Ok(self.qemu_images(hub, req, &parts[2..]).await);
         }
         if post && matches!(parts.as_slice(), ["v1", "agent-grants", _, "claim"]) {
             return Ok(self
@@ -420,6 +441,9 @@ impl Unified {
                 let mut health = self.inventory(config).await?;
                 health["shared_control"] = json!(true);
                 health["agent_pairing"] = json!(1);
+                if config.dev.as_ref().is_some_and(|hub| hub.qemu.is_some()) {
+                    health["qemu"] = json!(1);
+                }
                 let active = self.store()?.runtime_profiles().await.unwrap_or_default();
                 health["profiles_ready"] = json!(
                     active
@@ -428,13 +452,19 @@ impl Unified {
                         .map(|p| &p.id)
                         .collect::<Vec<_>>()
                 );
-                health["instances"][0]["worker_ready"] =
-                    json!(self.members[0].profiles.iter().all(|name| {
-                        active.iter().any(|p| {
-                            p.id == *name
-                                && p.availability == goldenhoop_protocol::Availability::Available
+                health["instances"][0]["worker_ready"] = json!(
+                    self.members[0]
+                        .profiles
+                        .iter()
+                        .filter(|name| !goldenhoop_protocol::qemu::profile(name))
+                        .all(|name| {
+                            active.iter().any(|p| {
+                                p.id == *name
+                                    && p.availability
+                                        == goldenhoop_protocol::Availability::Available
+                            })
                         })
-                    }));
+                );
                 Json(health).into_response()
             }
             "/v1/api-keys" => {

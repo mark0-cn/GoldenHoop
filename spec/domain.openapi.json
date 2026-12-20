@@ -8366,7 +8366,8 @@
           "oci",
           "gvisor",
           "kata",
-          "firecracker"
+          "firecracker",
+          "qemu"
         ]
       },
       "Job": {

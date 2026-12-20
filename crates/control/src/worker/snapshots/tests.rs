@@ -461,7 +461,9 @@ where
         goldenhoop_artifacts::BlobStore::local(&root.join("blobs"), store.installation_id())
             .unwrap();
     let worker = worker(store, backend.clone(), artifacts);
-    let result = AssertUnwindSafe(test(worker.clone(), backend, path))
+    // A restore scenario can embed multiple full worker reconciliations.
+    // Keep the scenario out of the fixture's own future on debug test stacks.
+    let result = AssertUnwindSafe(Box::pin(test(worker.clone(), backend, path)))
         .catch_unwind()
         .await;
     worker.store.close().await;

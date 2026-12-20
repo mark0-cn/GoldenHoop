@@ -1,0 +1,133 @@
+//! Administrator-only, same-origin QEMU disk ingestion. Public catalog and
+//! launch requests only see immutable published version identifiers.
+use super::*;
+use goldenhoop_control::{http::HttpError, qemu::Registry};
+use goldenhoop_protocol::{
+    ApiError, AuditAction, AuditActor, AuditEvent, AuditPhase, ErrorCode,
+    qemu::{self, Import},
+};
+fn bad() -> ApiError {
+    ApiError::new(ErrorCode::InvalidRequest, "Invalid QEMU image request")
+}
+async fn body<T: serde::de::DeserializeOwned>(r: Request<Body>) -> Result<T, ApiError> {
+    let bytes = axum::body::to_bytes(r.into_body(), 8192)
+        .await
+        .map_err(|_| bad())?;
+    serde_json::from_slice(&bytes).map_err(|_| bad())
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Review {
+    sha256: String,
+}
+async fn handle(vm: &Registry, req: Request<Body>, parts: &[&str]) -> Result<Response, ApiError> {
+    let method = req.method().clone();
+    if method == Method::GET && parts == ["images"] {
+        let (windows, problem) = match timeout(Duration::from_secs(6), vm.import_profile()).await {
+            Ok(Ok(profile)) => (Some(profile), None),
+            Ok(Err(e)) => (None, Some(e.message)),
+            Err(_) => (None, Some("Provider check timed out".to_string())),
+        };
+        let items = vm.list()?;
+        let free_staging = vm
+            .max_staging_size()
+            .saturating_sub(Registry::staging_usage(&items));
+        let local = vm.local_budget(&items)?;
+        return Ok(Json(json!({"items":items,"upload_enabled":vm.uploads_enabled(),
+          "clones":vm.clones_enabled(),"max_bytes":vm.max_size(),"max_disk_bytes":vm.max_disk_size(),
+          "max_staging_bytes":vm.max_staging_size(),"remaining_staging_bytes":free_staging,
+          "windows_profile":windows,"local_budget_bytes":local,"part_bytes":qemu::PART,"problem":problem})).into_response());
+    }
+    let ["images", raw, rest @ ..] = parts else {
+        return Err(bad());
+    };
+    let id = Uuid::parse_str(raw).map_err(|_| bad())?;
+    if id.is_nil() || id.to_string() != *raw {
+        return Err(bad());
+    }
+    let image = match (method, rest) {
+        (Method::GET, []) => vm
+            .list()?
+            .into_iter()
+            .find(|item| item.id == id)
+            .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "Unknown upload"))?,
+        (Method::PUT, []) => {
+            let spec = body::<Import>(req).await?;
+            vm.check_target(spec.os).await?;
+            vm.begin(id, spec)?
+        }
+        (Method::PUT, ["parts", index]) => {
+            let sha = req
+                .headers()
+                .get("x-content-sha256")
+                .and_then(|v| v.to_str().ok())
+                .ok_or_else(bad)?
+                .to_owned();
+            let offset = index
+                .parse::<u64>()
+                .map_err(|_| bad())?
+                .checked_mul(qemu::PART as u64)
+                .ok_or_else(bad)?;
+            let bytes = axum::body::to_bytes(req.into_body(), qemu::PART)
+                .await
+                .map_err(|_| bad())?;
+            vm.part(id, offset, &sha, &bytes).await?
+        }
+        (Method::GET, ["parts", index]) => {
+            let p = vm.part_digest(id, index.parse().map_err(|_| bad())?)?;
+            return Ok(Json(json!({"sha256":p.sha256,"bytes":p.size_bytes})).into_response());
+        }
+        (Method::POST, ["verify"]) => vm.verify(id)?,
+        (Method::POST, [action @ ("publish" | "retire")]) => {
+            let review: Review = body(req).await?;
+            vm.publish(id, &review.sha256, *action == "retire").await?
+        }
+        (Method::DELETE, []) => vm.cancel(id).await?,
+        _ => return Err(bad()),
+    };
+    Ok(Json(image).into_response())
+}
+impl Unified {
+    pub(super) async fn qemu_images(
+        &self,
+        hub: &development::Hub,
+        req: Request<Body>,
+        parts: &[&str],
+    ) -> Response {
+        let (Some(vm), Some(store)) = (&hub.qemu, &hub.registry) else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        let mutation = req.method() != Method::GET;
+        let audit = AuditEvent {
+            actor: AuditActor::Bootstrap,
+            key_id: None,
+            request_id: Some(Uuid::new_v4()),
+            target_id: parts.get(1).and_then(|s| s.parse().ok()),
+            sandbox_id: None,
+            action: AuditAction::Template,
+            phase: AuditPhase::RequestStarted,
+            http_status: None,
+        };
+        if mutation && store.append_audit(&audit).await.is_err() {
+            return UNAVAILABLE.into_response();
+        }
+        let mut out = handle(vm, req, parts)
+            .await
+            .unwrap_or_else(|e| HttpError::from(e).into_response());
+        if mutation
+            && store
+                .append_audit(&AuditEvent {
+                    phase: AuditPhase::HttpReturned,
+                    http_status: Some(out.status().as_u16()),
+                    ..audit
+                })
+                .await
+                .is_err()
+        {
+            return UNAVAILABLE.into_response();
+        }
+        out.headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        out
+    }
+}

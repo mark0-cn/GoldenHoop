@@ -22,7 +22,7 @@ export interface LaunchSandbox {
   environment:string;
   name?:string;
   desktop?:boolean;
-  persistence?:"files"|"temporary"|"memory";
+  persistence?:"files"|"temporary"|"memory"|"machine";
   network?:"offline"|"allowlist"|"public";
   ttl_seconds?:number;
   cpu_millis?:number;
@@ -41,8 +41,8 @@ export interface LaunchSandbox {
   retention_seconds?:number;
 }
 export interface AgentConnection {
-  agent_id:Id;key_id:Id;name:string;binding:SandboxBinding;version:number;
-  policy:{role:"viewer"|"developer"|"maintainer";save:boolean;auto_save:boolean;wake:boolean;network:boolean;delete:boolean;max_runs:number};
+  agent_id:Id;key_id:Id;name:string;binding:SandboxBinding;version:number;os?:"linux"|"windows";
+  policy:{role:"viewer"|"developer"|"maintainer";save:boolean;auto_save:boolean;wake:boolean;power?:boolean;network:boolean;delete:boolean;max_runs:number};
   expires_at:string;remaining_runs:number|null;network_revision:number;project_root:"/workspace"|"/workspace/project";
 }
 
@@ -57,7 +57,15 @@ function checkAgent(value:AgentConnection,logicalId:Id,expected?:SandboxBinding)
   return value;
 }
 
+/** Live VM signals, independent of a user login or a connected browser. */
+export interface VmStatus {
+  machine:"starting"|"running"|"stopped"|"unknown";
+  display:"disabled"|"waiting"|"verified"|"unknown";
+  guest:"waiting"|"agent_ready"|"guest_agent_connected"|"unverified";
+  observed_at:string|null;
+}
 export interface SandboxBinding {
+  vm_status?:VmStatus;
   id:Id;
   sandbox_id:Id|null;
   desktop_workspace_id:Id|null;
@@ -69,16 +77,16 @@ export interface SandboxBinding {
   state:string;
   startup_execution:Id|null;
 }
-export type SandboxAction = "open"|"display"|"save"|"close"|"hibernate"|"resume"|"abandon"|"terminate"|"delete"|"discard";
+export type SandboxAction = "restart"|"open"|"display"|"save"|"close"|"hibernate"|"resume"|"abandon"|"terminate"|"delete"|"discard";
 export type SandboxPreset = {id:Id;name:string;version:number;team:boolean;definition:LaunchSandbox};
-export type SandboxCatalog = {environments:{name:string;ready:boolean;desktop:boolean;hibernate:boolean;online_resize:boolean}[];
+export type SandboxCatalog = {environments:{name:string;ready:boolean;desktop:boolean;hibernate:boolean;online_resize:boolean;qemu?:boolean;title?:string;os?:"linux"|"windows";managed?:boolean;machine?:boolean;profile?:string;image?:string}[];
   can_create:boolean;can_network:boolean;service_connections:boolean;allowlist:string[];max_archive_bytes:number;history:number};
 export type SandboxItem = {binding:SandboxBinding;settings:Json;settings_revision:number;version:number;
   expires_at:string|null;workspace_mib:number|null;ready:boolean};
 function checkBinding(row:SandboxBinding, expected?:Id):SandboxBinding {
   check(!!row && (!expected||row.id===id(expected)) && Number.isSafeInteger(row.generation)&&row.generation>=0 &&
     typeof row.environment==="string" && !!row.environment && typeof row.name==="string" && typeof row.state==="string" &&
-    typeof row.desktop==="boolean" && ["temporary","files","memory"].includes(row.persistence) &&
+    typeof row.desktop==="boolean" && ["temporary","files","memory","machine"].includes(row.persistence) &&
     (row.persistence!=="memory"||row.desktop) && (row.state!=="running"||!!row.sandbox_id),"Invalid sandbox binding");
   id(row.id);
   if(row.sandbox_id!==null){id(row.sandbox_id);check(row.generation>0,"Invalid run generation");}
@@ -273,6 +281,11 @@ export class Client {
     check(b.environment===spec.environment && b.persistence===(spec.persistence??"temporary") &&
           (!spec.name||spec.name===b.name) && (!spec.desktop||b.desktop),"Unexpected launch result");
     return b;
+  }
+  /** Pin one published image version. The server checks current capabilities. */
+  async launchQemu(versionId:Id,options:Omit<LaunchSandbox,"environment">,key:string){
+    check(!!key&&options.persistence!=="memory","QEMU needs a key and a disk policy");
+    return this.launchSandbox({...options,environment:"qemu-"+id(versionId).replaceAll("-","").toLowerCase()},key);
   }
   /** An explicit wake can follow a new run only under a project grant. */
   async agentConnect(logicalId:Id,options:{wake?:boolean;expected?:SandboxBinding}={}){

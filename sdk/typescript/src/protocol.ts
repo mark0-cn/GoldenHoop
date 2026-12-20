@@ -200,7 +200,7 @@ export type InteractivePreview = {
   url: string;
 };
 
-export type Isolation = "oci" | "gvisor" | "kata" | "firecracker";
+export type Isolation = "oci" | "gvisor" | "kata" | "firecracker" | "qemu";
 
 export type JobPhase = "awaiting_approval" | "scheduled" | "running" | "cancelling" | "cancelled" | "succeeded" | "failed" | "expired" | "revoked";
 

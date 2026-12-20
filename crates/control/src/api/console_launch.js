@@ -238,7 +238,7 @@ export async function launchForm(ctx,preset="develop",initial={}){
   if(!current())return;
   check(catalog.can_create,"此令牌没有创建沙箱的权限。");
   const options=catalog.environments;
-  const entries=options.map(v=>[v.name,environmentNames[v.name]||v.name]);
+  const entries=options.map(v=>[v.name,v.qemu?v.title+" · "+v.image.slice(-8):environmentNames[v.name]||v.name]);
   check(entries.length,"没有已登记的开发环境。请在系统管理中检查镜像。");
   const form=element("form",null,"launch-form");
   form.method="post";
@@ -246,6 +246,9 @@ export async function launchForm(ctx,preset="develop",initial={}){
   const name=field("名称",initial.name||"","text",{maxLength:60,required:false,placeholder:"留空自动命名"});
   const env=select("开发环境",entries);
   const persistence=storageChoices();
+  const retain=new Option("保留整机磁盘（不保留内存）","machine");
+  if(options.some(o=>o.machine))persistence.input.add(retain);
+  const filesChoice=persistence.input.querySelector('[value="files"]');
   const network=select("联网方式",[["offline","离线"],["allowlist","默认白名单"],["public","开放公网（受控代理）"]]);
   const netTip=element("small");
   const domainsText=valueField("额外允许的域名","","例如 packages.example.com，多个用逗号分隔");
@@ -326,7 +329,17 @@ export async function launchForm(ctx,preset="develop",initial={}){
     update();
   }
   function update(){
-    const item=picked();
+    const item=picked(),vm=!!item?.qemu,viewer=vm&&!item.managed;
+    retain.disabled=retain.hidden=!item?.machine;
+    filesChoice.disabled=viewer;
+    if((retain.disabled&&persistence.input.value==="machine")||(viewer&&persistence.input.value==="files")){
+      persistence.input.value=viewer?"temporary":"files";
+    }
+    if(vm&&persistence.input.value==="memory")persistence.input.value="temporary";
+    if(viewer){desktop.input.checked=true;network.input.value="offline"}
+    if(vm){project.kind.value="empty";project.update()}
+    source.hidden=vm;variables.hidden=advanced.hidden=viewer;
+    if(services.node)services.node.hidden=vm;
     const native=persistence.input.value==="memory";
     if(previousMemory!==native){
       cpu.input.value=native?"1":"2";
@@ -336,47 +349,47 @@ export async function launchForm(ctx,preset="develop",initial={}){
       previousMemory=native;
     }
     persistence.input.querySelector('[value="memory"]').disabled=!item?.hibernate;
-    desktop.input.disabled=native||!item?.desktop;
+    desktop.input.disabled=viewer||native||!item?.desktop;
     if(native)desktop.input.checked=true;
     else if(!item?.desktop)desktop.input.checked=false;
     if(native)network.input.value="offline";
-    network.input.disabled=native||!catalog.can_network;
-    size.label.hidden=!desktop.input.checked;
-    displayHelp.textContent=native?"可以休眠并恢复已打开的程序。":item?.desktop?
+    network.input.disabled=viewer||native||!catalog.can_network;
+    size.label.hidden=vm||!desktop.input.checked;
+    displayHelp.textContent=viewer?"可先连接桌面查看开机过程。没有客体服务时，系统是否已启动需要在桌面中确认。":vm?"客体服务响应后才可使用终端。桌面分辨率由虚拟机管理。":native?"可以休眠并恢复已打开的程序。":item?.desktop?
       "桌面在当前环境中运行，共用相同的文件和资源。":"该环境尚无配套桌面镜像。需要桌面时请选择支持的环境或图形桌面预设。";
     const tools=recipes.find(([k])=>k===item?.name)?.[1]||"Shell · 常用命令";
-    environmentNote.textContent=native?"Linux · XFCE":tools;
+    environmentNote.textContent=vm?[item.os==="windows"?"Windows":"Linux","QEMU",viewer?"仅桌面":"支持 Guest Agent"].join(" · "):native?"Linux · XFCE":tools;
     const net=network.input.value;
-    netTip.textContent=native?"可休眠桌面使用独立的网络策略。":!catalog.can_network?"当前密钥无联网管理权限。":
+    netTip.textContent=viewer?"此镜像不接入网络。":vm&&net!=="offline"?"联网仅适用于终端内使用代理的程序。":native?"可休眠桌面使用独立的网络策略。":!catalog.can_network?"当前密钥无联网管理权限。":
       net==="offline"?"只在沙箱内运行。安装依赖可选默认白名单。":net==="allowlist"?
       "已包含 "+catalog.allowlist.length+" 个软件源域名，运行中可增删自定义域名。":"允许通过代理访问公网 HTTPS 及部分 HTTP 请求。内网、主机和元数据地址仍被隔离。";
     domainsText.label.hidden=net!=="allowlist";
-    services.update(!native&&net!=="offline");
+    services.update(!vm&&!native&&net!=="offline");
     for(const field of [memory,ttl,cwd])field.input.disabled=native;
     for(const field of [idle,retention])field.label.hidden=!native;
-    cpu.input.step=native?"1":"0.25";cpu.input.min=cpu.input.step;
+    cpu.input.step=native||vm?"1":"0.25";cpu.input.min=cpu.input.step;
     cpu.input.max=String(Math.min(8,((native?catalog.desktop_limits:catalog.command_limits)?.cpu_millis||8000)/1000));
     space.label.hidden=native||!item?.online_resize;
     for(const opt of space.input.options)opt.disabled=opt.value!=="auto"&&Number(opt.value)>Number(memory.input.value)*1024;
     if(space.input.selectedOptions[0]?.disabled)space.input.value="auto";
     const caps=native?catalog.desktop_limits:catalog.command_limits;
     if(!native)memory.input.max=String(Math.min(16,(caps?.memory_bytes||16*2**30)/2**30));
-    resourceHint.textContent=(native?"释放计算资源请先休眠。":"目录数据占用沙箱内存，可用容量受内存上限约束。")+
+    resourceHint.textContent=vm?"分配整核 CPU 和独立系统盘，虚拟机还需占用额外的节点内存。":(native?"释放计算资源请先休眠。":"目录数据占用沙箱内存，可用容量受内存上限约束。")+
       (caps?.pids?"此环境固定最多 "+(native?Math.min(256,caps.pids):caps.pids)+" 个进程。":"");
     const mode=persistence.input.value;
     const available=quota?.available;
-    const message=native?"到期前请主动休眠，或设置空闲休眠。":mode==="files"?
+    const message=mode==="machine"?"停止后保留独立的系统盘，继续占用存储。请在关机前保存已打开的文件。":vm&&mode==="files"?"保存项目目录。系统盘的其他更改在释放后丢弃。":native?"到期前请主动休眠，或设置空闲休眠。":mode==="files"?
       "保存并停止会保留项目和缓存。到期前请保存，未保存的更改会丢失。":"停止或到期后，临时文件将被删除。";
     replicas.label.hidden=replicas.input.disabled=project.kind.value!=="empty";
     const quantity=replicas.input.disabled?1:Math.max(1,replicas.input.valueAsNumber||1);
-    warm.label.hidden=warm.input.disabled=!catalog.prewarm||native&&(idle.input.value!=="0"||retention.input.value!=="0");
+    warm.label.hidden=warm.input.disabled=mode==="machine"||!catalog.prewarm||native&&(idle.input.value!=="0"||retention.input.value!=="0");
     const pool=warm.input.checked&&!warm.input.disabled;
     const limit=available&&!pool&&(available.sandboxes<quantity||available.memory_bytes<quantity*Number(memory.input.value)*2**30||available.cpu_millis<quantity*Number(cpu.input.value)*1000||
       Number.isFinite(available.pids)&&available.pids<quantity*(caps?.pids||0));
     const warning=limit?"可用配额不足，请调整资源或先停止其他沙箱。":
       !native&&!item?.ready?"此开发环境暂时不可用。":native&&!item?.hibernate?"此环境不支持内存休眠。":"";
     const plan=group("wb-stack",
-      element("h3","本次申请"),element("strong",(environmentNames[item.name]||item.name)+(desktop.input.checked?" · 桌面":"")),
+      element("h3","本次申请"),element("strong",(item.title||environmentNames[item.name]||item.name)+(desktop.input.checked?" · 桌面":"")),
       quantity>1?element("strong",quantity+" 个沙箱 · 共 "+Number(cpu.input.value)*quantity+" 核 · "+Number(memory.input.value)*quantity+" GiB"):null,
       element("span",(quantity>1?"每个 ":"")+cpu.input.value+" 核 · "+memory.input.value+" GiB · "+(pool?"最长 ":"")+ttl.input.selectedOptions[0].textContent),
       pool?element("small","匹配到预热实例时，以该实例的剩余时间为准。"):null,
@@ -392,6 +405,7 @@ export async function launchForm(ctx,preset="develop",initial={}){
   if(initial.environment&&entries.some(([n])=>n===initial.environment)){
     env.input.value=initial.environment;
     if(initial.desktop&&picked().desktop)desktop.input.checked=true;
+    if(picked()?.qemu&&!initial.memory_mib)memory.input.value="4";
     if(initial.persistence&&initial.persistence!=="memory")persistence.input.value=initial.persistence;
     if(initial.memory_mib)memory.input.value=String(initial.memory_mib/1024);
     if(initial.cpu_millis)cpu.input.value=String(initial.cpu_millis/1000);
@@ -413,6 +427,13 @@ export async function launchForm(ctx,preset="develop",initial={}){
   }
   env.input.addEventListener("change",()=>{
     if(!picked()?.hibernate&&persistence.input.value==="memory")persistence.input.value="files";
+    if(picked()?.qemu){
+      desktop.input.checked=true;
+      cpu.input.value=String(Math.max(1,Math.ceil(Number(cpu.input.value)||2)));
+      memory.input.value=String(Math.max(4,Number(memory.input.value)||4));
+      space.input.value="auto";
+      network.input.value="offline";
+    }
   });
   form.addEventListener("change",update);
   form.addEventListener("input",event=>{if([cpu.input,memory.input,replicas.input].includes(event.target))update()});
@@ -423,7 +444,8 @@ export async function launchForm(ctx,preset="develop",initial={}){
     if(submit.disabled)return;
     error.textContent="";
     try{
-      const input=project.value();
+      const vm=picked()?.qemu,viewer=vm&&!picked().managed;
+      const input=vm?null:project.value();
       const native=persistence.input.value==="memory";
       check(!input||!native,"导入开发项目请选「保留项目文件和依赖缓存」。");
       check(!input||!startup.input.value,"导入完成后请在沙箱里设置启动命令，避免在文件到齐前执行。");
@@ -435,10 +457,10 @@ export async function launchForm(ctx,preset="develop",initial={}){
       const spec={name:name.input.value.trim(),environment:env.input.value,desktop:desktop.input.checked,
         network:network.input.value,persistence:persistence.input.value,cpu_millis:cpu.input.valueAsNumber*1000,
         memory_mib:memory.input.valueAsNumber*1024,ttl_seconds:Number(ttl.input.value),working_directory:cwd.input.value,
-        variables:variable.value(),connections:services.value(),template_variables:initial.template_variables||{},labels:metadata.value(),startup:startup.input.value};
+        variables:viewer?{}:variable.value(),connections:vm?{}:services.value(),template_variables:viewer?{}:initial.template_variables||{},labels:metadata.value(),startup:viewer?"":startup.input.value};
       for(const key of Object.keys(spec.connections))check(!Object.hasOwn(spec.variables,key)&&!Object.hasOwn(spec.template_variables,key),"凭据引用不能覆盖已有的普通变量。");
       if(spec.network==="allowlist")spec.allow_hosts=domains(domainsText.input.value);
-      if(spec.desktop)spec.resolution=size.input.value;
+      if(spec.desktop&&!vm)spec.resolution=size.input.value;
       if(native){spec.idle_seconds=Number(idle.input.value);spec.retention_seconds=Number(retention.input.value)}
       if(!space.label.hidden&&space.input.value!=="auto")spec.workspace_mib=Number(space.input.value);
       if(warm.input.checked&&!warm.input.disabled)spec.prefer_warm=true;
@@ -456,7 +478,7 @@ export async function launchForm(ctx,preset="develop",initial={}){
       const key=replay;
       const execute=async(index=0)=>{
         const body=quantity===1||!spec.name?spec:{...spec,name:spec.name+"-"+(index+1)};
-        const launched=await ctx.request("v1/sandboxes/launch",{method:"POST",key:quantity===1?key:key+"-"+index,body,signal:AbortSignal.timeout(410000)});
+        const launched=await ctx.request("v1/sandboxes/launch",{method:"POST",key:quantity===1?key:key+"-"+index,body,signal:AbortSignal.timeout(vm?735000:410000)});
         check(launched.sandbox_id&&launched.state==="running","已登记沙箱，请到沙箱列表检查启动状态。");
         if(input){
           try{

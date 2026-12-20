@@ -111,11 +111,16 @@ pub(super) async fn connect(
         .as_ref()
         .ok_or_else(super::desktop::unavailable)?;
     let worker = app.store.worker_for_sandbox(binding.sandbox_id).await?;
-    if !worker.profiles.iter().any(|p| {
-        (p.id == "local-firecracker"
-            && p.placement == Placement::Local
-            && p.isolation == Isolation::Firecracker
-            && require_capability(p, Capability::MemorySnapshot).is_ok())
+    let actual = app.store.sandbox(binding.sandbox_id).await?.sandbox.profile;
+    if !worker.profiles.iter().filter(|p| p.id == actual).any(|p| {
+        (goldenhoop_protocol::qemu::profile(&p.id)
+            && p.placement == Placement::Kubernetes
+            && p.isolation == Isolation::Qemu
+            && require_capability(p, Capability::NetworkIsolation).is_ok())
+            || (p.id == "local-firecracker"
+                && p.placement == Placement::Local
+                && p.isolation == Isolation::Firecracker
+                && require_capability(p, Capability::MemorySnapshot).is_ok())
             || (p.id == "kubernetes-gvisor"
                 && p.placement == Placement::Kubernetes
                 && p.isolation == Isolation::Gvisor
