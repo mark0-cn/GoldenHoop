@@ -304,6 +304,7 @@ impl Accounts {
             "activate" | "reset" => self.consume(action, read(&data)?).await,
             "settings" if admin => self.save_settings(read(&data)?).await,
             "test" if admin => self.test_relay().await,
+            "send-test" if admin => self.send_test_mail(read(&data)?).await,
             "create" if admin => self.create(read(&data)?).await,
             "update" if admin => self.update(read(&data)?).await,
             "temporary" if admin => self.temporary(read(&data)?).await,

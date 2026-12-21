@@ -583,6 +583,15 @@ form.dev-add {display:grid;align-items:end;grid-template-columns:minmax(0,1fr) a
 .directory .actions button{min-height:42px}
 .directory .actions,.directory .row{flex-wrap:wrap}
 .directory code{white-space:normal;overflow-wrap:anywhere}
+.mail-paper{border:1px solid #d8e4e1;border-radius:10px;background:#fff;min-width:0}
+.mail-paper strong{display:block;padding:14px 16px;border-bottom:1px solid #e0e9e6}
+.mail-paper pre{background:transparent;color:#233c3a;font:inherit;line-height:1.7;padding:16px;word-break:normal;overflow-wrap:anywhere}
+.mail-form{grid-template-columns:minmax(0,1fr)}
+.mail-form label[for=mailTemplate]{margin-bottom:-.55rem}
+.mail-history summary{font-weight:650;cursor:pointer}
+.mail-history>small{display:block;margin:8px 0 12px}
+.mail-history .warn{color:#784309;background:#fff3d4}
+.mail-history .table td:last-child{white-space:normal;min-width:0}
 .account-settings{display:grid;gap:1rem;padding-top:1rem}
 .account-settings .columns{display:grid;gap:1rem;grid-template-columns:minmax(0,1.6fr) minmax(10rem,1fr)}
 #panel .auth-form button{min-height:46px}

@@ -23,9 +23,13 @@ pub(super) async fn lookup<T: DeserializeOwned>(
 }
 
 pub(super) async fn event(tx: &mut Tx<'_>, action: &str, account: &str) -> Result<()> {
+    record(tx, json!({"at":Utc::now(),"action":action,"email":account})).await
+}
+
+pub(super) async fn record(tx: &mut Tx<'_>, item: Value) -> Result<()> {
     let mut recent: Vec<Value> = lookup(tx, "browser-events-v1").await?.unwrap_or_default();
     recent.truncate(99);
-    recent.insert(0, json!({"at":Utc::now(),"action":action,"email":account}));
+    recent.insert(0, item);
     put(tx, "browser-events-v1", &recent).await
 }
 
@@ -68,7 +72,8 @@ impl Accounts {
         let cfg = self.settings().await?;
         Ok(
             json!({"users":items.iter().map(Account::view).collect::<Vec<_>>(),
-            "settings":cfg.view(),"can_configure_mail":self.vault.is_some(),"events":events}),
+            "settings":cfg.view(),"can_configure_mail":self.vault.is_some(),"events":events,
+            "templates":self.mail_previews(&cfg)}),
         )
     }
 

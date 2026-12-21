@@ -8,6 +8,17 @@ use lettre::{
 };
 use records::{event, lookup, put, user};
 
+mod delivery;
+use delivery::{Template, letter, skipped};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Sample {
+    email: String,
+    template: Template,
+    revision: u64,
+}
+
 const SETTINGS: &str = "browser-settings-v1";
 const MAIL_KEY: Uuid = Uuid::from_u128(0x031d7854092d4504863126559d6aba68);
 
@@ -141,21 +152,25 @@ impl Mailer for Relay {
         } else {
             AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&cfg.host)
         }
-        .map_err(|_| smtp_failure())?
+        .map_err(delivery::smtp_error)?
         .port(cfg.port)
         .timeout(Some(Duration::from_secs(12)))
         .credentials(Credentials::new(cfg.username.clone(), password.to_string()))
         .build();
         timeout(Duration::from_secs(24), async {
             if let Some(message) = letter {
-                relay.send(message).await.map_err(|_| smtp_failure())?;
-            } else if !relay.test_connection().await.map_err(|_| smtp_failure())? {
+                relay.send(message).await.map_err(delivery::smtp_error)?;
+            } else if !relay
+                .test_connection()
+                .await
+                .map_err(delivery::smtp_error)?
+            {
                 return Err(smtp_failure());
             }
             Ok(())
         })
         .await
-        .map_err(|_| smtp_failure())?
+        .map_err(|_| Failure(StatusCode::GATEWAY_TIMEOUT, "mail_timeout"))?
     }
 }
 
@@ -269,7 +284,7 @@ impl Accounts {
         let cfg = self.settings().await?;
         let result = self.mailer.deliver(&cfg, cfg.open(self)?, None).await;
         let mut tx = self.write().await?;
-        event(
+        delivery::record_mail(
             &mut tx,
             if result.is_ok() {
                 "relay_ok"
@@ -277,6 +292,8 @@ impl Accounts {
                 "relay_failed"
             },
             "",
+            None,
+            result.as_ref().err().map(|e| e.1),
         )
         .await?;
         tx.commit().await?;
@@ -295,7 +312,12 @@ impl Accounts {
             (email(&read::<Address>(data)?.email)?, None)
         };
         let activate = action != "forgot";
-        let purpose = if activate { "activate" } else { "reset" };
+        let template = if activate {
+            Template::Activate
+        } else {
+            Template::Reset
+        };
+        let purpose = template.key();
         self.throttle("mail", &address, 3).await?;
         let cfg = self.settings().await?;
         if activate && !cfg.registration {
@@ -321,8 +343,19 @@ impl Accounts {
         let account = match existing {
             Some(id) => {
                 let a: Account = lookup(&mut tx, &user(id)).await?.ok_or_else(unavailable)?;
-                if a.email != address || !a.enabled || a.activated == activate {
-                    return Ok(response);
+                if a.email != address {
+                    return Err(unavailable());
+                }
+                if !a.enabled {
+                    return skipped(tx, template, &address, "account_disabled").await;
+                }
+                if a.activated == activate {
+                    let reason = if activate {
+                        "already_activated"
+                    } else {
+                        "not_activated"
+                    };
+                    return skipped(tx, template, &address, reason).await;
                 }
                 if let Some(new_hash) = hash {
                     // A fresh registration can replace an unverified password.
@@ -338,7 +371,7 @@ impl Accounts {
             }
             None => {
                 let Some(hash) = hash else {
-                    return Ok(response);
+                    return skipped(tx, template, &address, "account_missing").await;
                 };
                 let a = Account::new(address.clone(), hash);
                 records::insert(&mut tx, &a).await?;
@@ -355,17 +388,11 @@ impl Accounts {
             verifier: fingerprint(&code),
         };
         put(&mut tx, &link_key(purpose, account.id), &proof).await?;
-        let intent = if activate {
-            "激活账号"
-        } else {
-            "重置密码"
-        };
-        let message=Message::builder()
-            .from(cfg.sender.parse().map_err(|_|invalid())?)
-            .to(address.parse().map_err(|_|invalid())?)
-            .subject(format!("GoldenHoop | {intent}"))
-            .body(format!("请在 {} 分钟内打开以下链接，按页面提示{intent}。\n\n{}#{purpose}={code}\n\n如果你没有发起这次请求，请忽略这封邮件。不要转发此链接。",cfg.minutes,self.base))
-            .map_err(|_|invalid())?;
+        let message = letter(
+            &cfg,
+            &address,
+            template.render(&self.base, cfg.minutes, Some(&code)),
+        )?;
         tx.commit().await?;
         tokio::spawn(async move {
             let _slot = slot;
@@ -377,7 +404,15 @@ impl Accounts {
                 (false, false) => "reset_failed",
             };
             if let Ok(mut tx) = self.write().await
-                && event(&mut tx, action, &address).await.is_ok()
+                && delivery::record_mail(
+                    &mut tx,
+                    action,
+                    &address,
+                    Some(template),
+                    result.as_ref().err().map(|e| e.1),
+                )
+                .await
+                .is_ok()
             {
                 let _ = tx.commit().await;
             }

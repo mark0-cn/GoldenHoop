@@ -39,7 +39,7 @@ impl mail::Mailer for Mailbox {
             let link = text
                 .split_whitespace()
                 .find(|v| v.starts_with("https://192.168.88.2/console/#"))
-                .unwrap()
+                .unwrap_or(&text)
                 .to_string();
             *self.latest.lock().await = Some(link);
         }
@@ -326,6 +326,8 @@ async fn untrusted_requests_cannot_manage_accounts_or_consume_links_by_get() {
         (Method::GET, "admin"),
         (Method::GET, "activate"),
         (Method::POST, "settings"),
+        (Method::GET, "send-test"),
+        (Method::POST, "send-test"),
         (Method::POST, "create"),
         (Method::POST, "login"),
     ] {
@@ -339,4 +341,158 @@ async fn untrusted_requests_cannot_manage_accounts_or_consume_links_by_get() {
         assert_eq!(res.status(), StatusCode::FORBIDDEN);
         assert_eq!(res.headers()[header::CACHE_CONTROL], "no-store");
     }
+}
+
+fn sample_request(address: &str, template: &str, revision: u64) -> mail::Sample {
+    serde_json::from_value(json!({"email":address,"template":template,"revision":revision}))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn admin_test_mail_works_without_signup_or_any_account() {
+    let (_dir, mut a, mail) = service().await;
+    let token = nonce();
+    Arc::get_mut(&mut a).unwrap().admin = BearerAuth::new(&token).unwrap();
+    let mut cfg = policy();
+    cfg["registration"] = json!(false);
+    a.save_settings(serde_json::from_value(cfg).unwrap())
+        .await
+        .unwrap();
+    let routes = a.clone().router();
+    let send = |credential: &str, template: &str| {
+        Request::builder()
+            .method(Method::POST)
+            .uri("/console/auth/send-test")
+            .header(header::AUTHORIZATION, format!("Bearer {credential}"))
+            .header("x-goldenhoop-console", "1")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({"email":EMAIL,"template":template,"revision":1}).to_string(),
+            ))
+            .unwrap()
+    };
+    assert_eq!(
+        routes
+            .clone()
+            .oneshot(send(&nonce(), "test"))
+            .await
+            .unwrap()
+            .status(),
+        FORBIDDEN
+    );
+    assert_eq!(
+        routes
+            .clone()
+            .oneshot(send(&token, "other"))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert!(
+        a.send_test_mail(sample_request("test@sub.example.org", "test", 1))
+            .await
+            .is_err()
+    );
+    assert!(
+        a.send_test_mail(sample_request(EMAIL, "test", 0))
+            .await
+            .is_err()
+    );
+    assert!(mail.latest.lock().await.is_none());
+    assert!(
+        !a.settings()
+            .await
+            .unwrap()
+            .public()
+            .to_string()
+            .contains("templates")
+    );
+    let view = a.dashboard().await.unwrap();
+    for (pos, kind) in ["test", "activate", "reset"].into_iter().enumerate() {
+        let response = routes.clone().oneshot(send(&token, kind)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let sent = mail.latest.lock().await.take().unwrap();
+        let sample = &view["templates"][pos]["sample"];
+        assert_eq!(sample["template"], kind);
+        assert!(!sent.contains("#activate=") && !sent.contains("#reset="));
+        assert_eq!(
+            sent.replace("\r\n", "\n").trim(),
+            sample["body"].as_str().unwrap()
+        );
+        assert!(!sent.contains("test mail credential"));
+        if kind != "test" {
+            assert!(sample["subject"].as_str().unwrap().starts_with("【测试】"));
+        }
+    }
+    assert!(a.account(EMAIL).await.unwrap().is_none());
+    let link_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM meta WHERE key LIKE 'browser-link%'")
+            .fetch_one(&a.db)
+            .await
+            .unwrap();
+    assert_eq!(link_count, 0);
+    assert_eq!(
+        a.dashboard().await.unwrap()["events"][0]["action"],
+        "test_sent"
+    );
+    mail.offline.store(true, Ordering::Relaxed);
+    assert!(
+        a.send_test_mail(sample_request(EMAIL, "test", 1))
+            .await
+            .is_err()
+    );
+    let log = a.dashboard().await.unwrap();
+    assert_eq!(log["events"][0]["action"], "test_failed");
+    assert_eq!(log["events"][0]["reason"], "login_unavailable");
+    assert!(!log.to_string().contains("test mail credential"));
+    assert_eq!(
+        a.send_test_mail(sample_request(EMAIL, "test", 1))
+            .await
+            .unwrap_err()
+            .0,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+}
+
+#[tokio::test]
+async fn skipped_delivery_reasons_are_visible_only_to_admins() {
+    let (_dir, a, mail) = service().await;
+    a.save_settings(serde_json::from_value(policy()).unwrap())
+        .await
+        .unwrap();
+    let data = serde_json::to_vec(&json!({"email":EMAIL})).unwrap();
+    let accepted = json!({"accepted":true});
+    assert_eq!(
+        a.clone().send_link("forgot", &data).await.unwrap(),
+        accepted
+    );
+    assert_eq!(
+        a.dashboard().await.unwrap()["events"][0]["reason"],
+        "account_missing"
+    );
+    let mut account = Account::new(EMAIL.into(), nonce());
+    let mut tx = a.write().await.unwrap();
+    records::insert(&mut tx, &account).await.unwrap();
+    tx.commit().await.unwrap();
+    for (active, enabled, action, reason) in [
+        (false, true, "forgot", "not_activated"),
+        (true, true, "resend", "already_activated"),
+        (true, false, "forgot", "account_disabled"),
+    ] {
+        a.attempts.lock().await.clear();
+        account.activated = active;
+        account.enabled = enabled;
+        let mut tx = a.write().await.unwrap();
+        records::put(&mut tx, &records::user(account.id), &account)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(a.clone().send_link(action, &data).await.unwrap(), accepted);
+        let entry = &a.dashboard().await.unwrap()["events"][0];
+        assert_eq!(entry["action"], "mail_skipped");
+        assert_eq!(entry["reason"], reason);
+        assert_eq!(entry["email"], EMAIL);
+    }
+    assert!(mail.latest.lock().await.is_none());
 }

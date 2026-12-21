@@ -23,7 +23,14 @@ Use the shared HTTPS endpoint. Sign in with the installation administrator token
 
 Administrators can create accounts without SMTP. Under **Registration and email**, configure the exact company email domain, SMTP host, sender and application password. Use TLS on 465 or STARTTLS on 587. The service requires the installation vault key to protect the credential. Enter a new credential when changing the host or sender.
 
-Save the configuration and test SMTP authentication. This test does not send mail. Enable self-registration only after confirming that recipients can reach the shared HTTPS address. A subdomain needs an exact match. New users confirm activation from their email. The sign-in screen offers password recovery when mail is configured. Each link is single-use and defaults to 15 minutes. Check the account event log for delivery failures. Existing activated accounts can sign in during a mail outage.
+In **System administration → Accounts**, verify delivery before enabling registration.
+
+1. Save the settings. **Test SMTP connection** checks authentication without sending mail.
+2. **Preview templates** shows activation and password reset messages. Real links are single-use and default to 15 minutes.
+3. Choose **Send test email**, enter an address in the configured domain and review the sample before sending it. The recipient needs no account. Tests never create accounts, change passwords or issue usable links. Without a domain, only the sender address is eligible.
+4. Open **Mail delivery history**. Submitted means the SMTP server accepted the message. Check the inbox to confirm delivery. Skipped messages show why no mail was sent, for example a missing or inactive account. Failures include troubleshooting guidance. Only administrators can see these records, filtered from the last 100 account events. Connection checks appear in the sign-in and account history.
+
+Enable self-registration only after confirming that recipients can reach the shared HTTPS address. A subdomain needs an exact match. New users confirm activation from their email. The sign-in screen offers password recovery when mail is configured. Existing activated accounts can sign in during a mail outage.
 
 <a name="project-work"></a>
 

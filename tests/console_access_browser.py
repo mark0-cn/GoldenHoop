@@ -22,6 +22,13 @@ def access_flows(browser, assets):
     settings = dict(domain="example.test", registration=True, minutes=15, host="smtp.example.test",
                     port=465, sender="service@example.test", username="service@example.test", configured=True, revision=1)
     send = []
+    mail_events = [dict(action="mail_skipped", email="new@example.test", template="reset",
+                        reason="account_missing", at="2026-01-01T00:00:00Z")]
+    def example(kind, sample):
+        return dict(template=kind, subject=("【测试】" if sample else "") + "GoldenHoop | " + kind,
+                    body="仅供预览，不含有效链接")
+    templates = [dict(preview=example(kind,False), sample=example(kind,True))
+                 for kind in ("test","activate","reset")]
     base = "https://console.example.test/console/"
     proof = uuid4().hex + "." + uuid4().hex + uuid4().hex
 
@@ -53,7 +60,16 @@ def access_flows(browser, assets):
                 assert req.post_data_json["code"] == proof
                 return route.fulfill(json={"completed":True})
             if op == "admin":
-                return route.fulfill(json=dict(users=[identity],settings=settings,can_configure_mail=True,events=[]))
+                return route.fulfill(json=dict(users=[identity],settings=settings,can_configure_mail=True,
+                                               events=mail_events,templates=templates))
+            if op == "send-test":
+                assert req.headers.get("authorization") == "Bearer fixture-admin"
+                assert req.post_data_json == dict(email="new@example.test",template="reset",revision=1)
+                if send.count("send-test")==1:
+                    return route.fulfill(status=502,json={"code":"mail_auth"})
+                mail_events.insert(0,dict(action="test_sent",template="reset",email="new@example.test",
+                                         at="2026-01-02T00:00:00Z"))
+                return route.fulfill(json=dict(submitted=True,logged=True))
             if op == "create":
                 return route.fulfill(json=dict(user={**identity, "temporary_until":"2031-06-01T00:00:00Z"},
                                                temporary_password=temporary))
@@ -148,6 +164,29 @@ def access_flows(browser, assets):
         page.locator("#authenticate button").click()
         expect(page.locator("#content")).to_contain_text(address)
         fits("accounts")
+        btn("模板预览").click()
+        expect(page.locator(".mail-paper")).to_contain_text("GoldenHoop | activate")
+        page.locator("#mailTemplate").select_option("reset")
+        expect(page.locator(".mail-paper")).to_contain_text("GoldenHoop | reset")
+        fits("mail-preview")
+        page.locator(".mail-form").get_by_role("button",name="关闭").click()
+        btn("发送测试邮件").click()
+        page.locator("#mailTemplate").select_option("reset")
+        expect(page.locator(".mail-paper")).to_contain_text("【测试】")
+        page.locator("#testMailAddress").fill("new@example.test")
+        fits("mail-send")
+        assert "send-test" not in send
+        send_sample=page.locator(".mail-form").get_by_role("button",name="发送测试邮件")
+        send_sample.click()
+        expect(page.locator(".mail-form [role=alert]")).to_contain_text("SMTP 认证失败")
+        send_sample.click()
+        expect(page.locator("#panel")).not_to_be_visible()
+        expect(page.locator(".mail-history summary")).to_contain_text("2 条")
+        page.locator(".mail-history summary").click()
+        expect(page.locator(".mail-history")).to_contain_text("收件邮箱尚未注册")
+        expect(page.locator(".mail-history")).to_contain_text("已提交")
+        assert send.count("send-test")==2
+        fits("mail-results")
         btn("注册与邮件").click()
         expect(page.locator("#mailSecret")).to_have_value("")
         btn("取消").click()
