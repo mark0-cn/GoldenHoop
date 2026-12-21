@@ -21,11 +21,37 @@ struct Review {
     sha256: String,
     confirmed_clean_sha256: Option<String>,
 }
+// Keep the original flat request shape strict. A flattened Import can silently
+// consume unknown fields instead of rejecting misspelled disk options.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct BeginImage {
     image_version: Option<String>,
-    #[serde(flatten)]
-    spec: Import,
+    name: String,
+    format: qemu::Format,
+    os: qemu::Guest,
+    firmware: qemu::Firmware,
+    bus: qemu::Bus,
+    managed: bool,
+    bytes: u64,
+    sha256: Option<String>,
+}
+impl BeginImage {
+    fn into_parts(self) -> (Import, Option<String>) {
+        (
+            Import {
+                name: self.name,
+                format: self.format,
+                os: self.os,
+                firmware: self.firmware,
+                bus: self.bus,
+                managed: self.managed,
+                bytes: self.bytes,
+                sha256: self.sha256,
+            },
+            self.image_version,
+        )
+    }
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -144,10 +170,7 @@ async fn handle(
             .find(|item| item.id == id)
             .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "Unknown upload"))?,
         (Method::PUT, []) => {
-            let BeginImage {
-                spec,
-                image_version,
-            } = body(req).await?;
+            let (spec, image_version) = body::<BeginImage>(req).await?.into_parts();
             vm.check_target(spec.os).await?;
             vm.begin_versioned(id, spec, image_version)?
         }
@@ -279,7 +302,7 @@ mod tests {
         req["image_version"] = serde_json::json!("v4.0.1");
         let named: super::BeginImage = serde_json::from_value(req.clone()).unwrap();
         assert_eq!(named.image_version.as_deref(), Some("v4.0.1"));
-        assert_eq!(named.spec, plain.spec);
+        assert_eq!(named.into_parts().0, plain.into_parts().0);
         req["pvc"] = serde_json::json!("unknown");
         assert!(serde_json::from_value::<super::BeginImage>(req).is_err());
     }
