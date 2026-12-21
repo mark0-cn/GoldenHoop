@@ -322,6 +322,11 @@ export async function launchForm(ctx,preset="develop",initial={}){
   error.setAttribute("role","alert");
   const actions=group("form-actions",cancel,submit);
   const picked=()=>options.find(x=>x.name===env.input.value);
+  function applyVmDefaults(){
+    const boot=picked()?.boot_defaults;
+    cpu.input.value=String((boot?.cpu_millis??2000)/1000);
+    memory.input.value=String((boot?.memory_mib??4096)/1024);
+  }
   let previousMemory=false;
   let selected=preset;
   const shortcuts=cards(ctx,preset,choose);
@@ -329,6 +334,7 @@ export async function launchForm(ctx,preset="develop",initial={}){
   form.append(shortcuts,chart,error,actions);
   function matchDefaults(){
     const item=picked(),native=persistence.input.value==="memory";
+    if(item?.qemu&&item.boot_defaults)return;
     const offer=native?catalog.desktop_capacity:item?.capacity;
     if(!offer?.fresh)return;
     const step=native||item?.qemu?1000:250;
@@ -392,6 +398,12 @@ export async function launchForm(ctx,preset="develop",initial={}){
       "桌面在当前环境中运行，共用相同的文件和资源。":"该环境尚无配套桌面镜像。需要桌面时请选择支持的环境或图形桌面预设。";
     const tools=recipes.find(([k])=>k===item?.name)?.[1]||"Shell · 常用命令";
     environmentNote.textContent=vm?[item.os==="windows"?"Windows":"Linux","QEMU",item.admin_only?"管理员 · 离线桌面":item.assigned?(item.can_snapshot?"已授权使用和快照":"已授权临时使用"):viewer?"仅桌面":"支持 Guest Agent"].join(" · "):native?"Linux · XFCE":tools;
+    if(vm&&item.boot_defaults){
+      const boot=item.boot_defaults;
+      environmentNote.textContent+=" · 镜像默认 "+boot.cpu_millis/1000+" 核、"+boot.memory_mib/1024+" GiB";
+      if(Number(cpu.input.value)*1000!==boot.cpu_millis||Number(memory.input.value)*1024!==boot.memory_mib)
+        displayHelp.textContent="本次规格与镜像默认值不同。如果系统无法启动，请恢复镜像默认规格后重试。";
+    }
     const net=network.input.value;
     netTip.textContent=viewer?"此镜像不接入网络。":vm&&net!=="offline"?"联网仅适用于终端内使用代理的程序。":native?"可休眠桌面使用独立的网络策略。":!catalog.can_network?"当前密钥无联网管理权限。":
       net==="offline"?"只在沙箱内运行。安装依赖可选默认白名单。":net==="allowlist"?
@@ -466,7 +478,7 @@ export async function launchForm(ctx,preset="develop",initial={}){
     env.input.value=initial.environment;
     if(initial.desktop&&picked().desktop)desktop.input.checked=true;
     if(initial.persistence==="memory"&&picked()?.hibernate){persistence.input.value="memory";update();}
-    if(picked()?.qemu&&!initial.memory_mib)memory.input.value="4";
+    if(picked()?.qemu){update();applyVmDefaults();}
     if(initial.persistence&&initial.persistence!=="memory")persistence.input.value=initial.persistence;
     if(initial.memory_mib)memory.input.value=String(initial.memory_mib/1024);
     if(initial.cpu_millis)cpu.input.value=String(initial.cpu_millis/1000);
@@ -497,8 +509,8 @@ export async function launchForm(ctx,preset="develop",initial={}){
     if(!picked()?.hibernate&&persistence.input.value==="memory")persistence.input.value="files";
     if(picked()?.qemu){
       desktop.input.checked=true;
-      cpu.input.value=String(Math.max(1,Math.ceil(Number(cpu.input.value)||2)));
-      memory.input.value=String(Math.max(4,Number(memory.input.value)||4));
+      update();
+      applyVmDefaults();
       space.input.value="auto";
       network.input.value="offline";
     }

@@ -300,7 +300,8 @@ impl Registry {
                     }
                     return Ok(());
                 }
-                let mut spec = self.record(v.image)?.image.spec;
+                let source = self.record(v.image)?;
+                let mut spec = source.image.spec;
                 spec.name = v.name.clone();
                 spec.bytes = v.bytes;
                 spec.format = Format::Raw;
@@ -320,6 +321,7 @@ impl Registry {
                 };
                 self.write(&Record {
                     image,
+                    boot_defaults: source.boot_defaults,
                     pv_uid: pvc,
                     trial_uid: None,
                     dv_uid: None,

@@ -677,6 +677,66 @@ fn legacy_labels_require_exact_digest_and_leave_identity_and_access_intact() {
 }
 
 #[test]
+fn per_version_boot_defaults_are_guarded_and_do_not_change_disk_identity() {
+    let (_dir, r) = isolated();
+    let id = Uuid::new_v4();
+    let sha = "a".repeat(64);
+    let defaults = BootDefaults {
+        cpu_millis: 2000,
+        memory_mib: 2048,
+    };
+    r.begin(id, spec()).unwrap();
+    assert!(r.set_boot_defaults(id, &sha, None, Some(defaults)).is_err());
+    let mut record = r.record(id).unwrap();
+    record.image.phase = Phase::Review;
+    record.image.admin_only = true;
+    record.cleared = true;
+    record.pv_uid = Some(Uuid::new_v4());
+    record.image.sha256 = Some(sha.clone());
+    r.write(&record).unwrap();
+    let original = std::fs::read(r.path(id)).unwrap();
+    assert!(!String::from_utf8_lossy(&original).contains("boot_defaults"));
+    for (cpu_millis, memory_mib) in [
+        (0, 2048),
+        (1500, 2048),
+        (2000, 0),
+        (2000, 257),
+        (u32::MAX, 2048),
+        (2000, u64::MAX),
+    ] {
+        let bad = BootDefaults {
+            cpu_millis,
+            memory_mib,
+        };
+        assert!(r.set_boot_defaults(id, &sha, None, Some(bad)).is_err());
+    }
+    assert!(
+        r.set_boot_defaults(id, &"f".repeat(64), None, Some(defaults))
+            .is_err()
+    );
+    for _ in 0..2 {
+        assert_eq!(
+            r.set_boot_defaults(id, &sha, None, Some(defaults)).unwrap(),
+            Some(defaults)
+        );
+    }
+    assert!(r.set_boot_defaults(id, &sha, None, None).is_err());
+    assert_eq!(r.list_with_boot_defaults().unwrap()[0].1, Some(defaults));
+    assert_eq!(
+        r.selected_with_boot_defaults(&environment(id), true)
+            .unwrap()
+            .1,
+        Some(defaults)
+    );
+    assert!(
+        r.selected_with_boot_defaults(&environment(id), false)
+            .is_err()
+    );
+    r.set_boot_defaults(id, &sha, Some(defaults), None).unwrap();
+    assert_eq!(std::fs::read(r.path(id)).unwrap(), original);
+}
+
+#[test]
 fn imports_keep_the_original_release_across_retries_and_truncated_indexes_fail() {
     let (_dir, r) = isolated();
     let id = Uuid::new_v4();

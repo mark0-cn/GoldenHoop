@@ -211,6 +211,45 @@ function labelVersion(ctx,image,url){
   ctx.openPanel("补录镜像版本",form);
 }
 
+function editBootDefaults(ctx,image,url,previous){
+  const cpu=field("CPU 核数",String((previous?.cpu_millis??2000)/1000),"number",{min:1,step:1,name:"cores"});
+  const ram=field("内存（GiB）",String((previous?.memory_mib??4096)/1024),"number",{min:0.25,step:0.25,name:"memory_gib"});
+  const help=element("small","仅影响从此版本新建的桌面和工作盘。请选择实测能进入系统的规格，申请时仍可手动调整。");
+  help.id="boot-help-"+image.id;
+  for(const entry of [cpu,ram]){
+    entry.input.id="boot-"+entry.input.name+"-"+image.id;
+    entry.label.htmlFor=entry.input.id;
+    entry.input.setAttribute("aria-describedby",help.id);
+  }
+  const fields=[element("strong",image.spec.name+" · "+versionText(image)),help,cpu,ram];
+  const reset=element("input");
+  if(previous){
+    reset.type="checkbox";reset.name="reset";reset.id="boot-reset-"+image.id;
+    const label=element("label");label.htmlFor=reset.id;
+    label.append(reset," 恢复系统默认规格");
+    reset.addEventListener("change",()=>{cpu.input.disabled=ram.input.disabled=reset.checked;});
+    fields.push(label);
+  }
+  const form=ctx.form(fields,"保存启动规格",async()=>{
+    const next=reset.checked?null:{cpu_millis:cpu.input.valueAsNumber*1000,memory_mib:ram.input.valueAsNumber*1024};
+    let saved;
+    try{
+      saved=await ctx.request(url+"/boot-defaults",{method:"PUT",body:{sha256:image.sha256,previous,boot_defaults:next}});
+    }catch(e){
+      if(e.status===409)throw new Error("镜像或启动规格已变化，请刷新后重试。");
+      if(e.status===400||e.status===422)throw new Error("请检查 CPU 核数和内存，内存应按 0.25 GiB 递增。");
+      throw e;
+    }
+    ctx.check(saved.id===image.id&&saved.sha256===image.sha256&&(next?
+      saved.boot_defaults?.cpu_millis===next.cpu_millis&&saved.boot_defaults?.memory_mib===next.memory_mib:
+      saved.boot_defaults===null),"未确认启动规格，请刷新核对。");
+    await ctx.panels.close();
+    await ctx.refresh();
+    ctx.notice(next?"已保存此版本的启动规格":"已恢复系统默认规格");
+  });
+  ctx.openPanel("设置启动规格",form);
+}
+
 export async function imageManager(ctx){
   const {button,request,refresh,notice,confirmAction,uuid}=ctx;
   const wrap=group("box wb-stack qemu-images");
@@ -302,15 +341,18 @@ export async function imageManager(ctx){
       actions.append(button("删除已停用版本",()=>op("purge","永久删除「"+im.spec.name+"」及其系统盘？请先删除依赖此版本的工作盘和个人快照。此操作不可撤销。","永久删除此版本","已删除停用版本"),"danger"));
     }
     if(im.phase==="published"||im.admin_only){
+      const boot=data.boot_defaults?.[im.id]??null;
+      text.append(group("image-meta",element("small",boot?"默认启动 · "+boot.cpu_millis/1000+" 核 · "+boot.memory_mib/1024+" GiB":"使用系统默认规格"),
+        button("设置启动规格",()=>editBootDefaults(ctx,im,url,boot))));
       if(im.admin_only) {
         const canSave=data.disk_tasks&&im.spec.os==="windows";
         text.append(element("small",canSave?"试用不保留更改。要预装软件，请创建配置草稿，关机后保存为新版本。":"临时试用不保留更改。请检查系统内容和授权后再向指定用户发布。"));
-        if(canSave)actions.append(button("创建配置草稿",()=>ctx.launch("develop",{environment:"qemu-"+im.id.replaceAll("-",""),desktop:true,memory_mib:4096,persistence:"machine",name:im.spec.name.slice(0,37)+" · 配置草稿 "+ctx.key().slice(0,5)}),"primary"));
+        if(canSave)actions.append(button("创建配置草稿",()=>ctx.launch("develop",{environment:"qemu-"+im.id.replaceAll("-",""),desktop:true,persistence:"machine",name:im.spec.name.slice(0,37)+" · 配置草稿 "+ctx.key().slice(0,5)}),"primary"));
         actions.append(button(members?"管理用户权限":"发布给指定用户",()=>assignments(ctx,im,canSave)));
       }
       const count=data.private_layers?.[im.id];
       text.append(element("small","临时实例共用一份只读基础盘，分别保存改动。"+(Number.isSafeInteger(count)?"当前有 "+count+" 个独立写入层。":"")));
-      actions.append(button(im.admin_only?"创建试用桌面":"创建沙箱",()=>ctx.launch("develop",{environment:"qemu-"+im.id.replaceAll("-",""),desktop:true,memory_mib:4096})));
+      actions.append(button(im.admin_only?"创建试用桌面":"创建沙箱",()=>ctx.launch("develop",{environment:"qemu-"+im.id.replaceAll("-",""),desktop:true})));
       if(!members)actions.append(button("停用",()=>op("retire","停用后仍保留磁盘，暂停从此版本创建或重新启动沙箱。","确认停用","已停止新分配")));
     }else if(!pending&&im.phase!=="retired"&&im.phase!=="cancelling"){
       actions.append(button("取消导入",()=>op("cancel","删除此次导入的分片和未发布的磁盘？","确认删除","导入记录已清理"),"danger"));

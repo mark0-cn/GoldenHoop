@@ -151,8 +151,16 @@ def workbench_flows(browser, assets, origin, token):
             disk["image_version"]=flags.get("image_version")
             acl=flags.setdefault("policy",dict(sha256=disk["sha256"],revision=0,grants=[]))
             responses["/v1/qemu/images"].update(items=[disk],disk_tasks=True,assigned_users={vm_id:len(acl["grants"])})
+            boot=flags.get("boot_defaults")
+            responses["/v1/qemu/images"]["boot_defaults"]={vm_id:boot} if boot else {}
             responses["/v1/sandboxes/catalog"]["environments"][-1]=dict(demo,os="windows",machine=False,
-                disk_tasks=True,admin_only=True,can_snapshot=True,version_id=vm_id,image_version=disk["image_version"])
+                disk_tasks=True,admin_only=True,can_snapshot=True,version_id=vm_id,image_version=disk["image_version"],
+                boot_defaults=boot)
+            if path=="/v1/qemu/images/"+vm_id+"/boot-defaults":
+                change=req.post_data_json
+                assert req.method=="PUT" and change["sha256"]==disk["sha256"] and change["previous"]==boot
+                flags["boot_defaults"]=change["boot_defaults"]
+                return route.fulfill(json=dict(id=vm_id,sha256=disk["sha256"],boot_defaults=flags["boot_defaults"]))
             if path=="/v1/qemu/images/"+vm_id+"/version":
                 assert req.method=="PUT" and req.post_data_json=={"sha256":"3"*64,"image_version":"v4.0.1"}
                 assert not flags.get("image_version")
@@ -575,6 +583,30 @@ def workbench_flows(browser, assets, origin, token):
         expect(btn("发布给指定用户")).to_be_visible()
         expect(btn("取消导入")).to_have_count(0)
         assert flags["private"]
+        btn("设置启动规格").click()
+        expect(panel.locator("input[name=memory_gib]")).to_have_value("4")
+        panel.locator("input[name=cores]").fill("1.5")
+        btn("保存启动规格").click()
+        expect(panel.locator("input[name=cores]")).to_be_focused()
+        assert not flags.get("boot_defaults")
+        panel.locator("input[name=cores]").fill("2")
+        panel.locator("input[name=memory_gib]").fill("2")
+        btn("保存启动规格").click()
+        expect(main).to_contain_text("默认启动 · 2 核 · 2 GiB")
+        assert flags["boot_defaults"]==dict(cpu_millis=2000,memory_mib=2048)
+        btn("创建试用桌面").click()
+        ram=panel.get_by_label("内存（GiB）",exact=True)
+        expect(ram).to_have_value("2")
+        panel.locator("summary").filter(has_text="资源与有效期").click()
+        ram.fill("3")
+        panel.get_by_label("CPU 核数",exact=True).fill("1")
+        expect(ram).to_have_value("3")
+        expect(panel).to_contain_text("本次规格与镜像默认值不同")
+        panel.get_by_label("开发环境",exact=True).select_option("python")
+        panel.get_by_label("开发环境",exact=True).select_option(vm_ref)
+        expect(ram).to_have_value("2")
+        expect(panel.get_by_label("CPU 核数",exact=True)).to_have_value("2")
+        panel.get_by_role("button",name="取消",exact=True).click()
         btn("发布给指定用户").click()
         expect(panel).to_contain_text("v4.0.1")
         edit=panel.locator("fieldset").filter(has_text="dev@example.test")
@@ -608,6 +640,16 @@ def workbench_flows(browser, assets, origin, token):
         panel.get_by_role("button",name="创建配置草稿",exact=True).click()
         expect(main).to_contain_text("正在复制磁盘")
         assert flags["copy"]["action"]=="prepare"
+        assert flags["copy"]["cpu_millis"]==2000 and flags["copy"]["memory_mib"]==2048
+        page.evaluate("location.hash='images'")
+        btn("设置启动规格").click()
+        panel.get_by_label("恢复系统默认规格").check()
+        expect(panel.locator("input[name=memory_gib]")).to_be_disabled()
+        btn("保存启动规格").click()
+        expect(main).to_contain_text("使用系统默认规格")
+        assert flags["boot_defaults"] is None
+        page.evaluate("location.hash='sandboxes'")
+        expect(main).to_contain_text("正在复制磁盘")
         expect(btn("启动")).to_have_count(0)
         flags["copy"]["phase"]="ready"
         page.locator("#refresh").click()

@@ -137,7 +137,9 @@ impl Unified {
             ));
         }
         let env = qemu::environment(p.image);
-        let image = registry.selected(&env, true).map_err(vm::fault)?;
+        let (image, defaults) = registry
+            .selected_with_boot_defaults(&env, true)
+            .map_err(vm::fault)?;
         if !image.admin_only
             || image.spec.os != qemu::Guest::Windows
             || p.image_version.as_deref().is_some_and(|label| {
@@ -187,8 +189,11 @@ impl Unified {
                     environment: env.clone(),
                     desktop: true,
                     persistence: SandboxPersistence::Machine,
-                    cpu_millis: p.cpu_millis,
-                    memory_mib: p.memory_mib.or(Some(4096)),
+                    cpu_millis: p.cpu_millis.or_else(|| defaults.map(|d| d.cpu_millis)),
+                    memory_mib: p
+                        .memory_mib
+                        .or_else(|| defaults.map(|d| d.memory_mib))
+                        .or(Some(4096)),
                     ttl_seconds: p.ttl_seconds,
                     ..Default::default()
                 },

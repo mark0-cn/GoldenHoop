@@ -185,6 +185,14 @@ goldenhoop qemu inspect ./system.qcow2
 
 Inspection reads the local file and reports the format, length, virtual capacity and SHA-256 digest. It sends no network requests. A separate boot test is required. Match the original firmware and disk controller. Use VirtIO only if the guest already contains the corresponding driver.
 
+### Set boot defaults for an image version
+
+Administrators can set default CPU and memory in **Images → Boot defaults**. Start a trial desktop and verify that the operating system actually loads. The display can connect while Windows is in recovery. For example, some 32-bit Windows images fail to start with 4 GiB. Try two cores and 2 GiB first.
+
+Trials, template launches and new working disks use the version's defaults. Explicit resource values override the corresponding fields for one request. Quotas still apply. Saving a new version copies the source defaults, which can then be edited independently. Changing defaults leaves existing instances, disk contents and access grants intact.
+
+Administrators can send the current `sha256`, `previous` and `boot_defaults` to `PUT /v1/qemu/images/{id}/boot-defaults`. Use `{"cpu_millis":2000,"memory_mib":2048}` for a resource pair and `null` for an unset previous value. Set `boot_defaults` explicitly to `null` to restore system defaults. On HTTP 409, refresh the version and previous settings before retrying.
+
 ### Configure a Windows desktop and share a version
 
 In **System management → Images**, choose **Administrator review** for a verified, display-only Windows disk. Check the digest. The base volume stays in place and the staging files are released. No other account is entitled to use the disk yet.

@@ -13,7 +13,7 @@ mod windows;
 mod wire;
 pub use driver::Driver;
 use goldenhoop_protocol::{ApiError, ErrorCode, qemu::*};
-pub use registry::Registry;
+pub use registry::{BootDefaults, Registry};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{

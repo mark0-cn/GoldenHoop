@@ -169,6 +169,12 @@ async fn fenced_restore_points_and_immutable_versions() {
     restore.point = None;
     assert!(r.queue_copy(restore).is_err());
     let mut next = point.clone();
+    let boot = super::super::BootDefaults {
+        cpu_millis: 2000,
+        memory_mib: 2048,
+    };
+    r.set_boot_defaults(version, j.expected.as_deref().unwrap(), None, Some(boot))
+        .unwrap();
     next.view.action = CopyAction::SaveVersion;
     next.view.image_version = Some("v4.0.1-team.2".into());
     next.view.result_id = Uuid::new_v4();
@@ -176,6 +182,17 @@ async fn fenced_restore_points_and_immutable_versions() {
     next.target_uid = Some(Uuid::new_v4());
     r.commit_result(&next).unwrap();
     assert!(r.published(&environment(next.view.result_id)).is_err());
+    assert_eq!(
+        r.record(next.view.result_id).unwrap().boot_defaults,
+        Some(boot)
+    );
+    r.set_boot_defaults(version, j.expected.as_deref().unwrap(), Some(boot), None)
+        .unwrap();
+    r.commit_result(&next).unwrap();
+    assert_eq!(
+        r.record(next.view.result_id).unwrap().boot_defaults,
+        Some(boot)
+    );
     assert_eq!(
         r.record(next.view.result_id).unwrap().image.sha256,
         next.view.sha256

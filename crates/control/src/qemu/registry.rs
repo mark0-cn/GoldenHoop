@@ -26,9 +26,33 @@ pub struct Registry {
     pub(super) cluster: Cluster,
     pub(super) blobs: BlobStore,
 }
+/// Administrator-selected defaults for new instances of one disk version.
+/// Runtime and account limits still apply to the actual request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BootDefaults {
+    pub cpu_millis: u32,
+    pub memory_mib: u64,
+}
+impl BootDefaults {
+    pub(super) fn validate(self) -> Result<()> {
+        use goldenhoop_protocol::capacity::{MAX_CPU_MILLIS, MAX_MEMORY_MIB};
+        if !(1000..=MAX_CPU_MILLIS).contains(&self.cpu_millis)
+            || !self.cpu_millis.is_multiple_of(1000)
+            || !(256..=MAX_MEMORY_MIB).contains(&self.memory_mib)
+            || !self.memory_mib.is_multiple_of(256)
+        {
+            return Err(invalid("Use whole CPU cores and 256 MiB memory increments"));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 pub(super) struct Record {
     pub(super) image: Image,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) boot_defaults: Option<BootDefaults>,
     pub(super) cleared: bool,
     pub(super) pending: Option<Uuid>,
     pub(super) pv_uid: Option<Uuid>,
@@ -227,6 +251,9 @@ impl Registry {
     }
     pub(super) fn record(&self, id: Uuid) -> Result<Record> {
         let item: Record = read(&self.path(id))?;
+        if let Some(defaults) = item.boot_defaults {
+            defaults.validate()?;
+        }
         if item.image.id != id
             || item
                 .image
@@ -278,6 +305,14 @@ impl Registry {
           "staging_gib":cfg.max_staging_gib,"reserve_gib":cfg.local_free_reserve_gib})
     }
     pub fn list(&self) -> Result<Vec<Image>> {
+        Ok(self
+            .list_with_boot_defaults()?
+            .into_iter()
+            .map(|(im, _)| im)
+            .collect())
+    }
+    /// Read image identity and launch settings together from each atomic record.
+    pub fn list_with_boot_defaults(&self) -> Result<Vec<(Image, Option<BootDefaults>)>> {
         let mut items = Vec::new();
         for file in fs::read_dir(self.root()).map_err(io)? {
             let entry = file.map_err(io)?;
@@ -288,13 +323,13 @@ impl Registry {
                 .and_then(|s| s.strip_suffix(".json"))
                 .and_then(|s| s.parse().ok())
             {
-                let item = self.record(id)?.image;
-                if item.phase != Phase::Cancelled {
-                    items.push(item)
+                let item = self.record(id)?;
+                if item.image.phase != Phase::Cancelled {
+                    items.push((item.image, item.boot_defaults))
                 }
             }
         }
-        items.sort_by_key(|im| std::cmp::Reverse(im.created_at));
+        items.sort_by_key(|(im, _)| std::cmp::Reverse(im.created_at));
         Ok(items)
     }
     pub fn version_info(&self, environment: &str) -> Result<Image> {
@@ -317,6 +352,15 @@ impl Registry {
     /// Restricted versions require an independent access check in the workbench.
     /// Prewarming and ordinary API requests always use published().
     pub fn selected(&self, environment: &str, administrator: bool) -> Result<Image> {
+        self.selected_with_boot_defaults(environment, administrator)
+            .map(|(image, _)| image)
+    }
+    /// Resolve a launchable image and its defaults using the same visibility checks as selection.
+    pub fn selected_with_boot_defaults(
+        &self,
+        environment: &str,
+        administrator: bool,
+    ) -> Result<(Image, Option<BootDefaults>)> {
         let r = self.record(version(environment).ok_or_else(missing)?)?;
         if !administrator && r.image.admin_only {
             return Err(missing());
@@ -327,7 +371,7 @@ impl Registry {
         {
             return Err(conflict("QEMU template has not been published"));
         }
-        Ok(r.image)
+        Ok((r.image, r.boot_defaults))
     }
     /// Reserve staging space exactly once. Reusing the UUID with a different
     /// image description cannot replace, reopen or append to a published disk.
@@ -396,6 +440,7 @@ impl Registry {
         self.check_free(&image, &existing)?;
         self.write(&Record {
             image: image.clone(),
+            boot_defaults: None,
             cleared: false,
             pending: None,
             pv_uid: None,
@@ -404,6 +449,44 @@ impl Registry {
             submitted: false,
         })?;
         Ok(image)
+    }
+    /// Set or clear defaults on the reviewed bytes only. A retry of the same
+    /// update succeeds. A stale editor cannot overwrite a different selection.
+    ///
+    /// # Errors
+    /// Reject invalid sizes, a stale digest or previous value, and disks in transition.
+    pub fn set_boot_defaults(
+        &self,
+        id: Uuid,
+        sha: &str,
+        previous: Option<BootDefaults>,
+        next: Option<BootDefaults>,
+    ) -> Result<Option<BootDefaults>> {
+        if !digest(sha) {
+            return Err(invalid("Invalid image digest"));
+        }
+        if let Some(value) = next {
+            value.validate()?;
+        }
+        let _access = self.distribution_lock(id)?;
+        let _guard = self.guard(id)?;
+        let mut r = self.record(id)?;
+        if !matches!(r.image.phase, Phase::Review | Phase::Published)
+            || r.pv_uid.is_none()
+            || r.trial_uid.is_some()
+            || r.image.sha256.as_deref() != Some(sha)
+        {
+            return Err(conflict("Review the current image and its digest"));
+        }
+        if r.boot_defaults == next {
+            return Ok(next);
+        }
+        if r.boot_defaults != previous {
+            return Err(conflict("Refresh the image boot settings before saving"));
+        }
+        r.boot_defaults = next;
+        self.write(&r)?;
+        Ok(next)
     }
     /// Label an existing unversioned disk once. Serialize with publication, and
     /// bind the write to the exact reviewed bytes. Grants and IDs are unchanged.

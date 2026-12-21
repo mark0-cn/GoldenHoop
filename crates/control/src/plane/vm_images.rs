@@ -1,7 +1,10 @@
 //! Administrator-only, same-origin QEMU disk ingestion. Public catalog and
 //! launch requests only see immutable published version identifiers.
 use super::*;
-use goldenhoop_control::{http::HttpError, qemu::Registry};
+use goldenhoop_control::{
+    http::HttpError,
+    qemu::{BootDefaults, Registry},
+};
 use goldenhoop_protocol::{
     ApiError, AuditAction, AuditActor, AuditEvent, AuditPhase, ErrorCode,
     qemu::{self, Import},
@@ -61,6 +64,15 @@ struct LabelImage {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct BootChange {
+    sha256: String,
+    previous: Option<BootDefaults>,
+    // An explicit null resets the defaults. A missing field is a malformed request.
+    #[serde(deserialize_with = "Option::deserialize")]
+    boot_defaults: Option<BootDefaults>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Distribution {
     sha256: String,
     revision: u64,
@@ -89,7 +101,17 @@ async fn handle(
             Ok(Err(e)) => (None, Some(e.message)),
             Err(_) => (None, Some("Provider check timed out".to_string())),
         };
-        let items = vm.list()?;
+        let mut boot_defaults = std::collections::BTreeMap::new();
+        let items: Vec<_> = vm
+            .list_with_boot_defaults()?
+            .into_iter()
+            .map(|(image, boot)| {
+                if let Some(value) = boot {
+                    boot_defaults.insert(image.id, value);
+                }
+                image
+            })
+            .collect();
         let free_staging = vm
             .max_staging_size()
             .saturating_sub(Registry::staging_usage(&items));
@@ -101,7 +123,7 @@ async fn handle(
                 .await?;
             assignments.insert(image.id, policy.grants.len());
         }
-        return Ok(Json(json!({"items":items,"upload_enabled":vm.uploads_enabled(),"configured_limits":vm.configured_limits(),
+        return Ok(Json(json!({"items":items,"boot_defaults":boot_defaults,"upload_enabled":vm.uploads_enabled(),"configured_limits":vm.configured_limits(),
           "assigned_users":assignments,"clones":vm.clones_enabled(),"disk_tasks":vm.copies_enabled(),"max_bytes":vm.max_size(),"max_disk_bytes":vm.max_disk_size(),
           "max_staging_bytes":vm.max_staging_size(),"remaining_staging_bytes":free_staging,
           "windows_profile":windows,"local_budget_bytes":local,"private_layers":vm.layer_counts(&items)?,"part_bytes":qemu::PART,"problem":problem})).into_response());
@@ -112,6 +134,14 @@ async fn handle(
     let id = Uuid::parse_str(raw).map_err(|_| bad())?;
     if id.is_nil() || id.to_string() != *raw {
         return Err(bad());
+    }
+    if method == Method::PUT && rest == ["boot-defaults"] {
+        let change: BootChange = body(req).await?;
+        let defaults =
+            vm.set_boot_defaults(id, &change.sha256, change.previous, change.boot_defaults)?;
+        return Ok(
+            Json(json!({"id":id,"sha256":change.sha256,"boot_defaults":defaults})).into_response(),
+        );
     }
     let _lock = matches!(
         rest,
@@ -294,6 +324,21 @@ impl Unified {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn boot_defaults_require_an_explicit_value_or_reset() {
+        use serde_json::{from_value, json};
+        let mut change = json!({"sha256":"x"});
+        assert!(from_value::<super::BootChange>(change.clone()).is_err());
+        change["boot_defaults"] = json!(null);
+        assert!(
+            from_value::<super::BootChange>(change.clone())
+                .unwrap()
+                .boot_defaults
+                .is_none()
+        );
+        change["boot_defaults"] = json!({"cpu_millis":2000,"memory_mib":2048,"pvc":"other"});
+        assert!(from_value::<super::BootChange>(change).is_err());
+    }
     #[test]
     fn upload_label_is_optional_and_never_accepts_extra_inputs() {
         let mut req = serde_json::json!({"name":"test","format":"qcow2","os":"windows","bus":"sata","firmware":"bios","managed":false,"bytes":1024});

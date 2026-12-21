@@ -6,6 +6,11 @@ use goldenhoop_protocol::{
 
 use goldenhoop_protocol::SandboxAction as Action;
 
+fn image_defaults(req: &mut LaunchSandbox, defaults: goldenhoop_control::qemu::BootDefaults) {
+    req.cpu_millis.get_or_insert(defaults.cpu_millis);
+    req.memory_mib.get_or_insert(defaults.memory_mib);
+}
+
 fn completed_stop(w: &Workspace, current: &SandboxBinding, action: &Action) -> bool {
     w.settings.vm()
         && w.generation == action.generation
@@ -198,11 +203,11 @@ impl Unified {
                 "hibernate":name=="base" && desktop.is_some(),"online_resize": name!="base" && member.scheduled && command.is_some()})
         }).collect::<Vec<_>>();
         if let Some(registry) = &hub.qemu {
-            for image in registry
-                .list()
+            for (image, boot_defaults) in registry
+                .list_with_boot_defaults()
                 .map_err(vm::fault)?
                 .into_iter()
-                .filter(|i| i.selectable(true))
+                .filter(|(i, _)| i.selectable(true))
             {
                 let rights = if image.admin_only {
                     self.disk_permissions(&image).await?
@@ -219,7 +224,7 @@ impl Unified {
                 } else {
                     None
                 };
-                options.push(json!({"name":env,"capacity":offer(&env,ready(image.profile())),"disk_capacity":disk,"title":image.spec.name,"os":image.spec.os,
+                options.push(json!({"name":env,"boot_defaults":boot_defaults,"capacity":offer(&env,ready(image.profile())),"disk_capacity":disk,"title":image.spec.name,"os":image.spec.os,
                     "profile":image.profile(),"version_id":image.id,"image_version":image.image_version,"image":image.reference().map_err(vm::fault)?,"qemu":true,"managed":managed,
                     "ready":ready(image.profile()).is_some(),"desktop":true,"hibernate":false,"online_resize":false,
                     "admin_only":image.admin_only && self.caller.is_none(),"assigned":image.admin_only && self.caller.is_some(),"disk_tasks":image.admin_only && registry.copies_enabled() && image.spec.os==goldenhoop_protocol::qemu::Guest::Windows,"can_snapshot":rights.is_some_and(|g|g.can_snapshot),"machine":!image.admin_only && registry.clones_enabled(),"virtual_bytes":image.virtual_bytes,"temporary_disk":"copy_on_write","commands":managed,"files":managed,"network":managed}));
@@ -255,9 +260,22 @@ impl Unified {
         let payload = axum::body::to_bytes(req.into_body(), 128 * 1024)
             .await
             .map_err(|_| too_large())?;
-        let launch: LaunchSandbox = serde_json::from_slice(&payload).map_err(|_| invalid())?;
+        let mut launch: LaunchSandbox = serde_json::from_slice(&payload).map_err(|_| invalid())?;
         self.dev_permit(true, launch.network)?;
+        // Keep the original request's idempotency key stable if the administrator
+        // later changes an image's defaults. Existing workspaces retain their settings.
         let fingerprint = goldenhoop_store::fingerprint(&launch).map_err(|_| invalid())?;
+        if (launch.cpu_millis.is_none() || launch.memory_mib.is_none())
+            && goldenhoop_protocol::qemu::version(&launch.environment).is_some()
+            && let (_, Some(defaults)) = hub
+                .qemu
+                .as_ref()
+                .ok_or_else(missing)?
+                .selected_with_boot_defaults(&launch.environment, true)
+                .map_err(vm::fault)?
+        {
+            image_defaults(&mut launch, defaults);
+        }
         let owner = self.dev_actor();
         let mut proposal = Workspace::from_launch(owner, launch)?;
         proposal
@@ -750,6 +768,24 @@ mod tests {
         assert!(!completed_stop(&w, &b, &action));
         action.discard_unsaved = true;
         assert!(completed_stop(&w, &b, &action));
+    }
+
+    #[test]
+    fn image_settings_only_fill_missing_resources() {
+        let mut req = LaunchSandbox {
+            cpu_millis: Some(3000),
+            ..Default::default()
+        };
+        let defaults = goldenhoop_control::qemu::BootDefaults {
+            cpu_millis: 2000,
+            memory_mib: 2048,
+        };
+        image_defaults(&mut req, defaults);
+        assert_eq!((req.cpu_millis, req.memory_mib), (Some(3000), Some(2048)));
+        req.cpu_millis = None;
+        req.memory_mib = Some(1024);
+        image_defaults(&mut req, defaults);
+        assert_eq!((req.cpu_millis, req.memory_mib), (Some(2000), Some(1024)));
     }
 
     #[test]
