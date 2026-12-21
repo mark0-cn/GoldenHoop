@@ -220,7 +220,7 @@ impl Unified {
                     None
                 };
                 options.push(json!({"name":env,"capacity":offer(&env,ready(image.profile())),"disk_capacity":disk,"title":image.spec.name,"os":image.spec.os,
-                    "profile":image.profile(),"version_id":image.id,"image":image.reference().map_err(vm::fault)?,"qemu":true,"managed":managed,
+                    "profile":image.profile(),"version_id":image.id,"image_version":image.image_version,"image":image.reference().map_err(vm::fault)?,"qemu":true,"managed":managed,
                     "ready":ready(image.profile()).is_some(),"desktop":true,"hibernate":false,"online_resize":false,
                     "admin_only":image.admin_only && self.caller.is_none(),"assigned":image.admin_only && self.caller.is_some(),"disk_tasks":image.admin_only && registry.copies_enabled() && image.spec.os==goldenhoop_protocol::qemu::Guest::Windows,"can_snapshot":rights.is_some_and(|g|g.can_snapshot),"machine":!image.admin_only && registry.clones_enabled(),"virtual_bytes":image.virtual_bytes,"temporary_disk":"copy_on_write","commands":managed,"files":managed,"network":managed}));
             }
@@ -628,7 +628,7 @@ impl Unified {
                             let rights=if image.admin_only {self.disk_permissions(&image).await?}else{None};
                             Some(json!({"title":image.spec.name,"os":image.spec.os,"managed":image.spec.managed,"restricted":image.admin_only,
                                 "can_use":image.selectable(rights.is_some()),"can_snapshot":rights.is_some_and(|r|r.can_snapshot),
-                                "version_id":image.id}))
+                                "version_id":image.id,"image_version":image.image_version}))
                         }else{None};
                         Ok::<_,Fault>(json!({"binding":binding,"vm":vm,"settings":w.settings,"settings_revision":w.settings_revision,"extra_hosts":w.extra_hosts,
                             "ready":w.ready,"warm_pool":w.warm_pool,"saved_at":w.saved_at,"version":w.version,"expires_at":w.expires_at,

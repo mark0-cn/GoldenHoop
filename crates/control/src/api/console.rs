@@ -112,6 +112,7 @@ pub fn routes() -> Router {
         .route("/console/desk.js",get(move||async move{asset(javascript,include_str!("console_desk.js"))}))
         .route("/console/capacity.js",get(move||async move{asset(javascript,include_str!("console_capacity.js"))}))
         .route("/console/disks.js",get(move||async move{asset(javascript,include_str!("console_disks.js"))}))
+        .route("/console/versions.js",get(move||async move{asset(javascript,include_str!("console_versions.js"))}))
         .route("/console/qemu.js",get(move||async move{asset(javascript,include_str!("console_qemu.js"))}))
         .route("/console/workbench.js",get(move||async move{asset(javascript,include_str!("console_workbench.js"))}))
         .route("/console/navigation.js",get(move||async move{asset(javascript,include_str!("console_navigation.js"))}))

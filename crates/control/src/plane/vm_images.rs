@@ -22,6 +22,18 @@ struct Review {
     confirmed_clean_sha256: Option<String>,
 }
 #[derive(Deserialize)]
+struct BeginImage {
+    image_version: Option<String>,
+    #[serde(flatten)]
+    spec: Import,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LabelImage {
+    sha256: String,
+    image_version: String,
+}
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Distribution {
     sha256: String,
@@ -63,7 +75,7 @@ async fn handle(
                 .await?;
             assignments.insert(image.id, policy.grants.len());
         }
-        return Ok(Json(json!({"items":items,"upload_enabled":vm.uploads_enabled(),
+        return Ok(Json(json!({"items":items,"upload_enabled":vm.uploads_enabled(),"configured_limits":vm.configured_limits(),
           "assigned_users":assignments,"clones":vm.clones_enabled(),"disk_tasks":vm.copies_enabled(),"max_bytes":vm.max_size(),"max_disk_bytes":vm.max_disk_size(),
           "max_staging_bytes":vm.max_staging_size(),"remaining_staging_bytes":free_staging,
           "windows_profile":windows,"local_budget_bytes":local,"private_layers":vm.layer_counts(&items)?,"part_bytes":qemu::PART,"problem":problem})).into_response());
@@ -132,9 +144,16 @@ async fn handle(
             .find(|item| item.id == id)
             .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "Unknown upload"))?,
         (Method::PUT, []) => {
-            let spec = body::<Import>(req).await?;
+            let BeginImage {
+                spec,
+                image_version,
+            } = body(req).await?;
             vm.check_target(spec.os).await?;
-            vm.begin(id, spec)?
+            vm.begin_versioned(id, spec, image_version)?
+        }
+        (Method::PUT, ["version"]) => {
+            let version: LabelImage = body(req).await?;
+            vm.label_version(id, &version.sha256, &version.image_version)?
         }
         (Method::PUT, ["parts", index]) => {
             let sha = req
@@ -252,6 +271,19 @@ impl Unified {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn upload_label_is_optional_and_never_accepts_extra_inputs() {
+        let mut req = serde_json::json!({"name":"test","format":"qcow2","os":"windows","bus":"sata","firmware":"bios","managed":false,"bytes":1024});
+        let plain: super::BeginImage = serde_json::from_value(req.clone()).unwrap();
+        assert!(plain.image_version.is_none());
+        req["image_version"] = serde_json::json!("v4.0.1");
+        let named: super::BeginImage = serde_json::from_value(req.clone()).unwrap();
+        assert_eq!(named.image_version.as_deref(), Some("v4.0.1"));
+        assert_eq!(named.spec, plain.spec);
+        req["pvc"] = serde_json::json!("unknown");
+        assert!(serde_json::from_value::<super::BeginImage>(req).is_err());
+    }
+
     #[test]
     fn clearance_cannot_be_reused_for_another_version() {
         let digest = "a".repeat(64);

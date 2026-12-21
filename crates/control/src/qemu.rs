@@ -65,9 +65,9 @@ struct Config {
     /// rather than trusting a caller-supplied host or a stale CA snapshot.
     upload_signer_uid: Option<Uuid>,
     upload_address: Option<std::net::IpAddr>,
-    max_disk_gib: u64,
+    max_disk_gib: Option<u64>,
     max_upload_gib: Option<u64>,
-    max_staging_gib: u64,
+    max_staging_gib: Option<u64>,
     // Opt in only when the staging area and CDI volumes share this filesystem.
     local_free_reserve_gib: Option<u64>,
     #[serde(default)]
@@ -78,9 +78,19 @@ struct Config {
     copy_image: Option<String>,
 }
 impl Config {
-    fn upload_limit(&self) -> u64 {
-        self.max_upload_gib
-            .unwrap_or(self.max_disk_gib.min(self.max_staging_gib))
+    fn upload_limit(&self) -> Option<u64> {
+        // Keep the inherited upload cap on existing explicitly bounded providers.
+        self.max_upload_gib.or_else(|| {
+            self.max_disk_gib
+                .zip(self.max_staging_gib)
+                .map(|(d, s)| d.min(s))
+        })
+    }
+    fn external_budget_mib(&self) -> u64 {
+        self.max_staging_gib
+            .max(self.max_disk_gib)
+            .unwrap_or_default()
+            * 1024
     }
     fn validate(&self, installation: Uuid) -> Result<()> {
         let endpoint = |s: &str| {
@@ -114,12 +124,16 @@ impl Config {
             )
             || !label(&self.storage_class)
             || !endpoint(&self.api_server)
-            || !(1..=512).contains(&self.max_disk_gib)
-            || !(1..=8192).contains(&self.max_staging_gib)
-            || !(1..=512.min(self.max_staging_gib)).contains(&self.upload_limit())
+            // Only a shared filesystem has a measurable budget. For external
+            // storage retain explicit bounds instead of guessing free space.
+            || (self.local_free_reserve_gib.is_none()
+                && (self.max_disk_gib.is_none() || self.max_staging_gib.is_none()))
+            || [self.max_disk_gib,self.max_staging_gib,self.max_upload_gib]
+                .into_iter().flatten().any(|n| !(1..=MAX_DISK / GIB).contains(&n))
+            || self.upload_limit().zip(self.max_staging_gib).is_some_and(|(u,s)|u>s)
             || self
                 .local_free_reserve_gib
-                .is_some_and(|g| !(1..=8192).contains(&g))
+                .is_some_and(|g| !(1..=MAX_DISK / GIB).contains(&g))
             || self
                 .copy_image
                 .as_deref()

@@ -136,6 +136,10 @@ button:disabled:not([aria-busy=true]){cursor:not-allowed}
 .wb-empty .launch-presets{margin-top:15px;width:100%;text-align:left}
 .wb-template{display:grid;gap:12px}
 .wb-template h3{margin:0}
+.image-meta{display:flex;align-items:baseline;flex-wrap:wrap;gap:6px 12px;min-inline-size:0;overflow-wrap:anywhere}
+.image-meta strong{font-size:.91rem;color:var(--accent,#137667)}
+.image-meta small{font-size:.81rem;color:var(--muted)}
+input[name="image_version"]:user-invalid{border-color:#ac2828}
 .wb-template p{color:var(--muted)}
 .wb-template .row{padding:0}
 #content:has(.wb-list),#content:has(.sandbox-desk){gap:17px}

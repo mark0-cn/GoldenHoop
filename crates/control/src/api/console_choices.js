@@ -1,6 +1,7 @@
 // API values stay separate from labels. Never submit a shortened ID or a suggestion
 // belonging to another profile, and never interpret a historical tag as a live registry.
 import { element, field, group, select, short } from "./ui.js";
+import {imageCaption} from "./versions.js";
 
 export const catalog = [
   ["python","Python · pip · uv"],["nodejs","Node.js · npm · pnpm"],["rust","Rust · Cargo"],
@@ -79,7 +80,7 @@ export function usableImage(p, value, pool = false) {
 
 export function imageChoices(p, {boxes, pools, desktop, preferred, pool = false, includeCatalog = false, approved = [], prepared = {},disks=[]}) {
   if(p.id.startsWith("kubernetes-qemu"))return disks.filter(d=>d.profile===p.id&&usableImage(p,d.image))
-    .map(d=>({value:d.image,label:d.title+" · "+d.image.slice(-8),note:"仅使用此镜像版本，领取后独立写入。"}));
+    .map(d=>({value:d.image,label:imageCaption(d),note:"仅使用此镜像版本，领取后独立写入。"}));
   const seen = new Map();
   function add(value, source, note) {
     if (!usableImage(p,value,pool) || seen.has(value)) return;

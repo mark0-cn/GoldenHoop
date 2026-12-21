@@ -267,18 +267,18 @@ goldenhoop qemu plan --installation "$INSTALLATION_ID" --namespace goldenhoop-qe
   "upload_proxy": "https://<CDI 上传服务域名>",
   "upload_ca": "/etc/goldenhoop/qemu/upload-ca.pem",
   "windows_optimizations": "auto",
-  "max_upload_gib": 24,
-  "max_disk_gib": 64,
-  "max_staging_gib": 128,
+  "local_free_reserve_gib": 16,
   "clone_storage": false
 }
 ```
 
 配置文件和令牌权限为 0600。控制服务在集群外运行时，可用可选的 `upload_address` 指定 CDI 服务的可达 IP，TLS 仍核对域名。分片默认保存在私有目录。可选的 `object_storage` 指向私有 JSON 文件，包含 endpoint、bucket、region、access_key_file 和 secret_key_file。这里只配置密钥文件的路径。临时分片与普通制品使用不同前缀。不配置 QEMU 时其他运行时照常工作。
 
-示例允许上传最大 24 GiB 的文件，展开后的磁盘容量可以达到 64 GiB。控制台先在本机检查文件头的前 512 字节，服务端再独立校验。所有未完成的上传按完整文件大小计入 `max_staging_gib`，暂停也会保留空间。未填写 `max_upload_gib` 时，单文件上限取另两项的较小值。镜像列表接口通过 `max_bytes` 和 `max_disk_bytes` 分别返回两项上限。
+示例适用于上传分片、转换临时文件和系统盘共用同一文件系统的部署。省略 `max_upload_gib`、`max_disk_gib`、`max_staging_gib` 即可按可用空间自动判断。已有部署需在 **API 和 Worker 两端** 同步移除这三项配置。管理员明确设置的上限仍会生效。若同时配置了虚拟磁盘和暂存总量上限，单文件上限默认取二者中较小值。独立存储请省略本机预留项，并显式配置虚拟磁盘和暂存上限，镜像目录所在磁盘无法反映独立存储的余量。
 
-只有分片、转换临时文件和系统盘确实共用镜像目录所在的文件系统时，才设置 `local_free_reserve_gib`。例如保留 16 GiB 余量时，导入 10 GiB 文件、展开为 40 GiB 系统盘，至少需要 76 GiB 空闲空间，另计其他未完成的导入。还应为文件系统开销和运行时写入留出空间。独立存储使用对应存储类和配额管理。
+控制台先读文件头的前 512 字节，估算上传文件、转换临时副本和按 GiB 向上取整的虚拟盘占用。例如，导入 14 GiB 的文件，虚拟盘容量为 80 GiB，扣除预留后至少还需 108 GiB。服务器会再次核对，并扣除暂停的上传、其他未完成任务与写入层的预留。存储类与卷配额仍有效。镜像列表通过 `configured_limits` 返回管理员设置，`local_budget_bytes` 返回实测共享余量，`max_bytes` 和 `max_disk_bytes` 返回协议允许的上界。
+
+**镜像版本**　导入 `desktop_v4.0.1.qcow2` 时，页面会建议填写 `v4.0.1`，提交前可修改。命令行 `goldenhoop qemu import` 可加 `--image-version v4.0.1`，续传时保持一致。旧镜像在「镜像管理」核对完整 SHA-256 后可补录一次，也可用 `goldenhoop qemu label-version <UUID> --sha256 <摘要> --image-version v4.0.1`。补录不会更换磁盘或扩大授权。配置草稿另存时独立填写新版本号。程序选盘仍使用不可变的 `version_id`，`image_version` 只作显示。
 
 镜像管理会显示 Windows 加速是否就绪。检查通过时，镜像列表接口的 `windows_profile` 会返回 `optimized`、`standard` 或 `unavailable`。`windows_optimizations` 默认使用 `auto`。当同一台就绪的 KVM 节点具备全部必需能力时，系统会启用 [Windows 虚拟时钟和中断优化](https://kubevirt.io/user-guide/user_workloads/guest_operating_system_information/)，并限定调度到兼容节点。选择 `required` 时，缺少能力会阻止 Windows 启动。选择 `off` 会使用普通硬件配置。此项只影响新建的 Windows 虚拟机。
 

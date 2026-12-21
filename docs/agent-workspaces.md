@@ -268,18 +268,18 @@ The command prints a namespace, service account and RBAC plan without applying i
   "upload_proxy": "https://<CDI upload service hostname>",
   "upload_ca": "/etc/goldenhoop/qemu/upload-ca.pem",
   "windows_optimizations": "auto",
-  "max_upload_gib": 24,
-  "max_disk_gib": 64,
-  "max_staging_gib": 128,
+  "local_free_reserve_gib": 16,
   "clone_storage": false
 }
 ```
 
 Use mode 0600 for the configuration and token files. For controllers outside the cluster, optional `upload_address` pins the reachable CDI IP while retaining hostname verification. Staging defaults to the private directory. Optional `object_storage` points to a private JSON file with endpoint, bucket, region, access_key_file and secret_key_file. Use credential file paths only. Temporary blocks use a separate prefix from artifacts. Existing runtimes can operate without configuring this provider.
 
-The example permits a 24 GiB transfer and a 64 GiB expanded disk. The console checks the first 512 bytes locally before uploading. The controller enforces both limits and reserves the full file length against `max_staging_gib`, including paused transfers. With no explicit `max_upload_gib`, the lower of the other two limits applies to transfers. The image-list API exposes the transfer limit as `max_bytes` and the expanded limit as `max_disk_bytes`.
+This example uses a shared local filesystem. Leave `max_upload_gib`, `max_disk_gib` and `max_staging_gib` out for automatic sizing. Remove these keys from older configurations on **both the API and the worker** to opt in. Explicit administrator limits still apply. When both disk and staging limits are set, the upload limit defaults to the smaller one. If storage is independent, omit the local reserve and specify both disk and staging budgets. The server cannot measure another storage system from the registry volume.
 
-Set `local_free_reserve_gib` only when staged files, scratch volumes and imported disks share the registry filesystem. For example, with a 16 GiB reserve, importing a 10 GiB file with a 40 GiB virtual disk needs at least 76 GiB free before other outstanding reservations. Allow extra space for filesystem overhead and guest writes. On independent storage, use storage-class limits and quotas instead.
+The console reads the first 512 bytes and estimates space for the upload, a temporary copy and the expanded disk rounded up to whole GiB. For example, a 14 GiB file with an 80 GiB virtual disk needs 108 GiB after reservations. The server checks again and accounts for paused transfers, other operations and writable layers. Storage classes and volume quotas still apply. The image list exposes administrator settings in `configured_limits`, measured shared headroom in `local_budget_bytes` and protocol ceilings in `max_bytes` and `max_disk_bytes`.
+
+**Image versions.** When importing a file such as `desktop_v4.0.1.qcow2`, check the suggested release label before submitting. The CLI accepts `--image-version v4.0.1` on `goldenhoop qemu import`. Repeat the same label on resume. To fill an old, blank label once, check the full SHA-256 in image management or use `goldenhoop qemu label-version <UUID> --sha256 <digest> --image-version v4.0.1`. This operation cannot change the disk or its permissions. Saving a configured desktop creates an independent version with its own label. Use the immutable `version_id` for selection. The optional `image_version` is a display label.
 
 Image management reports the current profile. The API returns `windows_profile` as `optimized`, `standard` or `unavailable` after a successful check. The default `auto` policy applies [Windows virtual clock and interrupt optimizations](https://kubevirt.io/user-guide/user_workloads/guest_operating_system_information/) when one ready KVM node advertises all required features. Node selectors keep the guest on compatible hardware. Use `required` to reject Windows starts on an incompatible cluster or `off` to use the ordinary virtual hardware. Linux guests are unchanged. These options affect newly created VMs.
 

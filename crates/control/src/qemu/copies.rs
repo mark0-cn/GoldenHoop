@@ -66,6 +66,9 @@ enum Step {
 /// Populated by the workbench after checking the current scope and generation.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CopyOrder {
+    /// Label for a new template. A personal disk never relabels the base.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_version: Option<String>,
     pub actor: Uuid,
     pub request: Uuid,
     pub action: CopyAction,
@@ -78,6 +81,8 @@ pub struct CopyOrder {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CopyView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_version: Option<String>,
     pub id: Uuid,
     pub action: CopyAction,
     pub name: String,
@@ -160,6 +165,7 @@ impl Job {
             return Err(missing());
         }
         if v.action != r.action
+            || v.image_version != r.image_version
             || v.name != r.name
             || v.image != r.image
             || v.project != r.project
@@ -343,6 +349,9 @@ impl Registry {
                 .any(|c| c.is_control() || matches!(c, '/' | '\\'))
             || (r.action == CopyAction::Restore) != r.point.is_some()
             || (r.action == CopyAction::SaveVersion && r.actor != cfg.installation)
+            || r.image_version.as_deref().is_some_and(|label| {
+                r.action != CopyAction::SaveVersion || !valid_image_version(label)
+            })
         {
             return Err(invalid("Invalid offline disk request"));
         }
@@ -403,6 +412,7 @@ impl Registry {
             target_uid: None,
             pod_uid: None,
             view: CopyView {
+                image_version: r.image_version,
                 id: r.request,
                 action: r.action,
                 name: r.name,

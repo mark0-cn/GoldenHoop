@@ -93,6 +93,22 @@ impl Registry {
         }
         Ok(())
     }
+    // Other host activity can consume free space during a large upload or a
+    // pause. Check the remaining cost without rescanning all registry files.
+    pub(super) fn check_upload_headroom(&self, image: &Image) -> Result<()> {
+        if let Some(reserve) = self.cluster.config.local_free_reserve_gib
+            && fs2::available_space(self.root())
+                .map_err(io)?
+                .saturating_sub(reserve * GIB)
+                < remaining(image)
+        {
+            return Err(ApiError::new(
+                ErrorCode::QuotaExceeded,
+                "Not enough shared disk space to resume this upload",
+            ));
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -105,6 +121,7 @@ mod tests {
         let image_id = Uuid::new_v4();
         let image = Image {
             id: image_id,
+            image_version: None,
             phase: Phase::Published,
             admin_only: false,
             spec: Import {

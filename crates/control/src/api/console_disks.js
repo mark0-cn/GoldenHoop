@@ -1,6 +1,7 @@
 // System disks are separate from project file archives and memory snapshots.
 // Only the server supplies the actor, version bindings and physical volumes.
 import {element,group,field,short,bytes,date} from "./ui.js";
+import {imageCaption,imageVersionField} from "./versions.js";
 
 const tasks="v1/disk-tasks";
 const phases={queued:"等待资源",allocating:"正在分配工作盘",attention:"需要处理",copying:"正在复制磁盘",verifying:"正在核对磁盘",cleaning:"正在清理失败任务",deleting:"正在删除快照",failed:"未完成",ready:"已完成"};
@@ -53,14 +54,14 @@ export async function assignments(ctx,image,available) {
   }
   search.input.oninput=summary;
   summary();
-  const intro=group("disk-summary",element("strong",image.spec.name+" · "+short(image.id)),
+  const intro=group("disk-summary",element("strong",imageCaption(image)),
     element("small","只对当前版本生效。用户只能给自己的桌面打快照。取消使用会断开桌面连接。"));
   if(!available)intro.append(element("small","该运行环境暂未启用离线磁盘快照。"));
   const clear=button("取消全部勾选",()=>{for(const r of rows){r.use.checked=false;r.snapshot.checked=false;r.snapshot.disabled=true}summary()});
   const send=async()=>{
     const selected=rows.filter(r=>r.use.checked).map(r=>({user_id:r.user.id,can_use:true,can_snapshot:r.snapshot.checked}));
     const expanded=selected.some(r=>!grants.has(r.user_id)||r.can_snapshot&&!grants.get(r.user_id).can_snapshot);
-    if(expanded&&!await ctx.confirmAction("仅向勾选的 "+selected.length+" 个账号发布「"+image.spec.name+"」。请先核实使用授权，并核实私人文件、保存的凭据、自动登录设置和机器身份都已处理。","已核实，确认发布"))return;
+    if(expanded&&!await ctx.confirmAction("仅向勾选的 "+selected.length+" 个账号发布「"+imageCaption(image)+"」。请先核实使用授权，并核实私人文件、保存的凭据、自动登录设置和机器身份都已处理。","已核实，确认发布"))return;
     if(!selected.length&&grants.size&&!await ctx.confirmAction("撤销此版本的全部成员权限？已有桌面连接会断开，个人工作盘和快照会保留。","撤销全部授权"))return;
     let result;
     try{
@@ -161,9 +162,10 @@ export function capture(ctx,row,action){
   const label=save?"保存为新版本":"创建个人快照";
   const request=ctx.key();
   const name=field(save?"新版本名称":"快照名称",row.name.slice(0,42)+(save?" · 新版本":" · 快照"),"text",{maxLength:60});
-  const copy=ctx.form([name,element("p",save?"保存这台桌面上的软件、文件和系统设置。原模板和草稿保持不变，新版本默认仅管理员可用。":"保存已关机的系统盘，包含软件和文件，不包含内存。恢复时会新建桌面，原桌面保留。"),
+  const version=save?imageVersionField():null;
+  const copy=ctx.form([name,...(save?[element("small","原镜像 · "+imageCaption(row.work.vm)),version]:[]),element("p",save?"保存这台桌面上的软件、文件和系统设置。原模板和草稿保持不变，新版本默认仅管理员可用。":"保存已关机的系统盘，包含软件和文件，不包含内存。恢复时会新建桌面，原桌面保留。"),
     element("small","保存期间不能启动或删除来源桌面。独立副本会额外占用磁盘空间。")],label,
-    ()=>submitCopy(ctx,{action,name:name.input.value.trim(),image:row.work.vm.version_id,project:row.id,generation:row.binding.generation},request));
+    ()=>submitCopy(ctx,{action,name:name.input.value.trim(),...(version?.input.value?{image_version:version.input.value}:{}),image:row.work.vm.version_id,project:row.id,generation:row.binding.generation},request));
   ctx.openPanel(label+" · "+row.name,copy);
 }
 function restore(ctx,item) {

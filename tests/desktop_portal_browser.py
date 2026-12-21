@@ -354,7 +354,7 @@ def console_states(browser, assets, server_url, token):
              "ui.js": "console_ui.js", "panels.js": "console_panels.js", "inventory.js": "console_inventory.js", "skill.js": "console_skill.js", "evaluation.js": "console_evaluation.js","jobs.js":"console_jobs.js","projects.js":"console_projects.js",
              "quota.js": "console_quota.js", "capacity.js": "console_capacity.js", "choices.js": "console_choices.js",
              "provision.js": "desktop_provision.js"}
-    for module in ("workbench","navigation","launch","explorer","agent","operations","desk","configs","source","disks"):
+    for module in ("workbench","navigation","launch","explorer","agent","operations","desk","configs","source","disks","versions"):
         files[module+".js"]="console_"+module+".js"
     unexpected = []
     requests = []

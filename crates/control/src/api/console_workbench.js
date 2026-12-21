@@ -6,6 +6,7 @@ import {agentConnect,agentStatus,agentInstaller} from "./agent.js";
 import {cards,fold,variableFields} from "./launch.js";
 import {explorer} from "./explorer.js";
 import {catalog as recipes} from "./choices.js";
+import {imageCaption,versionText} from "./versions.js";
 import {sandboxDesk,vmSignals} from "./desk.js";
 import {loadTasks,pendingCopy,capture as saveDisk,taskList,inspectDisk} from "./disks.js";
 
@@ -104,7 +105,7 @@ export function workspaceUI(source){
     const anchor=new Map((desktops||[]).map(d=>[d.workspace_id,d]));
     for(const info of logical?.items||[]){
       const b=info.binding;
-      if(info.vm?.title)environmentNames[b.environment]=info.vm.title;
+      if(info.vm?.title)environmentNames[b.environment]=imageCaption(info.vm);
       if(b.sandbox_id)represented.add(b.sandbox_id);
       if(b.desktop_workspace_id)accounts.add(b.desktop_workspace_id);
       const box=byId.get(b.sandbox_id);
@@ -496,7 +497,8 @@ export function workspaceUI(source){
       const use=button("使用模板",()=>launch("develop",{environment:opt.name,desktop:!!opt.qemu}),"primary");
       use.disabled=!catalog.can_create||!opt.ready;
       gallery.append(group("box wb-template",
-        group("wb-identity",labelFor(opt.name),element("h3",title)),element("p",opt.qemu?(opt.os==="windows"?"Windows":"Linux")+" · QEMU · "+opt.image.slice(-8):recipes.find(([key])=>key===opt.name)?.[1]||"Shell · 常用命令"),
+        group("wb-identity",labelFor(opt.name),element("h3",title)),
+        opt.qemu?group("image-meta",element("strong",versionText(opt)),element("small",(opt.os==="windows"?"Windows":"Linux")+" · QEMU · ID "+short(opt.version_id||opt.name.slice(5)))):element("p",recipes.find(([key])=>key===opt.name)?.[1]||"Shell · 常用命令"),
         group("row",element("small",!opt.ready?"运行环境暂不可用":opt.admin_only?"管理员 · 离线桌面":opt.assigned?(opt.can_snapshot&&opt.disk_tasks?"已授权 · 可打快照":"已授权 · 临时桌面"):opt.qemu&&!opt.managed?"仅桌面":opt.desktop?"终端 · 桌面":"终端"),use)));
     }
     if(catalog.environments.some(opt=>opt.hibernate)){

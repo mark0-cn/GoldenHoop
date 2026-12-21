@@ -291,7 +291,11 @@ impl Registry {
                 let _version = self.guard(id)?;
                 if self.path(id).try_exists().map_err(io)? {
                     let existing = self.record(id)?;
-                    if existing.pv_uid != pvc || existing.image.sha256.as_deref() != Some(sha) {
+                    if existing.pv_uid != pvc
+                        || existing.image.sha256.as_deref() != Some(sha)
+                        || v.image_version.is_some()
+                            && existing.image.image_version != v.image_version
+                    {
                         return Err(conflict("A different version already exists"));
                     }
                     return Ok(());
@@ -304,6 +308,7 @@ impl Registry {
                 spec.validate(self.max_disk_size())?;
                 let image = Image {
                     id,
+                    image_version: v.image_version.clone(),
                     spec,
                     phase: Phase::Review,
                     admin_only: true,

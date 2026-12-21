@@ -300,6 +300,10 @@ impl Registry {
         let parts = self.parts(r)?;
         let stream = async_stream::stream! {
             for part in parts{
+                let Ok(part)=part else {
+                    yield Err(std::io::Error::other("disk upload index changed"));
+                    break;
+                };
                 yield store.read(&part).await.map_err(|_|std::io::Error::other("input changed"));
             }
         };

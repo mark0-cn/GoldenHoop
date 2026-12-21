@@ -319,7 +319,7 @@ impl Unified {
                 .iter()
                 .filter(|i| i.selectable(true) || i.phase == qemu::Phase::Retired)
             {
-                templates.push(json!({"id":qemu::environment(image.id),"name":image.spec.name}));
+                templates.push(json!({"id":qemu::environment(image.id),"name":image.spec.name,"image_version":image.image_version}));
             }
         }
         let quota = store.installation_quota().await?;

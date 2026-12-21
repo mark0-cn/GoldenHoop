@@ -150,13 +150,7 @@ impl Registry {
         // bound. Never present unknown shared space as unbounded capacity.
         if left.is_none()
             && !policy.global.contains_key(&Metric::DiskMib)
-            && l.global.disk_mib.saturating_add(cost)
-                > self
-                    .cluster
-                    .config
-                    .max_staging_gib
-                    .saturating_mul(1024)
-                    .max(self.cluster.config.max_disk_gib * 1024)
+            && l.global.disk_mib.saturating_add(cost) > self.cluster.config.external_budget_mib()
         {
             return Err(ApiError::new(
                 ErrorCode::QuotaExceeded,
@@ -183,11 +177,7 @@ impl Registry {
                 limit(
                     &b.document.policy.global,
                     Metric::DiskMib,
-                    self.cluster
-                        .config
-                        .max_staging_gib
-                        .max(self.cluster.config.max_disk_gib)
-                        * 1024,
+                    self.cluster.config.external_budget_mib(),
                 )
                 .saturating_sub(l.global.disk_mib)
             });
@@ -327,6 +317,7 @@ impl Registry {
         let _disk = lock(&self.disk_path(v.project).with_extension("lock"))?;
         self.check_disk_idle(v.project)?;
         let order = CopyOrder {
+            image_version: v.image_version.clone(),
             actor: owner,
             request: id,
             image: v.image,

@@ -11,6 +11,8 @@ use goldenhoop_protocol::{
 struct Input {
     action: CopyAction,
     name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    image_version: Option<String>,
     image: Uuid,
     project: Option<Uuid>,
     generation: Option<u64>,
@@ -138,6 +140,9 @@ impl Unified {
         let image = registry.selected(&env, true).map_err(vm::fault)?;
         if !image.admin_only
             || image.spec.os != qemu::Guest::Windows
+            || p.image_version.as_deref().is_some_and(|label| {
+                p.action != CopyAction::SaveVersion || !qemu::valid_image_version(label)
+            })
             || p.name.is_empty()
             || p.name.trim() != p.name
             || p.name.chars().count() > 60
@@ -194,6 +199,7 @@ impl Unified {
             // The initial record *is* the durable enqueue intent. The runtime
             // cannot mount it until the registry has acknowledged that same ID.
             w.pending_disk = Some(CopyOrder {
+                image_version: None,
                 request: id,
                 actor: owner,
                 action: p.action,
@@ -229,6 +235,7 @@ impl Unified {
             )
         };
         let order = CopyOrder {
+            image_version: p.image_version,
             request: id,
             actor: owner,
             action: p.action,

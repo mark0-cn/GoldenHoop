@@ -139,14 +139,25 @@ def workbench_flows(browser, assets, origin, token):
             responses["/v1/sandboxes"]["items"]=[dict(box,profile=demo["profile"],image=demo["image"])]
             responses["/v1/workspaces"]["items"]=[dict(workspace_id=physical,sandbox_id=physical,phase="active",generation=1)]
             responses["/v1/sandboxes/"+logical+"/binding"]=current_vm
+        if flags.get("automatic_disk"):
+            responses["/v1/qemu/images"].update(
+                configured_limits={"upload_gib":None,"disk_gib":None,"staging_gib":None,"reserve_gib":16},
+                max_bytes=2**53-2**30,max_disk_bytes=2**53-2**30,
+                remaining_staging_bytes=2**53-2**30,local_budget_bytes=1024*2**30)
         if flags.get("review"):
             disk = dict(id=vm_id,phase="review",spec=dict(os="windows",format="qcow2",bus="sata",
                 firmware="bios",managed=False,name="Test desktop",bytes=1024),received=1024,
                 sha256="3"*64,created_at=expires,admin_only=flags.get("private",False))
+            disk["image_version"]=flags.get("image_version")
             acl=flags.setdefault("policy",dict(sha256=disk["sha256"],revision=0,grants=[]))
             responses["/v1/qemu/images"].update(items=[disk],disk_tasks=True,assigned_users={vm_id:len(acl["grants"])})
             responses["/v1/sandboxes/catalog"]["environments"][-1]=dict(demo,os="windows",machine=False,
-                disk_tasks=True,admin_only=True,can_snapshot=True,version_id=vm_id)
+                disk_tasks=True,admin_only=True,can_snapshot=True,version_id=vm_id,image_version=disk["image_version"])
+            if path=="/v1/qemu/images/"+vm_id+"/version":
+                assert req.method=="PUT" and req.post_data_json=={"sha256":"3"*64,"image_version":"v4.0.1"}
+                assert not flags.get("image_version")
+                flags["image_version"]="v4.0.1"
+                return route.fulfill(json=dict(disk,image_version="v4.0.1"))
             if path=="/v1/qemu/images/"+vm_id+"/access":
                 if req.method=="PUT":
                     incoming=req.post_data_json
@@ -167,7 +178,7 @@ def workbench_flows(browser, assets, origin, token):
                 responses["/v1/sandbox-inventory"]["items"]=[dict(item,
                    binding=dict(binding,name="Windows 配置",state="stopped",persistence="machine",
                                 environment=vm_ref,desktop=True,sandbox_id=None,generation=1),
-                   vm=dict(demo,version_id=vm_id,can_snapshot=True,can_use=True,restricted=True))]
+                   vm=dict(demo,version_id=vm_id,image_version=disk["image_version"],can_snapshot=True,can_use=True,restricted=True))]
             if path=="/v1/qemu/images/"+vm_id+"/admin-review":
                 assert req.method=="POST" and req.post_data_json=={"sha256":"3"*64}
                 flags["private"]=True
@@ -476,7 +487,7 @@ def workbench_flows(browser, assets, origin, token):
         expect(panel).to_contain_text("虚拟磁盘上限 40.0 GiB")
         submit=panel.get_by_role("button",name="上传并验证")
         expect(submit).to_be_disabled()
-        def select_disk(capacity,backing=False):
+        def select_disk(capacity,backing=False,filename="generic.qcow2"):
             header=bytearray(256*1024)
             header[0:4]=b"QFI\xfb"
             for at,value in [(4,3),(20,16),(36,1),(44,65536),(52,131072),(56,1),(100,112)]:
@@ -484,7 +495,7 @@ def workbench_flows(browser, assets, origin, token):
             header[24:32]=(capacity*2**30).to_bytes(8,"big")
             if backing:header[15]=1
             panel.get_by_label("系统盘文件").set_input_files(
-                dict(name="generic.qcow2",mimeType="application/octet-stream",buffer=bytes(header)))
+                dict(name=filename,mimeType="application/octet-stream",buffer=bytes(header)))
         select_disk(80)
         expect(panel).to_contain_text("虚拟磁盘容量 80.0 GiB")
         expect(submit).to_be_disabled()
@@ -494,6 +505,18 @@ def workbench_flows(browser, assets, origin, token):
         select_disk(40)
         expect(submit).to_be_enabled()
         expect(panel).to_contain_text("QCOW2 · 文件 0.3 MiB · 虚拟磁盘 40.0 GiB")
+        label=panel.locator('input[name="image_version"]')
+        select_disk(40,filename="windows10_x64_office2003_behavior_v4.0.1.qcow2")
+        expect(label).to_have_value("v4.0.1")
+        select_disk(40,filename="Windows 10 Office 2013.qcow2")
+        expect(label).to_have_value("")
+        label.fill("v4.0.1-custom")
+        select_disk(40,filename="sample_v4.0.4.qcow2")
+        expect(label).to_have_value("v4.0.1-custom")
+        label.fill("../v4")
+        submit.click()
+        expect(label).to_be_focused()
+        label.clear()
         signals=page.evaluate("""async()=>{
           const {vmSignals}=await import('/console/desk.js');
           const create=(guest,machine='running',display='verified')=>({vm_status:{guest,display,machine}});
@@ -520,7 +543,31 @@ def workbench_flows(browser, assets, origin, token):
         page.locator("#close").click()
         page.evaluate("location.hash='templates'")
         expect(main.locator(".wb-template").filter(has_text="Generic QEMU")).to_be_visible()
+        flags["automatic_disk"]=True
+        page.evaluate("location.hash='images'")
+        expect(main).to_contain_text("按可用空间分配")
+        expect(main).not_to_contain_text("虚拟磁盘上限")
+        btn("导入系统盘").click()
+        for cap in [40,60,80,513]:
+            select_disk(cap,filename="desktop_v4.0.4.qcow2")
+            expect(submit).to_be_enabled()
+            expect(panel).to_contain_text("虚拟磁盘 "+str(cap)+".0 GiB")
+        select_disk(1024)
+        expect(panel).to_contain_text("节点空间不足")
+        expect(submit).to_be_disabled()
+        fits()
+        page.locator("#close").click()
         flags["review"]=True
+        page.evaluate("location.hash='images'")
+        page.locator("#refresh").click()
+        expect(main).to_contain_text("版本未标注")
+        btn("补录版本号").click()
+        panel.locator('input[name="image_version"]').fill("v4.0.1")
+        btn("保存版本号").click()
+        expect(main).to_contain_text("镜像版本 v4.0.1")
+        expect(btn("补录版本号")).to_have_count(0)
+        page.evaluate("location.hash='templates'")
+        expect(main.locator(".wb-template").filter(has_text="Generic QEMU")).to_contain_text("镜像版本 v4.0.1")
         page.evaluate("location.hash='images'")
         btn("仅管理员试用").click()
         page.locator("dialog.confirmation .confirm-action").click()
@@ -529,6 +576,7 @@ def workbench_flows(browser, assets, origin, token):
         expect(btn("取消导入")).to_have_count(0)
         assert flags["private"]
         btn("发布给指定用户").click()
+        expect(panel).to_contain_text("v4.0.1")
         edit=panel.locator("fieldset").filter(has_text="dev@example.test")
         read=panel.locator("fieldset").filter(has_text="read@example.test")
         expect(read.get_by_label("可以使用")).to_be_disabled()
@@ -554,6 +602,7 @@ def workbench_flows(browser, assets, origin, token):
         assert flags["policy"]["grants"]==[dict(user_id=principal,can_use=True,can_snapshot=True)]
         expect(btn("向全部成员发布")).to_have_count(0)
         main.get_by_role("button",name="创建配置草稿",exact=True).click()
+        expect(panel).to_contain_text("v4.0.1")
         expect(panel.get_by_label("停止时",exact=True)).to_have_value("machine")
         expect(panel).to_contain_text("准备完成后")
         panel.get_by_role("button",name="创建配置草稿",exact=True).click()
@@ -566,9 +615,12 @@ def workbench_flows(browser, assets, origin, token):
         btn("保存为新版本").click()
         expect(panel).to_contain_text("新版本默认仅管理员可用")
         panel.get_by_label("新版本名称").fill("Windows v2")
+        expect(panel.locator('input[name="image_version"]')).to_have_value("")
+        panel.locator('input[name="image_version"]').fill("v4.0.2")
         panel.get_by_role("button",name="保存为新版本",exact=True).click()
         expect(main).to_contain_text("Windows v2")
         assert flags["copy"]["action"]=="save_version"
+        assert flags["copy"]["image_version"]=="v4.0.2"
         flags["review"]=False
         page.evaluate("location.hash='templates'")
         expect(main.locator(".wb-template").filter(has_text="Generic QEMU")).to_be_visible()

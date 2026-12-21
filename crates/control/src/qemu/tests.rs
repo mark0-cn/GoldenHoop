@@ -23,11 +23,11 @@ pub(super) fn isolated() -> (tempfile::TempDir, Registry) {
         upload_ca: Some(temp.path().join("ca")),
         upload_address: None,
         upload_signer_uid: None,
-        max_disk_gib: 32,
+        max_disk_gib: Some(32),
         max_upload_gib: None,
         local_free_reserve_gib: None,
         windows_optimizations: windows::Policy::Auto,
-        max_staging_gib: 32,
+        max_staging_gib: Some(32),
         clone_storage: true,
         copy_image: None,
         object_storage: None,
@@ -95,6 +95,9 @@ async fn staging_replays_exact_bytes_never_auto_publishes_and_collects() {
         .unwrap();
     let row = r.record(id).unwrap();
     assert_eq!(r.parts(&row).unwrap().len(), 2);
+    let entries = r.parts(&row).unwrap().collect::<Result<Vec<_>>>().unwrap();
+    assert_eq!(entries[0].size_bytes, PART as u64);
+    assert_eq!(entries[1].size_bytes, 512);
     assert_eq!(r.part_digest(id, 0).unwrap().sha256, sum);
     assert_eq!(r.part_digest(id, 1).unwrap().size_bytes, 512);
     assert!(r.part_digest(id, usize::MAX).is_err());
@@ -605,12 +608,115 @@ fn windows_tuning_requires_all_capabilities_on_the_same_node() {
     assert!(validate_plan(&win, &changed).is_err());
 }
 
+#[test]
+fn legacy_labels_require_exact_digest_and_leave_identity_and_access_intact() {
+    let (_dir, r) = isolated();
+    let id = Uuid::new_v4();
+    let sha = "a".repeat(64);
+    let old = r.begin(id, spec()).unwrap();
+    let json = serde_json::to_value(&old).unwrap();
+    assert!(json.get("image_version").is_none());
+    assert!(
+        serde_json::from_value::<Image>(json)
+            .unwrap()
+            .image_version
+            .is_none()
+    );
+    assert!(r.label_version(id, &sha, "v4.0.1").is_err());
+    let mut row = r.record(id).unwrap();
+    row.image.phase = Phase::Review;
+    row.image.admin_only = true;
+    row.cleared = true;
+    row.pv_uid = Some(Uuid::new_v4());
+    row.image.sha256 = Some(sha.clone());
+    r.write(&row).unwrap();
+    let reference = row.image.reference().unwrap();
+    for bad in [
+        "",
+        "../v1",
+        "this is 1",
+        "version",
+        "-1",
+        "1.",
+        "2/3",
+        "4\n",
+        "<v1>",
+    ] {
+        assert!(r.label_version(id, &sha, bad).is_err());
+    }
+    assert!(r.label_version(id, &"b".repeat(64), "v4.0.1").is_err());
+    assert!(r.record(id).unwrap().image.image_version.is_none());
+    for _ in 0..2 {
+        let saved = r.label_version(id, &sha, "v4.0.1").unwrap();
+        assert_eq!(saved.reference().unwrap(), reference);
+        assert!(saved.admin_only);
+        assert_eq!(saved.phase, Phase::Review);
+    }
+    assert!(r.label_version(id, &sha, "v4.0.2").is_err());
+    assert_eq!(
+        r.selected(&environment(id), true)
+            .unwrap()
+            .image_version
+            .as_deref(),
+        Some("v4.0.1")
+    );
+    assert!(r.published(&environment(id)).is_err());
+    assert_eq!(r.record(id).unwrap().pv_uid, row.pv_uid);
+}
+
+#[test]
+fn imports_keep_the_original_release_across_retries_and_truncated_indexes_fail() {
+    let (_dir, r) = isolated();
+    let id = Uuid::new_v4();
+    let begin = |version: &str| r.begin_versioned(id, spec(), Some(version.to_owned()));
+    assert!(begin("invalid").is_err());
+    let a = begin("v4.0.4").unwrap();
+    assert_eq!(a.image_version, begin("v4.0.4").unwrap().image_version);
+    assert!(begin("v4.0.5").is_err());
+    assert!(r.begin(id, spec()).is_err());
+    let mut rec = r.record(id).unwrap();
+    rec.image.received = rec.image.spec.bytes;
+    std::fs::write(r.path(id).with_extension("parts"), [0; 79]).unwrap();
+    assert!(r.parts(&rec).is_err());
+    assert_eq!(r.list().unwrap()[0].image_version, a.image_version);
+}
+
+#[test]
+fn automatic_imports_require_measurable_space_and_keep_explicit_caps() {
+    let (_dir, mut r) = isolated();
+    let cfg = Arc::get_mut(&mut r.cluster.config).unwrap();
+    cfg.max_disk_gib = None;
+    cfg.max_staging_gib = None;
+    assert!(cfg.validate(cfg.installation).is_err());
+    cfg.local_free_reserve_gib = Some(16);
+    cfg.validate(cfg.installation).unwrap();
+    assert!(r.max_size() > 512 * GIB && r.max_disk_size() > 512 * GIB);
+    assert_eq!(r.max_staging_size(), MAX_DISK);
+    assert_eq!(r.configured_limits()["disk_gib"], Value::Null);
+    let mut disk = spec();
+    disk.bytes = 80 * GIB;
+    let available = r.local_budget(&[]).unwrap().unwrap();
+    let admitted = r.begin(Uuid::new_v4(), disk.clone());
+    if available >= 240 * GIB {
+        assert!(admitted.is_ok());
+    } else if available < 239 * GIB {
+        assert_eq!(admitted.unwrap_err().code, ErrorCode::QuotaExceeded);
+    }
+    let cfg = Arc::get_mut(&mut r.cluster.config).unwrap();
+    cfg.max_upload_gib = Some(24);
+    assert_eq!(r.max_size(), 24 * GIB);
+    assert_eq!(
+        r.begin(Uuid::new_v4(), disk).unwrap_err().code,
+        ErrorCode::QuotaExceeded
+    );
+}
+
 #[tokio::test]
 async fn separate_file_virtual_and_staging_limits_precede_storage() {
     let (_tmp, mut r) = isolated();
     let cfg = Arc::get_mut(&mut r.cluster.config).unwrap();
-    cfg.max_disk_gib = 40;
-    cfg.max_staging_gib = 24;
+    cfg.max_disk_gib = Some(40);
+    cfg.max_staging_gib = Some(24);
     cfg.max_upload_gib = Some(18);
     cfg.validate(cfg.installation).unwrap();
     assert_eq!(r.max_size(), 18 * GIB);

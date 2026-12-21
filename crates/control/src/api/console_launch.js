@@ -3,6 +3,7 @@ import {element,group,field,select,bytes} from "./ui.js";
 import {connectionFields} from "./configs.js";
 import {icon} from "./navigation.js";
 import {catalog as recipes} from "./choices.js";
+import {imageCaption} from "./versions.js";
 
 export const presets=[
   ["develop","code","开发环境","编辑、编译和测试，保留项目"],
@@ -238,7 +239,7 @@ export async function launchForm(ctx,preset="develop",initial={}){
   if(!current())return;
   check(catalog.can_create,"此令牌没有创建沙箱的权限。");
   const options=catalog.environments;
-  const entries=options.map(v=>[v.name,v.qemu?v.title+" · "+v.image.slice(-8):environmentNames[v.name]||v.name]);
+  const entries=options.map(v=>[v.name,v.qemu?imageCaption(v):environmentNames[v.name]||v.name]);
   check(entries.length,"没有已登记的开发环境。请在系统管理中检查镜像。");
   const form=element("form",null,"launch-form");
   form.method="post";
@@ -447,7 +448,7 @@ export async function launchForm(ctx,preset="develop",initial={}){
       !copying&&!pool&&quantity>maximum?"受"+bounds[0][1]+"限制，请减少数量或调整规格。":
       !native&&!item?.ready?"此开发环境暂时不可用。":native&&!item?.hibernate?"此环境不支持内存休眠。":"";
     const plan=group("wb-stack",
-      element("h3","本次申请"),element("strong",(item.title||environmentNames[item.name]||item.name)+(desktop.input.checked?" · 桌面":"")),
+      element("h3","本次申请"),element("strong",(item.qemu?imageCaption(item):item.title||environmentNames[item.name]||item.name)+(desktop.input.checked?" · 桌面":"")),
       quantity>1?element("strong",quantity+" 个沙箱 · 共 "+Number(cpu.input.value)*quantity+" 核 · "+Number(memory.input.value)*quantity+" GiB"):null,
       element("span",(quantity>1?"每个 ":"")+cpu.input.value+" 核 · "+memory.input.value+" GiB · "+(pool?"最长 ":"")+(ttl.input.selectedOptions[0]?.textContent||"当前禁止启动")),
       pool?element("small","匹配到预热实例时，以该实例的剩余时间为准。"):null,

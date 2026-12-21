@@ -40,6 +40,7 @@ fn setup() -> (tempfile::TempDir, Registry, Job) {
         target_uid: Some(Uuid::new_v4()),
         pod_uid: Some(Uuid::new_v4()),
         view: CopyView {
+            image_version: None,
             id: Uuid::new_v4(),
             action: CopyAction::Prepare,
             name: "test".into(),
@@ -150,6 +151,7 @@ async fn fenced_restore_points_and_immutable_versions() {
     point.target_uid = Some(Uuid::new_v4());
     r.commit_job(&point).unwrap();
     let mut restore = CopyOrder {
+        image_version: None,
         actor: j.actor,
         action: CopyAction::Restore,
         request: Uuid::new_v4(),
@@ -168,6 +170,7 @@ async fn fenced_restore_points_and_immutable_versions() {
     assert!(r.queue_copy(restore).is_err());
     let mut next = point.clone();
     next.view.action = CopyAction::SaveVersion;
+    next.view.image_version = Some("v4.0.1-team.2".into());
     next.view.result_id = Uuid::new_v4();
     next.view.sha256 = Some("c".repeat(64));
     next.target_uid = Some(Uuid::new_v4());
@@ -177,7 +180,15 @@ async fn fenced_restore_points_and_immutable_versions() {
         r.record(next.view.result_id).unwrap().image.sha256,
         next.view.sha256
     );
+    assert_eq!(
+        r.record(next.view.result_id).unwrap().image.image_version,
+        next.view.image_version
+    );
     assert_eq!(r.record(version).unwrap().image.sha256, j.expected);
+    assert_eq!(r.record(version).unwrap().image.image_version, None);
+    let mut conflict = next.clone();
+    conflict.view.image_version = Some("v4.0.1-team.3".into());
+    assert!(r.commit_result(&conflict).is_err());
     next.target_uid = Some(Uuid::new_v4());
     assert!(r.commit_result(&next).is_err());
     r.reserve_system(project, Uuid::new_v4(), version, &mut request)
@@ -208,6 +219,7 @@ fn closed_disk_history_remains_idempotent_outside_the_live_index() {
     assert!(r.task(Uuid::new_v4(), j.view.id).is_err());
     assert!(
         r.queue_copy(CopyOrder {
+            image_version: None,
             action: j.view.action,
             image: j.view.image,
             actor: j.actor,
@@ -236,6 +248,7 @@ fn a_sub_gib_disk_uses_the_same_reservation_before_and_after_cdi_padding() {
     r.set_copy_budget(plan).unwrap();
     let image = r.record(first.view.image).unwrap().image;
     let order = CopyOrder {
+        image_version: None,
         action: CopyAction::Prepare,
         actor: first.actor,
         request: Uuid::new_v4(),

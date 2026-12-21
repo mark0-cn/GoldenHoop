@@ -1,6 +1,7 @@
 // Resource policy editor for one authenticated installation. Keep ceilings
 // per scope and never turn a blank field into a zero during a round trip.
 import {element,group,select,bytes,short,date} from "./ui.js";
+import {imageCaption} from "./versions.js";
 
 const endpoint="v1/resource-policy";
 const groups=[
@@ -176,7 +177,7 @@ export async function manageResources(ctx){
     focus=scope.input.value;
     if(changing){
       const choices=focus==="users"?[[doc.installation_id,"引导管理员"],...doc.users.map(u=>[u.id,u.email+(!u.enabled?" · 已停用":"")])]:
-        focus==="templates"?doc.templates.map(t=>[t.id,(names[t.id]||t.name)+(t.id.startsWith("qemu-")?" · "+short(t.id.slice(5)):"")]):[];
+        focus==="templates"?doc.templates.map(t=>[t.id,t.id.startsWith("qemu-")?imageCaption(t):(names[t.id]||t.name)]):[];
       target.input.replaceChildren(...choices.map(([i,title])=>new Option(title,i)));
       target.input.disabled=target.label.hidden=focus==="global";
     }

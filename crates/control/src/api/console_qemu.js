@@ -2,6 +2,7 @@
 // Never persist the file handle, bearer or private path.
 import {element,group,bytes,date,field,select} from "./ui.js";
 import {assignments,loadTasks,taskList} from "./disks.js";
+import {imageVersionField,suggestImageMetadata,versionText} from "./versions.js";
 
 const api="v1/qemu/images";
 const phases={uploading:"等待上传",verifying:"校验中",importing:"导入系统盘",booting:"试启动中",
@@ -15,6 +16,15 @@ function sourceLabel(image){
 
 const gib=2**30;
 function limits(data){
+  const cfg=data.configured_limits;
+  if(cfg){
+    const lines=[];
+    if(Number.isSafeInteger(data.local_budget_bytes))lines.push("按可用空间分配 · 当前可用 "+bytes(data.local_budget_bytes)+"（已扣除预留和待处理任务）");
+    if(cfg.upload_gib!=null)lines.push("单文件上限 "+bytes(data.max_bytes));
+    if(cfg.disk_gib!=null)lines.push("虚拟磁盘上限 "+bytes(data.max_disk_bytes));
+    if(cfg.staging_gib!=null)lines.push("剩余暂存空间 "+bytes(data.remaining_staging_bytes));
+    return lines.join(" · ")||"上传前将核对存储容量。";
+  }
   return "单文件上限 "+bytes(data.max_bytes)+" · 虚拟磁盘上限 "+bytes(data.max_disk_bytes??data.max_bytes)
     +(Number.isSafeInteger(data.remaining_staging_bytes)?" · 剩余上传空间 "+bytes(data.remaining_staging_bytes):"");
 }
@@ -46,8 +56,9 @@ async function inspectDisk(file,state,original,check){
       "文件大小、格式或容量已变化，请选择原来的系统盘。");
   }else{
     if(Number.isSafeInteger(state.remaining_staging_bytes))check(file.size<=state.remaining_staging_bytes,"上传空间不足。请先完成或取消其他导入。");
-    if(Number.isSafeInteger(state.local_budget_bytes))check(2*file.size+Math.ceil(capacity/gib)*gib<=state.local_budget_bytes,
-      "节点空间不足。需要同时存放上传分片、转换临时文件和展开后的系统盘。");
+    const required=2*file.size+Math.ceil(capacity/gib)*gib;
+    if(Number.isSafeInteger(state.local_budget_bytes))check(Number.isSafeInteger(required)&&required<=state.local_budget_bytes,
+      "节点空间不足。上传分片、转换临时文件和展开后的系统盘合计需要 "+bytes(required)+"，当前可用 "+bytes(state.local_budget_bytes)+"。");
   }
   return {format,capacity};
 }
@@ -56,6 +67,8 @@ function upload(ctx,state,original){
   const {check,button,request,openPanel}=ctx;
   const file=field("系统盘文件","","file",{accept:".qcow2,.raw,.img"});
   const name=field("模板名称",original?.spec.name||"","text",{maxLength:60,placeholder:"例如 Windows 11 开发环境"});
+  const version=imageVersionField({value:original?.image_version||""});
+  const suggest=suggestImageMetadata(name.input,version.input);
   const os=select("操作系统",[["windows","Windows"],["linux","Linux"]]);
   if(state.windows_profile==="unavailable"&&!original){
     os.input.querySelector('[value="windows"]').disabled=true;
@@ -65,14 +78,14 @@ function upload(ctx,state,original){
   const bus=select("磁盘接口",[["sata","SATA"],["virtio","VirtIO（已安装驱动）"]]);
   const agent=select("可用功能",[["console","仅桌面"],["managed","终端和桌面（已安装 Guest Agent）"]]);
   const digest=field("预期 SHA-256（可选）","","text",{required:false,pattern:"[a-fA-F0-9]{64}",maxLength:64});
-  const fields=group("wb-fields",name.label,os.label,firmware.label,bus.label,agent.label,digest.label);
+  const fields=group("wb-fields",name.label,version.label,os.label,firmware.label,bus.label,agent.label,digest.label);
   const status=element("p","请选择已正常关机、无外部依赖的完整系统盘。");
   status.setAttribute("role","status");
   const native=element("progress");
   native.setAttribute("aria-label","已确认的镜像数据");native.hidden=true;
   const problem=element("p","","error");problem.setAttribute("role","alert");
   const outcome=element("p");outcome.setAttribute("role","status");
-  const fieldset=element("fieldset");fieldset.append(file.label,fields);
+  const fieldset=element("fieldset");fieldset.append(element("legend","系统盘与镜像版本"),file.label,fields);
   const update=()=>{
     const windows=os.input.value==="windows";
     agent.input.disabled=!windows;
@@ -82,7 +95,7 @@ function upload(ctx,state,original){
   if(original){
     fields.hidden=true;
     for(const control of fields.querySelectorAll("input,select"))control.disabled=true;
-    status.textContent=sourceLabel(original)+"。选择原文件后，先逐块核对已上传的数据。";
+    status.textContent=sourceLabel(original)+" · "+versionText(original)+"。选择原文件后，先逐块核对已上传的数据。";
   }
   let record=original, pending=null, stop;
   let selection=0;
@@ -90,14 +103,15 @@ function upload(ctx,state,original){
     const rev=++selection,selected=file.input.files[0];
     problem.textContent=outcome.textContent="";
     native.hidden=true;submit.disabled=true;
+    if(!record)suggest(selected?.name);
     if(!selected){status.textContent="请选择完整的系统盘。";return}
     if(!record)pending=null;
-    if(!name.input.value)name.input.value=selected.name.replace(/\.(qcow2|raw|img)$/i,"").slice(0,60);
     status.textContent="正在本机检查磁盘信息…";
     try{
       const d=await inspectDisk(selected,state,record,check);
       if(rev!==selection||!form.isConnected)return;
       status.textContent=d.format.toUpperCase()+" · 文件 "+bytes(selected.size)+" · 虚拟磁盘 "+bytes(d.capacity)
+        +(!record&&Number.isSafeInteger(state.local_budget_bytes)?" · 导入需预留 "+bytes(selected.size*2+Math.ceil(d.capacity/gib)*gib):"")
         +(record?" · 将逐块核对已上传的数据。":" · 请核对原虚拟机的启动方式和磁盘接口。");
       submit.disabled=false;
     }catch(e){
@@ -129,12 +143,15 @@ function upload(ctx,state,original){
       const {format}=await inspectDisk(selected,state,record,check);
       signal.throwIfAborted();if(!current())return;
       check(Number.isSafeInteger(state.part_bytes)&&state.part_bytes>0&&state.part_bytes<=16*1024*1024,"服务端分片配置无效。");
-      const spec=original?.spec||{name:name.input.value.trim(),os:os.input.value,firmware:firmware.input.value,bus:bus.input.value,
+      const spec=record?.spec||{name:name.input.value.trim(),os:os.input.value,firmware:firmware.input.value,bus:bus.input.value,
         managed:agent.input.value==="managed",format,bytes:selected.size,sha256:digest.input.value.trim().toLowerCase()||null};
       check(spec.bytes===selected.size&&format===spec.format,"请重新选择同一份系统盘。");
       if(!pending)pending=record?.id||ctx.key();
       const url=api+"/"+ctx.uuid(pending);
-      record=await request(url,{method:"PUT",body:spec,...opts()});
+      const label=record?record.image_version:version.input.value;
+      record=await request(url,{method:"PUT",body:label?{...spec,image_version:label}:spec,...opts()});
+      check((record.image_version||"")===(label||""),"镜像版本不一致，请刷新后重新核对。");
+      for(const control of fields.querySelectorAll("input,select"))control.disabled=true;
       check(record.id===pending&&record.phase==="uploading"&&record.received<=selected.size,"上传状态已变化，请返回镜像管理核实。");
       native.max=selected.size;native.value=record.received;native.hidden=false;
       const start=performance.now(),previous=record.received;
@@ -172,6 +189,26 @@ function upload(ctx,state,original){
       submit.removeAttribute("aria-busy");submit.textContent=record?"继续上传":"重试";
     }
   };
+}
+
+function labelVersion(ctx,image,url){
+  const version=imageVersionField({required:true});
+  const form=ctx.form([element("strong",image.spec.name),element("small","请对照来源文件核实版本号。补录后不可改写，不改变系统盘内容和使用权限。"),
+    group("image-meta",element("small","SHA-256"),element("code",image.sha256)),version],"保存版本号",async()=>{
+    const value=version.input.value;
+    let result;
+    try{
+      result=await ctx.request(url+"/version",{method:"PUT",body:{sha256:image.sha256,image_version:value}});
+    }catch(e){
+      if(e.status===409)throw new Error("版本号或系统盘已变化，请刷新镜像管理。");
+      throw e;
+    }
+    ctx.check(result.id===image.id&&result.image_version===value&&result.sha256===image.sha256,"未确认镜像版本，请刷新核对。");
+    await ctx.panels.close();
+    await ctx.refresh();
+    ctx.notice("已补录镜像版本 "+value);
+  });
+  ctx.openPanel("补录镜像版本",form);
 }
 
 export async function imageManager(ctx){
@@ -230,9 +267,16 @@ export async function imageManager(ctx){
     const version=tasks.find(j=>j.action==="save_version"&&j.result_id===im.id&&j.phase==="ready");
     const state=element("span",im.admin_only?(members?"已指定 "+members+" 人":"仅管理员"):phases[im.phase]||"待核实","badge "+(pending?"waiting in-progress":im.phase==="published"?"good":im.phase==="failed"?"bad":"waiting"));
     const text=group("wb-stack",group("actions",element("strong",im.spec.name),state),
+      group("image-meta",element("strong",versionText(im)),element("small","镜像 ID "+im.id.slice(0,8))),
       element("small",sourceLabel(im)+" · "+date(im.created_at)),
       element("small","已接收 "+bytes(im.received)+" / "+bytes(im.spec.bytes)+(im.virtual_bytes?" · 虚拟容量 "+bytes(im.virtual_bytes):"")));
-    if(version)text.append(element("small","从配置草稿保存 · 来源版本 "+version.image.slice(0,8)+" · 当前版本 "+im.id.slice(0,8)));
+    if(version){
+      const parent=data.items.find(t=>t.id===version.image);
+      text.append(element("small","从配置草稿保存 · 来源 "+(parent?.image_version||"版本未标注")+" · ID "+version.image.slice(0,8)));
+    }
+    if(!im.image_version&&im.sha256&&["review","published","retired"].includes(im.phase)){
+      actions.append(button("补录版本号",()=>labelVersion(ctx,im,url)));
+    }
     if(im.phase==="uploading"){
       const meter=element("progress");
       meter.setAttribute("aria-label",im.spec.name+" 已确认的上传进度");
@@ -241,7 +285,7 @@ export async function imageManager(ctx){
     if(im.phase==="booting")text.append(element("small",im.spec.managed?"等待系统启动和客体服务响应。":"等待虚拟机运行并验证显示连接。"));
     if(im.phase==="review"&&!im.admin_only)text.append(element("small",im.spec.managed?"客体服务已响应。请另行核对登录和所需应用。":"显示通道已验证，系统启动和登录仍需在桌面中确认。"));
     if(im.detail)text.append(element("small",im.detail,"error"));
-    if(im.sha256)text.append(group("actions",element("code",im.sha256.slice(0,16)+"…"),ctx.copyButton("复制摘要",im.sha256)));
+    if(im.sha256)text.append(group("actions",element("code","SHA-256 "+im.sha256.slice(0,16)+"…"),ctx.copyButton("复制摘要",im.sha256)));
     async function op(action,question,label,message){
       if(question&&!await confirmAction(question,label))return;
       const value=action==="cancel"?await ctx.remove(url):await ctx.post(url+"/"+action,{sha256:im.sha256,...(action==="publish"?{confirmed_clean_sha256:im.sha256}:{})});
