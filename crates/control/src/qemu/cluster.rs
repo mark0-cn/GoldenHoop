@@ -5,6 +5,19 @@ use reqwest::{Method, StatusCode};
 use tokio::time::{Instant, sleep};
 
 pub(super) const VMI: &str = "virtualmachineinstances";
+pub(super) const GUEST_SHUTDOWN: Duration = Duration::from_secs(60);
+
+/// A VMI is not gone when its guest stops. KubeVirt may need the entire
+/// guest grace period before the launcher and finalizers can be collected.
+/// Give the control plane its normal confirmation interval after that.
+pub(super) fn cleanup_budget(kind: &str) -> Duration {
+    let confirmation = Duration::from_secs(90);
+    if kind == VMI {
+        confirmation + GUEST_SHUTDOWN
+    } else {
+        confirmation
+    }
+}
 pub(super) const PVC: &str = "persistentvolumeclaims";
 pub(super) const DV: &str = "datavolumes";
 pub(super) const PREFIX: &str = "goldenhoop.io/installation";
@@ -319,7 +332,7 @@ impl Cluster {
             )
             .await?;
         }
-        let until = Instant::now() + Duration::from_secs(90);
+        let until = Instant::now() + cleanup_budget(kind);
         loop {
             if let Some(item) = self.get(kind, name).await? {
                 if self.verify(&item, name, owner, intent)? != id {

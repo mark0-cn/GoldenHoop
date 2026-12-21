@@ -134,6 +134,18 @@ fn identity_is_pinned_across_plan_admission_and_cleanup() {
         plan["spec"]["domain"]["devices"]["autoattachPodInterface"],
         false
     );
+    let grace = Duration::from_secs(
+        plan["spec"]["terminationGracePeriodSeconds"]
+            .as_u64()
+            .unwrap(),
+    );
+    let budget = cluster::cleanup_budget(cluster::VMI);
+    // The launcher disappeared 91 seconds after an import trial on KubeVirt.
+    assert!(budget > Duration::from_secs(91));
+    assert_eq!(budget - grace, Duration::from_secs(90));
+    for kind in [cluster::DV, cluster::PVC, "pods"] {
+        assert_eq!(cluster::cleanup_budget(kind), Duration::from_secs(90));
+    }
     assert_eq!(
         plan["spec"]["volumes"][0]["ephemeral"]["persistentVolumeClaim"]["claimName"],
         "source"

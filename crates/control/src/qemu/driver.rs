@@ -73,7 +73,7 @@ impl Cluster {
             "apiVersion":"kubevirt.io/v1","kind":"VirtualMachineInstance",
             "metadata":self.meta(name,owner,intent),
             "spec":{
-                "terminationGracePeriodSeconds":60,
+                "terminationGracePeriodSeconds":cluster::GUEST_SHUTDOWN.as_secs(),
                 "nodeSelector":{"kubernetes.io/arch":"amd64","kubevirt.io/schedulable":"true"},
                 "domain":{"cpu":{"cores":hw.cpu},
                     "resources":{"requests":{"cpu":hw.cpu.to_string(),"memory":format!("{}Mi",hw.mib)},
