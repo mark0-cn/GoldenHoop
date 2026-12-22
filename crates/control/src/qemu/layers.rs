@@ -79,7 +79,17 @@ impl Layer {
     }
     pub(super) fn unallocated(&self, registry: &Registry) -> Result<u64> {
         let used = match registry.file_path(self.serial).metadata() {
-            Ok(m) if m.is_file() => m.len(),
+            Ok(m) if m.is_file() => {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::MetadataExt;
+                    m.blocks().saturating_mul(512)
+                }
+                #[cfg(not(unix))]
+                {
+                    m.len()
+                }
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
             _ => return Err(layer_changed()),
         };

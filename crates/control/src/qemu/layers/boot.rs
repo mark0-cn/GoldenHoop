@@ -11,6 +11,11 @@ pub(in crate::qemu) struct Boot {
     pub(in crate::qemu) ready: bool,
 }
 impl Boot {
+    // A hibernating guest runs directly on its charged private system layer.
+    // A project disk still needs a separate transient operating-system layer.
+    pub(in crate::qemu) fn retained_system(&self) -> bool {
+        self.claim.is_some() && self.ephemeral.is_none()
+    }
     pub(in crate::qemu) fn plan(
         registry: &Registry,
         image: &Image,
@@ -50,6 +55,13 @@ impl Boot {
         s["nodeSelector"]["kubernetes.io/hostname"] = json!(node);
         if let Some(d) = guest {
             s["domain"]["firmware"]["uuid"] = json!(d.project);
+            if d.mode == Retain::Memory {
+                // This mode has no independently retained writable data disk.
+                // A paused guest cannot handle ACPI. The controller persists
+                // and fsyncs its point before requesting source collection.
+                // Explicit discard and TTL already drop the live state.
+                s["terminationGracePeriodSeconds"] = json!(0);
+            }
             match d.mode {
                 Retain::Project => {
                     s["domain"]["devices"]["disks"].as_array_mut().ok_or_else(layer_changed)?

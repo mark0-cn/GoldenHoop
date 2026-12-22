@@ -143,6 +143,7 @@ pub(super) fn validate_plan(plan: &Value, actual: &Value) -> Result<()> {
     let before = &expected["volumes"][0];
     let count = expected["volumes"].as_array().map_or(0, Vec::len);
     if s["startStrategy"] != expected["startStrategy"]
+        || s["terminationGracePeriodSeconds"] != expected["terminationGracePeriodSeconds"]
         || !(1..=2).contains(&count)
         || (expected["startStrategy"] == "Paused"
             && s["nodeSelector"]["kubernetes.io/hostname"]
@@ -209,6 +210,13 @@ impl Registry {
     /// drive recovery. This includes in-progress launches, not allocated bytes.
     /// Unknown ownership fails closed. No second counter survives collection.
     pub fn layer_counts(&self, images: &[Image]) -> Result<HashMap<Uuid, u64>> {
+        self.active_layers(images, false)
+    }
+    pub(super) fn active_layers(
+        &self,
+        images: &[Image],
+        exclude_charged: bool,
+    ) -> Result<HashMap<Uuid, u64>> {
         let mut counts = HashMap::new();
         let sources: HashMap<String, Uuid> = images
             .iter()
@@ -232,7 +240,14 @@ impl Registry {
             }
             // The release bit is set only after KubeVirt confirms collection.
             // Retained disks have their own PVC and do not use an overlay.
-            if !binding.released && binding.disk.is_none() {
+            if !binding.released
+                && binding.disk.is_none()
+                && !(exclude_charged
+                    && binding
+                        .windows
+                        .as_ref()
+                        .is_some_and(layers::Boot::retained_system))
+            {
                 let image = *sources.get(&binding.image).ok_or_else(missing)?;
                 *counts.entry(image).or_default() += 1;
             }
@@ -661,7 +676,13 @@ impl RuntimeDriver for Driver {
                         &registry.root().join("registry.lock"),
                         Duration::from_secs(5),
                     )?;
-                    registry.check_layer(&template)?;
+                    if !reserved
+                        .windows
+                        .as_ref()
+                        .is_some_and(layers::Boot::retained_system)
+                    {
+                        registry.check_layer(&template)?;
+                    }
                     atomic(&destination, &reserved)
                 })
                 .await

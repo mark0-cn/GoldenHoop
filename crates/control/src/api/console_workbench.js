@@ -522,7 +522,7 @@ export function workspaceUI(source){
         opt.qemu?group("image-meta",element("strong",versionText(opt)),element("small",(opt.os==="windows"?"Windows":"Linux")+" · QEMU · ID "+short(opt.version_id||opt.name.slice(5)))):element("p",recipes.find(([key])=>key===opt.name)?.[1]||"Shell · 常用命令"),
         group("row",element("small",access),use)));
     }
-    if(catalog.environments.some(opt=>opt.hibernate)){
+    if(catalog.environments.some(opt=>opt.hibernate&&!opt.qemu)){
       const use=button("使用模板",()=>launch("desktop"),"primary");
       use.disabled=!catalog.can_create;
       gallery.append(group("box wb-template",group("wb-identity",labelFor("desktop"),element("h3","图形桌面")),

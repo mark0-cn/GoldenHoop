@@ -626,6 +626,11 @@ mod tests {
         );
         let boot = layers::Boot::plan(&r, &image, &s).unwrap().unwrap();
         boot.configure(&r, Some(&d), &mut plan).unwrap();
+        assert_eq!(
+            plan["spec"]["terminationGracePeriodSeconds"],
+            super::super::cluster::GUEST_SHUTDOWN.as_secs()
+        );
+        assert!(!boot.retained_system());
         assert_eq!(plan["spec"]["startStrategy"], "Paused");
         assert_eq!(
             plan["spec"]["volumes"][1]["emptyDisk"]["capacity"],
@@ -673,6 +678,42 @@ mod tests {
         r.delete_windows(project, actor).unwrap();
         assert_eq!(r.disk_usage().unwrap()["global"]["disk_mib"], 0);
         assert!(!dir.path().join(format!("volume-{project}.json")).exists());
+        let req = Order {
+            mode: Keep::Memory,
+            size_mib: None,
+            ..req
+        };
+        s.resources.memory_bytes = 512 * 1024 * 1024;
+        r.reserve_windows(req, &image, &mut s).unwrap();
+        let claim = layers::claim(&s).unwrap().unwrap();
+        let volume = r.bind_lease(claim, target.sandbox, &image, &s).unwrap();
+        let boot = layers::Boot::plan(&r, &image, &s).unwrap().unwrap();
+        assert!(boot.retained_system());
+        let mut plan = r.cluster.plan(
+            "gh-run-mem",
+            target.sandbox,
+            Uuid::new_v4(),
+            Hardware {
+                image: &image,
+                source: "approved",
+                writable: false,
+                cpu: 1,
+                mib: 512,
+            },
+        );
+        boot.configure(&r, Some(&volume), &mut plan).unwrap();
+        assert_eq!(plan["spec"]["terminationGracePeriodSeconds"], 0);
+        assert_eq!(plan["spec"]["volumes"].as_array().unwrap().len(), 1);
+        let path = r.root().join(format!("run-{}.json", target.sandbox));
+        registry::atomic(&path,&json!({"id":target.sandbox,"vmi":target.vmi,"intent":Uuid::new_v4(),"image":image.reference().unwrap(),"profile":CONSOLE,"provisioned":true,"windows":boot})).unwrap();
+        assert_eq!(
+            r.layer_counts(std::slice::from_ref(&image)).unwrap()[&id],
+            1
+        );
+        assert!(r.active_layers(&[image], true).unwrap().is_empty());
+        assert_eq!(r.disk_usage().unwrap()["global"]["disk_mib"], 1536);
+        r.retire_layer(claim, target.sandbox).unwrap();
+        assert_eq!(r.disk_usage().unwrap()["global"]["disk_mib"], 0);
     }
     #[test]
     fn native_storage_follows_the_run_and_respects_shared_caps() {

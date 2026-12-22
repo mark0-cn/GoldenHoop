@@ -44,7 +44,7 @@ impl Registry {
         provisioned_bytes(image.virtual_bytes.unwrap_or_else(|| self.max_disk_size()))
     }
     fn growth_budget(&self, images: &[Image]) -> Result<u64> {
-        let counts = self.layer_counts(images)?;
+        let counts = self.active_layers(images, true)?;
         Ok(images.iter().fold(0u64, |total, image| {
             let count = counts.get(&image.id).copied().unwrap_or_default();
             total.saturating_add(count.saturating_mul(self.layer_limit(image)))

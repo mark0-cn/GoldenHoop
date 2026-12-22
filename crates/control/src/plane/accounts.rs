@@ -19,10 +19,57 @@ pub(super) async fn web_limit(store: &Store, id: Uuid) -> std::result::Result<Ne
     let mut conn = db.acquire().await.map_err(|_| UNAVAILABLE)?;
     browser_web(&mut conn, id).await
 }
+// A published guest can also belong to an SDK principal. Its explicit
+// network permission is independent of an email account's web ceiling.
+// Recheck the current key (including rotations) on each gateway lease.
+pub(super) async fn vm_web_limit(
+    store: &Store,
+    id: Uuid,
+) -> std::result::Result<Network, StatusCode> {
+    if id == store.installation_id() {
+        return Ok(Network::Public);
+    }
+    let pool = store.development_catalog().map_err(|_| UNAVAILABLE)?;
+    let mut db = pool.acquire().await.map_err(|_| UNAVAILABLE)?;
+    if let Some(scope) = browser_policy(&mut db, id).await? {
+        return Ok(scope);
+    }
+    let rows:Vec<(String,String)>=sqlx::query_as(
+        "SELECT k.id,k.payload FROM api_keys k LEFT JOIN meta m ON m.key='workspace-principal-v1.' || k.id
+         WHERE COALESCE(m.value,k.id)=$1 AND NOT EXISTS (SELECT 1 FROM meta s WHERE s.key='browser-session-v1.' || k.id)")
+         .bind(id.to_string()).fetch_all(&mut *db).await.map_err(|_|UNAVAILABLE)?;
+    let active = rows.iter().any(|(key, data)| {
+        serde_json::from_str::<ApiKey>(data).is_ok_and(|grant| {
+            grant.id.to_string() == *key
+                && grant.resources == KeyResources::All
+                && grant.revoked_at.is_none()
+                && grant.expires_at > Utc::now()
+                && [
+                    KeyPermission::Read,
+                    KeyPermission::Write,
+                    KeyPermission::Execute,
+                    KeyPermission::Network,
+                ]
+                .iter()
+                .all(|p| grant.permissions.contains(p))
+        })
+    });
+    Ok(if active {
+        Network::Public
+    } else {
+        Network::Offline
+    })
+}
 pub(super) async fn browser_web(
     db: &mut sqlx::AnyConnection,
     id: Uuid,
 ) -> std::result::Result<Network, StatusCode> {
+    Ok(browser_policy(db, id).await?.unwrap_or(Network::Offline))
+}
+async fn browser_policy(
+    db: &mut sqlx::AnyConnection,
+    id: Uuid,
+) -> std::result::Result<Option<Network>, StatusCode> {
     #[derive(Deserialize)]
     struct Web {
         id: Uuid,
@@ -35,9 +82,13 @@ pub(super) async fn browser_web(
     let record: Option<Web> = records::lookup(db, &records::user(id))
         .await
         .map_err(|_| UNAVAILABLE)?;
-    Ok(record
-        .filter(|a| a.id == id && a.role == Role::Developer && a.enabled && a.activated)
-        .map_or(Network::Offline, |a| a.network_limit))
+    Ok(record.map(|a| {
+        if a.id == id && a.role == Role::Developer && a.enabled && a.activated {
+            a.network_limit
+        } else {
+            Network::Offline
+        }
+    }))
 }
 
 pub(super) async fn owner(store: &Store, key: Uuid) -> std::result::Result<Uuid, StatusCode> {

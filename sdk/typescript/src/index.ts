@@ -90,11 +90,16 @@ export type CapacityOffer={limits:CapacityLimits;remaining:CapacityLimits;fresh:
   defaults:{cpu_millis:number;memory_mib:number;pids:number;ttl_seconds:number};eligible_nodes:number|null;default_slots:number|null};
 export type ResourcePolicyReport={installation_id:Id;revision:number;policy:ResourcePolicy;automatic:CapacityLimits;
   fresh:boolean;observation:Json|null;users:{id:Id;email:string;enabled:boolean}[];templates:{id:string;name:string}[]};
-export type SandboxCatalog = {desktop_capacity?:CapacityOffer;environments:{name:string;ready:boolean;capacity?:CapacityOffer;disk_capacity?:{working_disks:number;snapshots:number;unit_mib:number;available_mib:number;copies:number}|null;desktop:boolean;hibernate:boolean;online_resize:boolean;qemu?:boolean;title?:string;os?:"linux"|"windows";managed?:boolean;machine?:boolean;profile?:string;image?:string;image_version?:string|null;version_id?:string}[];
-  can_create:boolean;can_network:boolean;service_connections:boolean;allowlist:string[];max_archive_bytes:number;history:number};
+export type SandboxCatalog = {desktop_capacity?:CapacityOffer;environments:{name:string;ready:boolean;capacity?:CapacityOffer;disk_capacity?:{working_disks:number;snapshots:number;unit_mib:number;available_mib:number;copies:number}|null;desktop:boolean;hibernate:boolean;online_resize:boolean;qemu?:boolean;title?:string;os?:"linux"|"windows";managed?:boolean;machine?:boolean;
+    project_disk?:boolean;desktop_web?:boolean;network_default?:"offline"|"allowlist"|"public";
+    admin_only?:boolean;assigned?:boolean;disk_tasks?:boolean;can_snapshot?:boolean;
+    profile?:string;image?:string;image_version?:string|null;version_id?:string}[];
+  can_create:boolean;can_network:boolean;can_public?:boolean;service_connections:boolean;allowlist:string[];max_archive_bytes:number;history:number};
 export type SandboxItem = {binding:SandboxBinding;settings:Json;settings_revision:number;version:number;
-  vm?:{title:string;version_id:string;image_version?:string|null;os:"linux"|"windows";managed:boolean;restricted:boolean;can_use:boolean;can_snapshot:boolean}|null;
-  expires_at:string|null;workspace_mib:number|null;ready:boolean};
+  vm?:{title:string;version_id:string;image_version?:string|null;os:"linux"|"windows";managed:boolean;restricted:boolean;can_use:boolean;can_snapshot:boolean;
+    desktop_web?:boolean;desktop_tools?:boolean;windows_memory?:boolean;project_mib?:number|null;
+    native_count?:number;native_reserved_mib?:number}|null;
+  expires_at:string|null;workspace_mib:number|null;retained_workspace_mib?:number|null;ready:boolean};
 function checkBinding(row:SandboxBinding, expected?:Id):SandboxBinding {
   check(!!row && (!expected||row.id===id(expected)) && Number.isSafeInteger(row.generation)&&row.generation>=0 &&
     typeof row.environment==="string" && !!row.environment && typeof row.name==="string" && typeof row.state==="string" &&
