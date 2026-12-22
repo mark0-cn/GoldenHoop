@@ -627,6 +627,7 @@ impl Unified {
         self.dev_permit(false, Network::Offline)?;
         match (req.method(), parts) {
             (_, ["v1", "disk-tasks", rest @ ..]) => self.disk_route(config, hub, req, rest).await,
+            (_, ["v1", "desktop-tools", rest @ ..]) => self.desktop_tools(hub, req, rest).await,
             (_, ["v1", "sandbox-connections", rest @ ..]) => self.connections(hub, req, rest).await,
             (_, ["v1", "sandbox-network"]) => self.software_sources(hub, req).await,
             (_, ["v1", "sandbox-presets", rest @ ..]) => self.presets(config, req, rest).await,
@@ -652,6 +653,7 @@ impl Unified {
                             let rights=if image.admin_only {self.disk_permissions(&image).await?}else{None};
                             Some(json!({"title":image.spec.name,"os":image.spec.os,"managed":image.spec.managed,"restricted":image.admin_only,
                                 "desktop_web":!image.spec.managed && hub.guest_web.get().is_some() && self.dev_permit(true,Network::Allowlist).is_ok(),
+                                "desktop_tools":!image.spec.managed && hub.qemu.as_ref().is_some_and(|r|r.desktop_enabled()),
                                 "can_use":image.selectable(rights.is_some()),"can_snapshot":rights.is_some_and(|r|r.can_snapshot),
                                 "version_id":image.id,"image_version":image.image_version}))
                         }else{None};

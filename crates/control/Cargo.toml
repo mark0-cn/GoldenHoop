@@ -1,5 +1,6 @@
 [package]
 name = "goldenhoop-control"
+default-run = "goldenhoopd"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,6 +9,11 @@ license.workspace = true
 [[bin]]
 name = "goldenhoopd"
 path = "src/main.rs"
+
+[[bin]]
+name = "goldenhoop-desktop-node"
+path = "src/desktop_node/main.rs"
+required-features = ["kubernetes"]
 
 [features]
 postgres-metadata = ["goldenhoop-store/postgres"]

@@ -4,6 +4,7 @@ mod capacity;
 mod cluster;
 mod copies;
 pub use copies::{CopyAction, CopyOrder, CopyView};
+pub mod desktop;
 mod driver;
 mod import;
 mod registry;
@@ -80,6 +81,8 @@ struct Config {
     copy_image: Option<String>,
     #[serde(skip)]
     web: Option<web::Provider>,
+    #[serde(skip)]
+    desktop: Option<desktop::Node>,
 }
 impl Config {
     fn upload_limit(&self) -> Option<u64> {

@@ -184,6 +184,7 @@ impl Registry {
         let mut config: Config = serde_json::from_slice(&private_file(Path::new(&path), false)?)
             .map_err(|_| invalid("Invalid QEMU configuration"))?;
         config.web = web::Provider::configured(&config.namespace)?;
+        config.desktop = desktop::Node::configured()?;
         config.copy_image = std::env::var_os("GOLDENHOOP_QEMU_COPY_IMAGE")
             .map(|v| {
                 v.into_string()

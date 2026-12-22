@@ -1,6 +1,7 @@
 //! One durable reservation for each queued disk, with separate storage
 //! accounting and execution lanes. Waiting consumes storage but no copy Pod.
 use super::*;
+mod native;
 use goldenhoop_protocol::capacity::{Caps, MIB, Metric, limit};
 
 #[derive(Default, Serialize, Clone)]
@@ -98,6 +99,7 @@ impl Registry {
                     .add(&j.view);
             }
         }
+        self.include_native(&mut l)?;
         Ok(l)
     }
     /// The administrator sees usage, not another user's file paths or contents.

@@ -231,9 +231,21 @@ In **System management → Images**, choose **Administrator review** for a verif
 | --- | --- | --- |
 | Off | Off | Cannot launch the template or connect |
 | On | Off | Temporary desktops and existing personal working disks. Network access requires a separate permission. Cannot create working disks or take or restore snapshots |
-| On | On | Can also prepare a private working disk and take or restore personal snapshots after shutdown |
+| On | On | Can also take native snapshots of temporary desktops or keep a working disk and take personal disk snapshots after shutdown |
 
 Revoking use also revokes snapshots. Access changes affect the selected version only. The viewer disconnects on the next authorization check. Existing disks and snapshots remain. Personal snapshots cannot be distributed directly to other accounts. API keys, agents and warm pools cannot use restricted versions on behalf of an account.
+
+### Send files to Windows
+
+When an administrator [enables desktop tools](helm.md#desktop-tools), take control of your Windows desktop. Drop one or more files onto the screen or choose **Upload files**. Compress folders first. Keep the original console signed in if you use a separate viewer window. Offline guests are supported.
+
+Files appear on the Windows public desktop at `C:\Users\Public\Desktop`. Other Windows accounts in that VM can see them. Each file receives a unique prefix to avoid overwriting a file with the same name. Wait for the read-back verification to finish. Interrupted uploads can leave partial copies. If the file service is unavailable, wait for Windows to boot and check that QEMU Guest Agent file operations are enabled.
+
+### Roll back a running desktop in place
+
+On a running temporary desktop, open **Native snapshots**, optionally enter a name and choose **Create snapshot**. Each point includes disk contents, RAM and device state. Wait for confirmation. Use **Restore** or **Delete** on a specific point and confirm the action. After a connection problem, reopen the same desktop and refresh the list before retrying.
+
+**Restoring discards changes since that point.** The display may pause briefly and network connections may need to reconnect. Permissions, network policy, expiry and external systems do not roll back. Collection on expiry or termination removes these snapshots. For longer retention, select a working disk when creating the sandbox.
 
 ### Take and restore a personal snapshot
 
@@ -255,7 +267,7 @@ The image page shows virtual capacity and the number of private layers. Launchin
 2. Only **Upload and verify** transmits the data. Uploads use 8 MiB chunks. To continue, select the same file in the pending import. The browser checks each committed chunk. After upload, the server verifies the complete digest, imports the volume with CDI and starts a trial guest.
 3. A display handshake confirms display transport only. Managed mode additionally requires the guest protocol handshake. Both modes require a verified KVM device and confirmed removal of the trial. Inspect failed imports, retry verification or cancel an unpublished import.
 4. For named recipients, follow the review workflow above. Select **Publish to all members** only when every member with creation rights should be able to launch the image. Each import has a new version ID. Retiring a version blocks new allocations and keeps the source disk available for republication.
-5. Choose whole CPU cores, memory and a lifetime. A display-only guest offers screen and input. A managed Windows guest also offers PowerShell, files, tasks and artifacts with or without a visible desktop.
+5. Choose whole CPU cores, memory and a lifetime. A display-only guest offers screen and input, with optional file uploads and native snapshots. A managed Windows guest also offers PowerShell, files, tasks and artifacts with or without a visible desktop.
 
 | Mode | What survives release |
 | --- | --- |

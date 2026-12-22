@@ -29,7 +29,7 @@ pub fn routes() -> Router {
         )
         .route(
             "/v1/workspaces/{id}/desktop/{generation}/viewer.css",
-            get(|| async { asset("text/css; charset=utf-8", CSS) }),
+            get(|| async { asset("text/css; charset=utf-8", format_css()) }),
         )
 }
 
@@ -202,11 +202,16 @@ const CSS: &str = r#"*{box-sizing:border-box}body{margin:0;height:100dvh;display
 button{border:0;border-radius:6px;padding:.45rem .8rem;cursor:pointer}button:disabled{cursor:default}dialog{width:min(95vw,1100px);border:0;border-radius:10px}video{display:block;width:100%;max-height:65vh;background:#111}#timeline{max-height:12vh;overflow:auto;margin-block:.7rem}dialog button{margin:.2rem}dialog::backdrop{background:#0009}
 header{padding:.65rem 1rem;display:flex;flex-wrap:wrap;align-items:center;gap:1rem;background:#203830}header a{color:#def3ee}#status{font-size:.875rem}#screen{flex:1;min-height:0;overflow:hidden}"#;
 
+fn format_css() -> &'static str {
+    static VIEWER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    VIEWER.get_or_init(|| format!("{CSS}\n{}", include_str!("desktop_tools.css")))
+}
+
 const JS: &str = r#"const status = document.getElementById('status');
 const fragment = location.hash;
 history.replaceState(null, '', location.pathname);
 async function attach() {
-    const match = /^#ticket=([0-9a-f]{64})(?:&reply=([0-9a-f-]{36}))?$/.exec(fragment);
+    const match = /^#ticket=([0-9a-f]{64})(?:&reply=([0-9a-f-]{36})(&tools=1)?)?$/.exec(fragment);
     if (!match) throw new Error('请从云电脑列表重新连接。');
     const reconnect=document.getElementById('reconnect');
     const input=document.getElementById('inputMode');
@@ -222,7 +227,7 @@ async function attach() {
                 return;
             }
             if (!/^[0-9a-f]{64}$/.test(data)) return;
-            location.hash='ticket='+data+'&reply='+match[2];
+            location.hash='ticket='+data+'&reply='+match[2]+(match[3]||'');
             location.reload();
         };
         reconnect.onclick=()=>{
@@ -253,6 +258,11 @@ async function attach() {
     }
     if (peers) peers.onmessage=({data})=>{if (data==='focus') control(false);};
     input.onclick=()=>control(rfb.viewOnly);
+    if(match[3] && typeof BroadcastChannel!=='undefined'){
+        import('../../../../../console/desktop_tools.js').then(({viewerTools})=>{
+            viewerTools(match[2],document.getElementById('screen'),input,()=>!input.disabled&&!rfb.viewOnly);
+        }).catch(()=>{document.getElementById('recordStatus').textContent='桌面工具加载失败，请返回控制台重新打开。';});
+    }
     rfb.scaleViewport = true;
     rfb.addEventListener('connect', async () => {
         status.textContent = 'Connected';

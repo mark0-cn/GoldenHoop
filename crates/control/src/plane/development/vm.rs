@@ -12,7 +12,9 @@ pub(super) fn fault(e: ApiError) -> Fault {
             "This version is no longer assigned to your account",
         ),
         ErrorCode::QuotaExceeded => {
-            let msg = if e.message.contains("working_disks") {
+            let msg = if e.message.contains("Native snapshot storage") {
+                "Native snapshot storage budget reached"
+            } else if e.message.contains("working_disks") {
                 "Working disk limit reached"
             } else if e.message.contains("snapshots") {
                 "Disk snapshot limit reached"
@@ -56,7 +58,7 @@ impl Hub {
     pub(super) fn vm_image(&self, s: &Settings) -> Result<model::Image, Fault> {
         self.approved_vm(s, false)
     }
-    fn approved_vm(&self, s: &Settings, admin: bool) -> Result<model::Image, Fault> {
+    pub(super) fn approved_vm(&self, s: &Settings, admin: bool) -> Result<model::Image, Fault> {
         let provider = self.qemu.as_ref().ok_or_else(missing)?;
         let image = provider.selected(&s.environment, admin).map_err(fault)?;
         if image.admin_only && (s.prefer_warm || s.machine == s.temporary || !admin) {

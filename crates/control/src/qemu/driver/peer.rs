@@ -37,6 +37,62 @@ fn peer(pod: &Value, ip: Ipv4Addr, app: &str, installation: Uuid) -> Result<(Uui
     Ok((sid, id(INTENT)?, vmi))
 }
 impl Registry {
+    pub(in crate::qemu) fn match_desktop(&self, t: &desktop::Target) -> Result<()> {
+        let receipt: Binding = read(&self.binding_path(t.sandbox))?;
+        if receipt.id != t.sandbox
+            || receipt.vmi != Some(t.vmi)
+            || receipt.released
+            || !receipt.provisioned
+            || receipt.profile != CONSOLE
+            || t.installation != self.cluster.config.installation
+        {
+            return Err(missing());
+        }
+        Ok(())
+    }
+    pub(in crate::qemu) async fn live_launcher(
+        &self,
+        h: &RuntimeHandle,
+        node: &str,
+    ) -> Result<desktop::Target> {
+        let c = &self.cluster;
+        let b: Binding = read(&self.binding_path(h.sandbox_id))?;
+        if b.id != h.sandbox_id
+            || b.profile != CONSOLE
+            || h.profile != b.profile
+            || b.intent.to_string() != h.backend_ref
+            || b.released
+            || !b.provisioned
+        {
+            return Err(missing());
+        }
+        c.namespace().await?;
+        let vm = c.get(VMI, &name(b.id)).await?.ok_or_else(missing)?;
+        let vmi = c.verify(&vm, &name(b.id), b.id, b.intent)?;
+        if b.vmi != Some(vmi)
+            || vm["status"]["phase"] != "Running"
+            || vm["status"]["nodeName"] != node
+            || !vm["metadata"]["deletionTimestamp"].is_null()
+            || vm["status"]["migrationState"]["completed"] == false
+        {
+            return Err(conflict("The desktop moved or stopped"));
+        }
+        let pod = c.active_launcher(&vm).await?.ok_or_else(missing)?;
+        if pod["metadata"]["namespace"] != c.config.namespace
+            || pod["metadata"]["labels"]["kubevirt.io"] != "virt-launcher"
+            || !check_label(&pod, PREFIX, c.config.installation)
+            || !check_label(&pod, OWNER, b.id)
+            || !check_label(&pod, INTENT, b.intent)
+        {
+            return Err(missing());
+        }
+        Ok(desktop::Target {
+            installation: c.config.installation,
+            sandbox: b.id,
+            pod: uid(&pod)?,
+            vmi,
+        })
+    }
     /// Resolve a network peer to (sandbox, workspace, driver intent). No Pod
     /// address is reused as a durable identity. Reject ambiguous or stale results.
     pub async fn web_peer(&self, ip: Ipv4Addr) -> Result<(Uuid, Uuid, Uuid)> {

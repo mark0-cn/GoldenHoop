@@ -32,6 +32,11 @@ shared:
   # Set only after checking the two bound PVC requests. Use shared_local_path
   # only when both volumes and the QEMU registry use one node filesystem.
   storagePlan: {}
+  # Only enable with the matching, private socket on the pinned KVM node.
+  desktopTools:
+    enabled: false
+    snapshotMemoryMiB: 0
+    uploadMiB: 256
   # Enable only on a dedicated KubeVirt namespace with enforced NetworkPolicy.
   # The provider account can read the web Service and inspect the namespace policies.
   # The namespace and account default to the shared disk-copy provider when set.

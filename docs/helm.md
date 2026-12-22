@@ -188,7 +188,6 @@ Run `goldenhoop backup create --quiesced --config "$PLAN"` after stopping all wr
 
 The batch schema upgrade is forward-only for the old binaries. Take a database backup before first start. If rollback is necessary, quiesce all writers and restore the matching database, deployment and disk receipts together. Never replay old Kubernetes object UIDs onto new disks.
 
-<a id="offline-system-disks"></a>
 <a name="vm-web"></a>
 
 ## Optional web access for display-only desktops
@@ -208,6 +207,42 @@ shared:
 Use the actual namespace and provider account from your QEMU configuration. These settings can inherit the matching values from `shared.diskCopy`. The chart adds an internal IPv4 Service, denies launcher ingress, and limits opted-in launchers to the control Pod's dedicated DNS and web ports. The provider can read this Service and list policies in the guest namespace. The shared API checks the Service and egress rules on startup. The worker checks again before attaching an e1000 NIC with [KubeVirt masquerade](https://kubevirt.io/user-guide/network/interfaces_and_networks/#masquerade). A missing check blocks the online launch.
 
 Verify offline, denied, allowed and revoked access from a disposable desktop before opening access to users. Keep isolation in place for the entire VM lifetime. Drain online guests before disabling the feature or rolling back the chart. See the [desktop guide](agent-workspaces.md#qemu-disks).
+
+<a id="desktop-tools"></a>
+
+## Enable uploads and native snapshots for Windows
+
+Use a single-writer shared workbench with a local registry volume and the control and KubeVirt launcher Pods on the same Linux amd64 node. This requires standard kubelet paths, a non-root KubeVirt launcher using UID 107, the libvirt QEMU client library and QEMU support for native snapshot jobs over QMP. The node helper checks the exact launcher and drops privileges before opening libvirt. Keep the registry private to the controller. The control Pod needs no access to the kubelet directory.
+
+For the first installation set `REGISTRY` to the real directory on the claim containing `installation`. Verify owner 65532 and no group or other access. Set `QEMU_NAMESPACE` and `INSTALLATION_ID` to the dedicated namespace and installation UUID. Build from the matching source revision. On Ubuntu install `libvirt0`. The volume must be mounted before the socket starts. On a separate data disk add a socket drop-in with `RequiresMountsFor=` and `ConditionPathIsMountPoint=` for the actual mount point.
+
+```bash
+cargo build --release --locked -p goldenhoop-control --features kubernetes --bin goldenhoop-desktop-node
+test -n "$QEMU_NAMESPACE" && test -n "$INSTALLATION_ID" && test -n "$REGISTRY" && sudo test -f "$REGISTRY/installation" || exit 1
+sudo install -Dm0755 target/release/goldenhoop-desktop-node /usr/local/libexec/goldenhoop-desktop-node
+sudo install -m0644 packaging/systemd/goldenhoop-desktop-tools{.socket,@.service} /etc/systemd/system/
+sudo ln -sT "$(sudo realpath -e "$REGISTRY")" /var/lib/goldenhoop-desktop-tools
+printf '%s\n' "GH_DESKTOP_NAMESPACE=$QEMU_NAMESPACE" "GH_DESKTOP_INSTALLATION=$INSTALLATION_ID" \
+  GH_DESKTOP_UPLOAD_MIB=256 GH_DESKTOP_RESERVE_MIB=16384 |
+  sudo tee /etc/goldenhoop-desktop-tools.conf >/dev/null
+sudo systemctl daemon-reload
+sudo systemctl enable --now goldenhoop-desktop-tools.socket
+sudo stat -c '%u:%g:%a %F' "$REGISTRY/desktop-node.sock"
+```
+
+Check for `65532:65532:600 socket` and merge the following example into the existing Helm values. The lower of the two upload limits applies per file. This example leaves at least 16 GiB free after allowing for VM memory on the launcher disk. It sets a 32 GiB aggregate budget for native memory states. Each point reserves the configured guest memory against global, user and template quotas. Subsequent disk writes use additional space. For thin provisioning monitor the backing datastore separately. Zero disables the corresponding feature.
+
+```yaml
+shared:
+  desktopTools:
+    enabled: true
+    snapshotMemoryMiB: 32768
+    uploadMiB: 256
+```
+
+[Verify uploads and native snapshots](agent-workspaces.md#qemu-disks) in a disposable desktop. The guest needs a single ephemeral QCOW2 system disk over a read-only base for native snapshots. Uploads require QEMU Guest Agent file operations in Windows. Finish active work before disabling the Helm option and stopping the socket. Keep separate off-host backups.
+
+<a id="offline-system-disks"></a>
 
 ## Offline Windows disk copies
 

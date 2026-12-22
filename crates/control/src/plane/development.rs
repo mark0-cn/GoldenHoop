@@ -10,6 +10,7 @@ mod agents;
 mod catalog;
 mod checkpoint;
 mod connections;
+mod desktop_tools;
 mod disks;
 pub(super) use disks::reconcile_disks;
 mod display;

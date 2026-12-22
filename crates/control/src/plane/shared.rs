@@ -291,6 +291,7 @@ impl Unified {
             ["v1", "sandboxes", "launch" | "catalog"]
                 | ["v1", "sandbox-inventory" | "sandbox-network"]
                 | ["v1", "disk-tasks", ..]
+                | ["v1", "desktop-tools", ..]
                 | ["v1", "sandbox-presets", ..]
                 | ["v1", "sandbox-connections", ..]
                 | [

@@ -1,5 +1,12 @@
 {{- $name := printf "%s-gh" .Release.Name -}}
 {{- $shared := .Values.shared.enabled -}}
+{{- $tools := .Values.shared.desktopTools -}}
+{{- if $tools.enabled -}}
+{{- if or (not $shared) (not .Values.shared.registryClaim) }}{{ fail "desktop tools require a shared, single-writer QEMU installation" }}{{ end -}}
+{{- range $mib := list $tools.snapshotMemoryMiB $tools.uploadMiB -}}
+{{- if not (regexMatch "^[0-9]{1,9}$" (toString $mib)) }}{{ fail "desktop tool budgets must be non-negative whole MiB" }}{{ end -}}
+{{- end -}}
+{{- end -}}
 {{- if $shared -}}
 {{- if gt (len .Release.Name) 44 }}{{ fail "shared release name exceeds 44 characters" }}{{ end -}}
 {{- if ne (int .Values.replicas) 1 }}{{ fail "shared control requires one replica and Recreate" }}{{ end -}}
@@ -149,6 +156,9 @@ spec:
             - {name: GOLDENHOOP_EXPECTED_REVISION, value: {{ .Values.shared.build | quote }}}
             {{- if .Values.shared.registryClaim }}
             - {name: GOLDENHOOP_QEMU_CONFIG, value: /private/qemu.json}
+            {{- if $tools.enabled }}
+            - {name: GOLDENHOOP_DESKTOP_TOOLS, value: {{ printf "%s:%v:%v" .Values.shared.nodeName $tools.snapshotMemoryMiB $tools.uploadMiB | quote }}}
+            {{- end }}
             {{- if .Values.shared.vmWeb.enabled }}
             - {name: GOLDENHOOP_QEMU_WEB, value: {{ printf "%s.%s" $name .Release.Namespace | quote }}}
             {{- end }}

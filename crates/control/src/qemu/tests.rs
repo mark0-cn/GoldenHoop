@@ -31,6 +31,7 @@ pub(super) fn isolated() -> (tempfile::TempDir, Registry) {
         clone_storage: true,
         copy_image: None,
         web: None,
+        desktop: None,
         object_storage: None,
     };
     config.validate(config.installation).unwrap();

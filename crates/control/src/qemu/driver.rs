@@ -718,7 +718,7 @@ impl RuntimeDriver for Driver {
         let _l = lock(&path.with_extension("lock"))?;
         let mut b = self.binding(h)?;
         if b.released {
-            return Ok(());
+            return store.clear_native(b.id);
         }
         store
             .cluster
@@ -741,7 +741,7 @@ impl RuntimeDriver for Driver {
         b.display_verified = false;
         atomic(&path, &b)?;
         self.locks.lock().await.remove(&b.id);
-        Ok(())
+        store.clear_native(b.id)
     }
     async fn discover(&self) -> Result<Vec<RuntimeHandle>> {
         let mut out = vec![];

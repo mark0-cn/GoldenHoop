@@ -10,6 +10,7 @@ from playwright.sync_api import expect
 
 
 def workbench_flows(browser, assets, origin, token):
+    desktop_tool_flows(browser, assets, origin)
     instance, logical, physical = (str(uuid4()) for _ in range(3))
     page=browser.new_page(viewport={"width":1366,"height":925})
     page.set_default_timeout(6700)
@@ -777,6 +778,120 @@ def workbench_flows(browser, assets, origin, token):
         assert not issues, issues
     finally:
         page.close()
+
+
+def desktop_tool_flows(browser, assets, origin):
+    """Exercise the real in-page tools and the credentials-free viewer bridge."""
+    context = browser.new_context(viewport={"width": 390, "height": 780})
+    errors = []
+    base = origin.rstrip("/") + "/console/"
+
+    def serve(route):
+        name = route.request.url.removeprefix(base)
+        if name == "desktop_tools.js":
+            return route.fulfill(path=assets / "console_desktop_tools.js", content_type="text/javascript")
+        if name == "tools.css":
+            return route.fulfill(path=assets / "desktop_tools.css", content_type="text/css")
+        if name in ("inline", "viewer"):
+            return route.fulfill(
+                content_type="text/html",
+                body='<meta charset=utf-8><link rel="stylesheet" href="tools.css">'
+                     '<div><button id="mode">接管操作</button></div>'
+                     '<main style="height:260px" id="monitor"><canvas></canvas></main>',
+            )
+        if urlsplit(route.request.url).path != "/favicon.ico":
+            errors.append("unexpected desktop destination")
+        return route.abort()
+
+    context.route("**/*", serve)
+    try:
+        parent, viewer = context.new_page(), context.new_page()
+        for page, name in [(parent, "inline"), (viewer, "viewer")]:
+            page.set_default_timeout(6000)
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            page.goto(base + name)
+        run, reply = str(uuid4()), str(uuid4())
+        parent.evaluate("""async ([id, reply]) => {
+          const tools = await import('./desktop_tools.js');
+          let points=[],job=null,pending=0;
+          window.actions=[]; window.writable=true;
+          async function request(path, opt={}) {
+            const base='v1/desktop-tools/'+id;
+            if(path===base){
+              const current=pending-->0?{...job,phase:'pending'}:job;
+              return {sandbox_id:id,windows:true,can_snapshot:true,upload_limit:32,
+                view:{points,job:current,native:true,upload:true}};
+            }
+            if(path===base+'/files' && opt.method==='PUT' && opt.desktopFile){
+              const f=opt.body;
+              actions.push([f.name,await f.text()]);
+              return {name:'GH-test-'+f.name,bytes:f.size,result:'uploaded',sha256:'a'.repeat(64)};
+            }
+            if(path!==base+'/snapshots'||opt.method!=='POST')throw new Error();
+            const a=opt.body;
+            if(a.previous!==(job?.id||null))throw new Error();
+            actions.push(a.operation);
+            if(a.operation==='save')points=[{name:a.name,id:a.id,bytes:12345,created_at:1700000012}];
+            if(a.operation==='delete')points=[];
+            job={id:a.id,target:a.target||a.id,phase:'ready',operation:a.operation};
+            pending=1;return job;
+          }
+          const signal=new AbortController().signal;
+          tools.serveTools(reply,request,id,signal);
+          tools.mountTools(document.querySelector('main'),document.querySelector('#mode'),
+              tools.desktopClient(request,id),()=>window.writable);
+        }""", [run, reply])
+        viewer.evaluate("""async reply => {
+          const tools=await import('./desktop_tools.js');
+          tools.viewerTools(reply,document.querySelector('main'),document.querySelector('#mode'),()=>true);
+        }""", reply)
+
+        def drop(page, name):
+            page.locator("canvas").evaluate("""(canvas,name)=>{
+                const files=new DataTransfer();
+                files.items.add(new File(['roundtrip'],name));
+                for(const type of ['dragenter','dragover','drop']){
+                    const ev=new DragEvent(type,{bubbles:true,cancelable:true,dataTransfer:files});
+                    if(canvas.dispatchEvent(ev))throw new Error('drop default not prevented');
+                }
+            }""", name)
+
+        parent.evaluate("window.writable=false")
+        drop(parent, "deny.txt")
+        expect(parent.locator(".gh-notice")).to_contain_text("接管操作")
+        assert not parent.evaluate("actions")
+        parent.evaluate("window.writable=true")
+        drop(parent, "文档.txt")
+        expect(parent.locator(".gh-notice")).to_contain_text("校验通过")
+        drop(viewer, "other.txt")
+        expect(viewer.locator(".gh-notice")).to_contain_text("校验通过")
+        viewer.locator("input[type=file]").set_input_files(
+            {"name": "too-large.txt", "mimeType": "text/plain", "buffer": b"a"*33})
+        expect(viewer.locator(".gh-notice")).to_contain_text("超过单文件上限")
+        viewer.get_by_role("button",name="原生快照").click()
+        panel = viewer.get_by_role("dialog")
+        expect(panel).to_contain_text("到期")
+        panel.get_by_label("快照名称").fill("还原点 <demo>")
+        panel.get_by_role("button",name="创建快照").click()
+        expect(panel.get_by_role("button",name="创建快照")).to_be_disabled()
+        expect(panel.get_by_role("status")).to_contain_text("已创建")
+        expect(panel.locator("strong")).to_have_text("还原点 <demo>")
+        assert panel.evaluate("el=>el.scrollWidth<=el.clientWidth")
+        panel.get_by_role("button",name="恢复",exact=True).click()
+        expect(panel).to_contain_text("会丢失")
+        panel.get_by_role("button",name="取消").click()
+        viewer.keyboard.press("Escape")
+        expect(panel).not_to_be_visible()
+        parent.get_by_role("button",name="原生快照").click()
+        panel = parent.get_by_role("dialog")
+        for verb, result in [("恢复","已原地恢复"), ("删除","已删除")]:
+            panel.get_by_role("button",name=verb,exact=True).click()
+            panel.get_by_role("button",name="确认"+verb).click()
+            expect(panel.get_by_role("status")).to_contain_text(result)
+        assert parent.evaluate("actions")==[["文档.txt","roundtrip"],["other.txt","roundtrip"],"save","restore","delete"]
+        assert not errors, errors
+    finally:
+        context.close()
 
 
 if __name__=="__main__":

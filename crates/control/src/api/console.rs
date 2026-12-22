@@ -100,7 +100,7 @@ pub fn routes() -> Router {
         )
         .route(
             "/console/app.css",
-            get(|| async { asset("text/css; charset=utf-8", concat!(include_str!("console.css"),"\n",include_str!("console_workbench.css"))) }),
+            get(|| async { asset("text/css; charset=utf-8", concat!(include_str!("console.css"),"\n",include_str!("console_workbench.css"),"\n",include_str!("desktop_tools.css"))) }),
         )
         .route(
             "/console/app.js",
@@ -110,6 +110,7 @@ pub fn routes() -> Router {
         .route("/console/configs.js",get(move||async move{asset(javascript,include_str!("console_configs.js"))}))
         .route("/console/source.js",get(move||async move{asset(javascript,include_str!("console_source.js"))}))
         .route("/console/desk.js",get(move||async move{asset(javascript,include_str!("console_desk.js"))}))
+        .route("/console/desktop_tools.js",get(move||async move{asset(javascript,include_str!("console_desktop_tools.js"))}))
         .route("/console/capacity.js",get(move||async move{asset(javascript,include_str!("console_capacity.js"))}))
         .route("/console/disks.js",get(move||async move{asset(javascript,include_str!("console_disks.js"))}))
         .route("/console/versions.js",get(move||async move{asset(javascript,include_str!("console_versions.js"))}))

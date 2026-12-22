@@ -206,6 +206,9 @@ impl Cluster {
     /// A Running VMI alone is insufficient. Check the active compute pod's
     /// node, owner and device request to reject software emulation.
     pub(super) async fn accelerated(&self, v: &Value) -> Result<bool> {
+        Ok(self.active_launcher(v).await?.is_some())
+    }
+    pub(super) async fn active_launcher(&self, v: &Value) -> Result<Option<Value>> {
         let id = uid(v)?;
         let node = v["status"]["nodeName"]
             .as_str()
@@ -221,7 +224,7 @@ impl Cluster {
         let Some(items) = pods["items"].as_array() else {
             return Err(unavailable("Unable to verify the VMI launcher"));
         };
-        let mut seen = 0;
+        let mut launcher = None;
         for pod in items {
             if pod["status"]["phase"] != "Running"
                 || pod["spec"]["nodeName"] != node
@@ -253,9 +256,11 @@ impl Cluster {
             {
                 return Err(unavailable("The QEMU launcher has no allocated KVM device"));
             }
-            seen += 1;
+            if launcher.replace(pod.clone()).is_some() {
+                return Ok(None);
+            }
         }
-        Ok(seen == 1)
+        Ok(launcher)
     }
     pub(super) fn meta(&self, name: &str, owner: Uuid, intent: Uuid) -> Value {
         json!({"name":name,"namespace":self.config.namespace,"labels":{

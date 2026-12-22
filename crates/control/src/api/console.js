@@ -267,18 +267,23 @@ function detail(title, value) {
   return button(title, () => openPanel(title, element("pre", JSON.stringify(value, null, 2))));
 }
 
-async function request(path, { method="GET", body, key, stream=false, signal, partHash } = {}) {
+async function request(path, { method="GET", body, key, stream=false, signal, partHash, desktopFile=false } = {}) {
   const url = new URL(path, root);
   check(token && url.origin === root.origin && url.pathname.startsWith(root.pathname), "无效的服务地址。");
   const headers = { Authorization:"Bearer " + token };
-  if(partHash!==undefined){
+  if(desktopFile){
+    check(method==="PUT"&&/^v1\/desktop-tools\/[a-f0-9-]{36}\/files$/.test(path)&&body instanceof File,"文件或桌面无效。");
+    headers["Content-Type"]="application/octet-stream";
+    headers["X-GH-File-Size"]=String(body.size);
+    headers["X-GH-File-Name"]=btoa(String.fromCharCode(...new TextEncoder().encode(body.name)));
+  }else if(partHash!==undefined){
     check(method==="PUT"&&/^v1\/qemu\/images\/[a-f0-9-]+\/parts\/\d+$/.test(path)&&body instanceof Blob&&/^[a-f0-9]{64}$/.test(partHash),"镜像分片无效。");
     headers["Content-Type"]="application/octet-stream";
     headers["X-Content-SHA256"]=partHash;
   }else if (body !== undefined) headers["Content-Type"] = "application/json";
   if (key) headers["Idempotency-Key"] = key;
   const signals = [lifetime.signal, signal || AbortSignal.timeout(30000)];
-  const response = await fetch(url, {method, headers, body:partHash?body:JSON.stringify(body), redirect:"error",
+  const response = await fetch(url, {method, headers, body:partHash||desktopFile?body:JSON.stringify(body), redirect:"error",
     credentials:"omit", cache:"no-store", referrerPolicy:"no-referrer", signal:AbortSignal.any(signals)});
   if(response.status===401 && currentUser && headers.Authorization==="Bearer "+token)disconnect("登录已失效，请重新登录。");
   if (response.ok && stream) return response;
@@ -1097,7 +1102,7 @@ function newDesktop() {
   }));
 }
 
-async function desktopAction(before, action) {
+async function desktopAction(before, action, tools=false) {
   const origin=panels.current();
   const id = uuid(before.workspace_id);
   const path = "v1/workspaces/" + id + "/desktop/" + before.generation;
@@ -1117,6 +1122,11 @@ async function desktopAction(before, action) {
     const reply = crypto.randomUUID();
     const back = typeof BroadcastChannel !== "undefined" ? new BroadcastChannel("goldenhoop-login-"+reply) : null;
     const session = lifetime.signal;
+    if(back&&tools){
+      const {serveTools}=await import("./desktop_tools.js");
+      session.throwIfAborted();
+      serveTools(reply,request,uuid(binding.sandbox_id),session);
+    }
     if (back) {
       let busy=false;
       back.onmessage=async ({data}) => {
@@ -1136,7 +1146,7 @@ async function desktopAction(before, action) {
       session.addEventListener("abort",close,{once:true});
       setTimeout(close,20*60*1000);
     }
-    link.href = new URL(path + "/viewer#ticket=" + ticket + (back?"&reply="+reply:""),root).href;
+    link.href = new URL(path + "/viewer#ticket=" + ticket + (back?"&reply="+reply+(tools?"&tools=1":""):""),root).href;
     link.target = "_blank";
     link.rel = "noopener noreferrer";
     link.onclick = () => setTimeout(() => panels.close(), 0);

@@ -173,7 +173,8 @@ export function workspaceUI(source){
       const desc={abandon:"将丢弃最近一次保存后的所有修改。",terminate:"当前程序和临时文件会被清除。",discard:"已保存的程序状态和窗口无法恢复。",delete:r.mode==="machine"?"此桌面和当前工作盘将被永久删除。已保存的模板版本和个人快照继续保留。":"此沙箱和全部保存版本将被永久删除。"}[action];
       const retained=r.mode==="memory"&&["terminate","delete"].includes(action)&&r.desktop?.generation>1?
         " 已用过的快照会单独保留，可在「存储 → 恢复点」清理。":"";
-      if(!await confirmAction(r.name+" · "+desc+retained,label))return;
+      const points=r.mode==="temporary"&&r.work?.vm?.desktop_tools?" 此实例的原生快照和上传的文件也会一起删除。":"";
+      if(!await confirmAction(r.name+" · "+desc+retained+points,label))return;
     }
     if(panels.current())await panels.close();
     if(active?.id===r.id && action!=="save" && !await active.prepareLeave())return;
@@ -295,7 +296,7 @@ export function workspaceUI(source){
     if(r.job||r.unassigned||r.brokenDisk){
       actions.append(element("small",r.job?r.job.phase==="attention"?"磁盘任务需要处理":"正在处理磁盘":r.brokenDisk?"可在任务页重试":"已停止授权"));
     }else if(r.state==="running"){
-      if(can("execute")&&(!r.viewer||hasViewer(r)))add(hasViewer(r)?"桌面":"终端",()=>hasViewer(r)?ctx.desktopAction(r.desktop,"connect"):go(r.id),"terminal-action");
+      if(can("execute")&&(!r.viewer||hasViewer(r)))add(hasViewer(r)?"桌面":"终端",()=>hasViewer(r)?ctx.desktopAction(r.desktop,"connect",!!r.work?.vm?.desktop_tools):go(r.id),"terminal-action");
       if(!r.viewer)add("文件",()=>go(r.id,"editor"));
     }else if(eligible()&&r.state==="hibernated")add("唤醒",()=>act(r,"resume"),"terminal-action");
     else if(eligible()&&r.state==="stopped"){

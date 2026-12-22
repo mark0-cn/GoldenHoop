@@ -1,0 +1,104 @@
+//! The only guest verbs are a capability query and file I/O on a fresh
+//! random public-desktop name. No shell, process launch or client-selected path.
+use super::*;
+use base64::{Engine, engine::general_purpose::STANDARD};
+use sha2::{Digest, Sha256};
+
+// Legacy Windows guest agents can stop responding to larger base64 frames.
+// One libvirt connection amortizes the cost of smaller reads and writes.
+const CHUNK: usize = 32 * 1024;
+impl Machine {
+    pub(super) fn supports_files(&self) -> bool {
+        let Ok(info) = self.guest("guest-info", None) else {
+            return false;
+        };
+        info["supported_commands"].as_array().is_some_and(|list| {
+            ["open", "write", "flush", "seek", "read", "close"]
+                .iter()
+                .all(|name| {
+                    list.iter()
+                        .any(|e| e["enabled"] == true && e["name"] == format!("guest-file-{name}"))
+                })
+        })
+    }
+    pub(super) fn upload(&self, upload: Upload, reader: &mut impl Read) -> Result<Reply> {
+        let limit = env::var("GH_DESKTOP_UPLOAD_MIB")
+            .ok()
+            .and_then(|s| s.parse::<u32>().ok())
+            .unwrap_or(0);
+        if limit == 0 || upload.bytes > (u64::from(limit) << 20) || !valid_file(&upload.name) {
+            return Err(INVALID);
+        }
+        if !self.supports_files() {
+            return Err(AGENT);
+        }
+        let name = format!(
+            "GH-{}-{}",
+            &Uuid::new_v4().simple().to_string()[..16],
+            upload.name
+        );
+        let path = format!(r"C:\Users\Public\Desktop\{name}");
+        let handle = self
+            .guest("guest-file-open", Some(json!({"path":path,"mode":"w+b"})))?
+            .as_u64()
+            .ok_or(AGENT)?;
+        let result = self.stream(reader, handle, upload.bytes);
+        let closed = self.guest("guest-file-close", Some(json!({"handle":handle})));
+        let sha256 = result?;
+        closed?;
+        Ok(Reply::Uploaded {
+            name,
+            bytes: upload.bytes,
+            sha256,
+        })
+    }
+    fn stream(&self, reader: &mut impl Read, handle: u64, length: u64) -> Result<String> {
+        respond(Reply::Receiving).map_err(|_| UNAVAILABLE)?;
+        let mut hash = Sha256::new();
+        let mut left = length;
+        let mut data = vec![0; CHUNK];
+        while left > 0 {
+            let n = left.min(CHUNK as u64) as usize;
+            reader.read_exact(&mut data[..n]).map_err(|_| VERIFY)?;
+            let res = self.guest(
+                "guest-file-write",
+                Some(json!({"handle":handle,"buf-b64":STANDARD.encode(&data[..n])})),
+            )?;
+            if res["count"] != n {
+                return Err(VERIFY);
+            }
+            hash.update(&data[..n]);
+            left -= n as u64;
+        }
+        if reader.read(&mut data[..1]).map_err(|_| VERIFY)? != 0 {
+            return Err(VERIFY);
+        }
+        self.guest("guest-file-flush", Some(json!({"handle":handle})))?;
+        let seek = self.guest(
+            "guest-file-seek",
+            Some(json!({"handle":handle,"offset":0,"whence":0})),
+        )?;
+        if seek["position"] != 0 {
+            return Err(VERIFY);
+        }
+        let mut check = Sha256::new();
+        let mut left = length;
+        while left > 0 {
+            let n = left.min(CHUNK as u64) as usize;
+            let v = self.guest("guest-file-read", Some(json!({"handle":handle,"count":n})))?;
+            let actual = STANDARD
+                .decode(v["buf-b64"].as_str().ok_or(VERIFY)?)
+                .map_err(|_| VERIFY)?;
+            if v["count"] != n || actual.len() != n {
+                return Err(VERIFY);
+            }
+            check.update(&actual);
+            left -= n as u64;
+        }
+        let digest = hash.finalize();
+        if check.finalize() != digest {
+            return Err(VERIFY);
+        }
+        Ok(format!("{digest:x}"))
+    }
+}

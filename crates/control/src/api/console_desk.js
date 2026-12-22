@@ -109,9 +109,15 @@ function displayPanel(ctx,r,pane){
   const sync=button("重新连接",attach);
   const input=button("切换为只读",()=>control(rfb?.viewOnly));
   input.disabled=true;
-  const external=button("新窗口与录像",()=>ctx.desktopAction(r.desktop,"connect"));
+  const enabled=!!r.work?.vm?.desktop_tools && ctx.can("write")&&ctx.can("execute");
+  const external=button("新窗口与录像",()=>ctx.desktopAction(r.desktop,"connect",enabled));
   const full=button("全屏",async()=>{if(document.fullscreenElement)await document.exitFullscreen();else await pane.requestFullscreen()});
   pane.append(group("row desktop-toolbar",status,group("actions",input,sync,external,document.fullscreenEnabled?full:null)),host);
+  let tools;
+  if(enabled)import("./desktop_tools.js").then(({mountTools,desktopClient})=>{
+    if(closed||ctx.login.aborted)return;
+    tools=mountTools(host,input,desktopClient(request,ctx.uuid(r.box.id)),()=>!input.disabled&&rfb&&!rfb.viewOnly);
+  }).catch(()=>{if(!closed)pane.append(element("p","桌面工具加载失败，请刷新后重试。","error"))});
   function control(active){
     if(!rfb)return;
     rfb.viewOnly=!active;
@@ -120,7 +126,7 @@ function displayPanel(ctx,r,pane){
     if(active){channel?.postMessage("focus");rfb.focus()}
   }
   function dispose(){
-    ++revision;closed=true;channel?.close();rfb?.disconnect();rfb=null;
+    ++revision;closed=true;tools?.dispose();channel?.close();rfb?.disconnect();rfb=null;
   }
   async function attach(){
     const seq=++revision;

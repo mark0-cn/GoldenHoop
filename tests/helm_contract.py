@@ -115,6 +115,20 @@ def main():
     for container in enabled[("Deployment", "trial-gh")]["spec"]["template"]["spec"]["containers"]:
         helpers = [e["value"] for e in container.get("env",[]) if e["name"] == "GOLDENHOOP_QEMU_COPY_IMAGE"]
         assert helpers == ([container["image"]] if container["name"] in ("api", "worker") else [])
+    tools = ["--set", "shared.desktopTools.enabled=true,shared.desktopTools.snapshotMemoryMiB=4096"]
+    render(*shared, *tools, valid=False)
+    with_registry = [*shared, "--set-string", "shared.registryClaim=registry"]
+    for bad in ("-1", "invalid", "0.5"):
+        render(*with_registry, *tools, "--set-string", "shared.desktopTools.uploadMiB="+bad, valid=False)
+    instance = render(*with_registry, *tools)
+    before = render(*with_registry)
+    changed = ("Deployment", "trial-gh")
+    pod = instance[changed]["spec"]["template"]["spec"]
+    api = next(c for c in pod["containers"] if c["name"] == "api")
+    name = "GOLDENHOOP_DESKTOP_TOOLS"
+    assert [e["value"] for e in api["env"] if e["name"] == name] == ["kvm-test:4096:256"]
+    api["env"] = [e for e in api["env"] if e["name"] != name]
+    assert instance == before, "desktop tools must not change mounts, privileges or RBAC"
     alternate = render(*shared, "--set-string", "shared.nodeAddress=10.1.2.4")
     checksum = "checksum/gateway"
     assert alternate["Deployment", "trial-gh"]["spec"]["template"]["metadata"]["annotations"][checksum] != (

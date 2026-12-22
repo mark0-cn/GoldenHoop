@@ -155,7 +155,6 @@ system_disks:
 
 批量创建涉及数据库结构升级。首次启动前先备份数据库。需要返回旧程序时，先停写，再一起恢复对应版本的数据库、服务配置和盘登记记录。禁止把历史 Kubernetes 对象 UID 直接套用到新卷上。
 
-<a id="offline-system-disks"></a>
 <a name="vm-web"></a>
 
 ## 为仅桌面镜像启用网页访问
@@ -175,6 +174,42 @@ shared:
 使用实际的 QEMU 命名空间和服务账号。已配置 `shared.diskCopy` 时可沿用其中的同名字段。图表新增内部 IPv4 服务，禁止外部主动连接虚拟机，限制联网桌面只能连接控制 Pod 的专用 DNS 和网页端口。服务账号只增加查询该服务和列出虚拟机命名空间网络策略的权限。统一 API 启动时核对服务和隔离策略，Worker 接入 [KubeVirt 网卡](https://kubevirt.io/user-guide/network/interfaces_and_networks/#masquerade)前再次核对。核对失败时拒绝联网申请。
 
 请用临时桌面验证离线、拦截、放行及撤销，再向用户提供服务。整个运行期间均需保留隔离策略。关闭功能或回退图表前先停止已联网的虚拟机。操作方法见[桌面使用说明](agent-workspaces.zh-CN.md#qemu-disks)。
+
+<a id="desktop-tools"></a>
+
+## 为 Windows 启用文件上传和原生快照
+
+仅用于统一工作台的单写登记卷。控制 Pod 和 KubeVirt 启动 Pod 必须位于同一台 Linux x86-64 节点。需使用本机文件系统、标准 kubelet 路径、UID 107 的非特权 KubeVirt、libvirt 的 QEMU 客户端库和支持 QMP 原生快照任务的 QEMU。节点工具读取指定启动 Pod 的本地套接字，降权后才连接 libvirt。控制 Pod 不挂载 kubelet 目录。请保持登记卷仅对控制面可写。
+
+先核实 `REGISTRY` 指向该 PVC 上含 `installation` 的真实目录，所有者为 65532，组和其他用户均无访问权限。将 `QEMU_NAMESPACE`、`INSTALLATION_ID` 设为当前的 QEMU 命名空间和安装 UUID。下面是首次安装示例。在同一版源码目录构建，Ubuntu 节点需安装 `libvirt0`。数据卷须先于套接字挂载，独立磁盘应为套接字添加 `RequiresMountsFor=` 和 `ConditionPathIsMountPoint=` 指向实际挂载点。
+
+```bash
+cargo build --release --locked -p goldenhoop-control --features kubernetes --bin goldenhoop-desktop-node
+test -n "$QEMU_NAMESPACE" && test -n "$INSTALLATION_ID" && test -n "$REGISTRY" && sudo test -f "$REGISTRY/installation" || exit 1
+sudo install -Dm0755 target/release/goldenhoop-desktop-node /usr/local/libexec/goldenhoop-desktop-node
+sudo install -m0644 packaging/systemd/goldenhoop-desktop-tools{.socket,@.service} /etc/systemd/system/
+sudo ln -sT "$(sudo realpath -e "$REGISTRY")" /var/lib/goldenhoop-desktop-tools
+printf '%s\n' "GH_DESKTOP_NAMESPACE=$QEMU_NAMESPACE" "GH_DESKTOP_INSTALLATION=$INSTALLATION_ID" \
+  GH_DESKTOP_UPLOAD_MIB=256 GH_DESKTOP_RESERVE_MIB=16384 |
+  sudo tee /etc/goldenhoop-desktop-tools.conf >/dev/null
+sudo systemctl daemon-reload
+sudo systemctl enable --now goldenhoop-desktop-tools.socket
+sudo stat -c '%u:%g:%a %F' "$REGISTRY/desktop-node.sock"
+```
+
+确认输出为 `65532:65532:600 socket`。将以下示例合并到原有 Helm 配置，保留其他参数。每个文件的上限取两端配置的较小值。节点实际可用空间需足以写入内存并留出示例中的 16 GiB。32 GiB 是所有原生快照的内存预留总额，每个快照按虚拟机配置内存计入全局、账号、模板配额。磁盘发生新写入时还会增加占用。精简置备环境还须核对外层数据存储余量。值设为 0 可分别关闭对应功能。
+
+```yaml
+shared:
+  desktopTools:
+    enabled: true
+    snapshotMemoryMiB: 32768
+    uploadMiB: 256
+```
+
+用独立的临时桌面[验证文件与原生快照](agent-workspaces.zh-CN.md#qemu-disks)。仅支持单一临时 QCOW2 系统盘，基础卷只读。文件上传需要 Windows 内已启用 QEMU Guest Agent 文件通道。停用前先处理正在使用的桌面，再关闭 Helm 选项和套接字。原生快照无法替代离机备份。
+
+<a id="offline-system-disks"></a>
 
 ## Windows 离线系统盘复制
 

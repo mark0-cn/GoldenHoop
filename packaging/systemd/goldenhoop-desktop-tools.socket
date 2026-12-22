@@ -1,0 +1,15 @@
+[Unit]
+Description=Private GoldenHoop desktop request socket
+RequiresMountsFor=/var/lib/goldenhoop-desktop-tools
+ConditionPathExists=/var/lib/goldenhoop-desktop-tools/installation
+
+[Socket]
+ListenStream=/var/lib/goldenhoop-desktop-tools/desktop-node.sock
+SocketMode=0600
+# Minimal nodes need no local passwd entry for the control Pod UID.
+ExecStartPost=/usr/bin/chown --no-dereference +65532:+65532 /var/lib/goldenhoop-desktop-tools/desktop-node.sock
+Accept=yes
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target
