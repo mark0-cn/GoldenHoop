@@ -95,54 +95,207 @@ export function projectFlow(ctx){
     else await ctx.refresh();
     notice(text);
   }
-  async function saveFrom(r,initial="",send=false){
-    const win=!!r.viewer,run=uuid(r.box.id),names=writable();
-    check(names.length>0,"当前账号没有可写的项目空间。");
-    const dest=select("保存到",names);
-    const linked=linkFor(r)?.space||space();
-    if(allowed(linked))dest.input.value=linked;
-    const path=help(field(win?"Windows 公共桌面的文件名":"沙箱文件路径",initial,"text",{placeholder:win?"例如，report.log":"project/dist/client.exe"}),
-      win?"只读取 C:\\Users\\Public\\Desktop 下的单个文件，请填写含扩展名的完整文件名。":"使用相对于 /workspace 的路径。");
-    const out=field("项目内名称",initial?leaf(initial):"","text",{placeholder:"例如，build/client.exe"});
-    let edited=false;
-    out.input.oninput=()=>edited=true;
-    path.input.oninput=()=>{if(!edited)out.input.value=leaf(path.input.value)};
-    const version=field("构建版本","","text",{required:false,placeholder:"选填，例如 v1.2.0"});
-    const commit=field("代码提交号","","text",{required:false,placeholder:"选填"});
-    const submit=ctx.key();
-    openPanel(send?"保存并分发":"保存到项目空间",element("p",name(r)),form([dest,path,out,group("flow-pair",version.label,commit.label)],
-      send?"保存并选择目标":"保存并校验",async()=>{
-        const target=dest.input.value;
-        const f=await call(target,"storage_import",{sandbox_id:run,path:path.input.value.trim(),save_as:out.input.value.trim(),version:version.input.value.trim(),commit:commit.input.value.trim()},submit);
-        check(f.id&&f.space===target&&f.sha256?.length===64,"文件保存结果未核实。");
-        if(send)return choose(target,[f],false,null,r.box.id);
-        await finish("已保存并校验 "+f.path,target,"files");
-      }));
+  function disclosure(text,...children){
+    const group=element("details",null,"flow-attachments");
+    group.append(element("summary",text),...children);return group;
   }
-  async function filesFor(r){
-    const attached=linkFor(r);
-    const preferred=attached?.space||space();
-    const options=writable();
-    check(options.length,"请选择可写入的项目空间。");
-    const pick=select("关联项目",options);
-    if(allowed(preferred))pick.input.value=preferred;
-    const outputs=many("停止前自动收集",r.viewer?"每行一个公共桌面文件名，例如 result.log":"每行一个路径，例如 project/output.txt");
-    outputs.input.value=(attached?.collect||[]).join("\n");
-    const bind=async detach=>{
-      const id=detach?attached.space:pick.input.value;
-      await call(id,"project_link",{workspace:r.id,sandbox_id:r.box?.id||null,collect:detach?[]:outputs.values(),detach});
-      await finish(detach?"已解除关联，已保存的文件继续保留。":"已关联 "+title(id),detach?home.personal:id);
+  async function saveFrom(r,initial="",send=false){
+    return filesFor(r,"save",initial,send);
+  }
+  // The current sandbox is already known. This small picker never asks for
+  // a second target, concurrency, job name or an operating-system path.
+  async function filesFor(r,mode="send",initial="",forward=false,project=null){
+    const run=uuid(r.box.id),windows=!!r.viewer,attached=linkFor(r);
+    const source=windows?"公共桌面":"沙箱",dest=select("项目空间",writable());
+    check(dest.input.options.length,"当前账号没有可写的项目空间。");
+    const preferred=project||attached?.space||space();
+    if(allowed(preferred))dest.input.value=preferred;
+    const bar=group("flow-switch");bar.setAttribute("role","group");bar.setAttribute("aria-label","文件操作");
+    const area=group("flow-stack"),footer=group("flow-foot");
+    const feedback=element("small");feedback.setAttribute("role","status");
+    const choices=[["send","发到"+source],["save","存到项目"]];
+    if(r.binding&&!home.bound)choices.push(["collect","停止前保存"]);
+    const tabs=new Map();
+    let dir=initial.includes("/")?initial.slice(0,initial.lastIndexOf("/")):".";
+    let revision=0,reading=false,doing=false;
+    const keys=new Map(),marked=new Map();
+    function stable(payload){
+      const id=JSON.stringify(payload);
+      if(!keys.has(id))keys.set(id,ctx.key());return keys.get(id);
+    }
+    const mark=()=>mode==="send"?"send:"+dest.input.value:mode;
+    const selection=()=>{
+      if(!marked.has(mark()))marked.set(mark(),new Set(mode==="collect"?attached?.collect||[]:mode==="save"&&initial?[initial]:[]));
+      return marked.get(mark());
     };
-    const buttons=group("flow-choices",
-      button("从存储发送文件",async()=>choose(pick.input.value,[],false,r)),
-      button("保存到平台存储",()=>saveFrom(r)),
-      button("查看收件记录",async()=>{await finish("可在「查看报告 → 收件清单」复制实际文件名。",pick.input.value,route())}));
-    if(!r.viewer)buttons.append(button("打开沙箱文件",async()=>{await panels.close();ctx.go(r.id,"editor")}));
-    if(r.work?.vm?.can_snapshot)buttons.append(button("管理快照",async()=>{await panels.close();location.hash="snapshots"}));
-    const identity=element("small",r.viewer?"收发位置为 Windows 公共桌面。无需虚拟机联网。":"项目空间独立于沙箱磁盘。文件按版本保存。");
-    const settings=form([pick,outputs,element("small","在控制台停止时收集。文件缺失会暂停停止操作。到期自动回收前请主动保存重要数据。")],"保存关联",()=>bind(false));
-    openPanel("文件与存储 · "+name(r),identity,buttons,r.binding&&!home.bound?settings:null,
-      attached?button("解除关联",()=>bind(true)):null);
+    const formats=field("项目内名称","","text",{required:false,placeholder:"默认沿用原文件名"});
+    const version=field("构建版本","","text",{required:false,placeholder:"可选"});
+    const commit=field("代码提交号","","text",{required:false,placeholder:"可选"});
+    const extra=disclosure("更改名称或补充版本信息",group("flow-stack",formats.label,group("flow-pair",version.label,commit.label)));
+    const later=many("尚未生成的文件",windows?"每行一个文件名，例如 result.log":"每行一个相对路径，例如 project/result.log");
+    const custom=disclosure("添加还没生成的文件",later.label);
+    const commands=group("flow-stack");
+    const sendMore=checkField("发送后创建原生快照");
+    const detach=button("解除关联",async()=>{
+      if(!attached||!await ctx.confirmAction("停止前将不再保存文件。已保存的版本会保留。","解除关联"))return;
+      await call(attached.space,"project_link",{workspace:r.id,sandbox_id:run,collect:[],detach:true});
+      await finish("已解除项目关联。",home.personal);
+    },"wb-link");
+    function update(){
+      const n=selection().size;
+      formats.label.hidden=n!==1;
+      if(n!==1)formats.input.value="";
+      extra.hidden=mode!=="save";
+      custom.hidden=mode!=="collect";
+      detach.hidden=mode!=="collect"||!attached;
+      sendMore.label.hidden=mode!=="send"||!windows||r.mode!=="temporary"||!r.work?.vm?.can_snapshot;
+      submit.disabled=reading||doing||(mode!=="collect"&&!n);
+      submit.textContent=mode==="collect"?"保存设置":(mode==="save"?forward?"保存并分发":"保存到项目":"发送到"+source)+(n?"（"+n+"）":"");
+      for(const [key,b] of tabs){b.setAttribute("aria-pressed",String(key===mode));b.disabled=doing}
+      dest.input.disabled=doing;
+    }
+    async function submitSelection(){
+      const space=dest.input.value,selected=Array.from(selection());
+      check(!reading&&!doing,"请等待列表加载完成。");
+      doing=true;update();
+      const owner=panels.current();
+      try{
+        if(mode==="collect"){
+          const collect=[...new Set([...selected,...later.values()])];
+          await call(space,"project_link",{workspace:r.id,sandbox_id:run,collect,detach:false});
+          await finish("已关联 "+title(space)+"，停止前保存 "+collect.length+" 个文件。",space);
+          return;
+        }
+        check(selected.length,"请选择文件。");
+        if(mode==="send"){
+          const plan={name:"发送到 "+short(run),mode:"deliver",targets:[{kind:"sandbox",sandbox_id:run}],
+            inputs:selected,release_success:false,hold_failure_seconds:0,snapshot:!sendMore.label.hidden&&sendMore.input.checked};
+          const result=await call(space,"storage_distribute",{plan},stable([space,plan]));
+          check(result.run,"未确认分发任务，请查看任务中心。");
+          await finish("已提交 "+selected.length+" 个文件，请在任务中心查看送达状态。",space,route());
+          return;
+        }
+        const results=[];
+        const paths=selected.map(path=>selected.length===1&&formats.input.value.trim()||leaf(path));
+        check(new Set(paths).size===paths.length,"不同目录中有同名文件，请分开保存或指定项目内名称。");
+        for(const [i,path] of selected.entries()){
+          if(panels.current()!==owner||login.aborted)return;
+          feedback.textContent="正在保存 "+(i+1)+"/"+selected.length+" · "+path;
+          const body={sandbox_id:run,path,save_as:paths[i],version:version.input.value.trim(),commit:commit.input.value.trim()};
+          const f=await call(space,"storage_import",body,stable([space,body]));
+          check(f.id&&f.space===space&&f.sha256?.length===64,"文件保存结果未核实。");
+          results.push(f);
+          feedback.textContent="已校验 "+results.length+"/"+selected.length+" 个文件。";
+        }
+        if(forward)return choose(space,results,false,null,run);
+        await finish("已保存并校验 "+(results.length===1?results[0].path:results.length+" 个文件"),space,"files");
+      }finally{doing=false;update()}
+    }
+    const body=form([dest,bar,area,feedback,commands],"发送文件",submitSelection);
+    const submit=body.querySelector("button.primary");
+    commands.append(sendMore.label,extra,custom,detach);
+    if(!forward)for(const [key,text] of choices){
+      const b=element("button",text);b.type="button";tabs.set(key,b);bar.append(b);
+      b.onclick=()=>{if(mode!==key&&!doing){mode=key;loadFiles()}};
+    }else bar.hidden=true;
+    function chooseFiles(entries,wrap,selected){
+      const filter=field("查找文件","","search",{required:false,placeholder:"按文件名筛选"});
+      const list=group("flow-items");
+      const rows=entries.map(f=>{
+        const check=checkField(f.label,selected.has(f.key));
+        if(f.info)check.label.append(element("small",f.info));
+        check.input.onchange=()=>{
+          if(check.input.checked)selected.add(f.key);else selected.delete(f.key);
+          if(mode==="save")formats.input.value="";
+          update();
+        };
+        list.append(check.label);return check.label;
+      });
+      filter.input.oninput=()=>rows.forEach(row=>row.hidden=!row.textContent.toLowerCase().includes(filter.input.value.toLowerCase().trim()));
+      if(entries.length>6)wrap.append(filter.label);
+      if(entries.length)wrap.append(list);
+    }
+    async function localUpload(files){
+      const id=dest.input.value,stamp=revision;
+      if(doing||!files.length)return;
+      doing=true;update();
+      try{
+        for(const file of files){
+          if(stamp!==revision||!area.isConnected)return;
+          const entry=await upload(id,file,file.name,(text,n,total)=>feedback.textContent=text+" · "+file.name+(n===null?"":" · "+formatSize(n)+" / "+formatSize(total)));
+          selection().add(entry.id);
+        }
+        await loadFiles();
+      }catch(e){feedback.textContent=ctx.userMessage(e)}
+      finally{doing=false;update()}
+    }
+    function drawSend(data){
+      const local=element("input");local.type="file";local.hidden=true;local.multiple=true;
+      local.onchange=()=>localUpload(Array.from(local.files));
+      const files=data.items.filter(f=>f.kind!=="folder");
+      const valid=new Set(files.map(f=>f.id));
+      for(const id of selection())if(!valid.has(id))selection().delete(id);
+      const add=button("从本机上传",()=>local.click());
+      area.append(group("flow-note",element("strong","选择项目文件"),add,local));
+      if(!files.length)area.append(element("p","这里还没有文件。可直接上传到项目，上传后会自动选中。","flow-info"));
+      chooseFiles(files.map(f=>({key:f.id,label:f.path,info:[f.version,formatSize(f.size),date(f.created_at)].filter(Boolean).join(" · ")})),area,selection());
+      if(files.length)feedback.textContent=(windows?"发到 Windows 公共桌面。":"发到沙箱默认目录。")+"同名文件不会被覆盖。";
+    }
+    async function drawGuest(stamp){
+      const info=windows?await request("v1/desktop-tools/"+run+"/files",{signal:AbortSignal.timeout(60000)}):
+        await request("v1/sandboxes/"+run+"/directories?"+new URLSearchParams({path:dir}));
+      if(stamp!==revision)return;
+      if(windows)check(info.sandbox_id===run&&Array.isArray(info.names),"桌面文件清单已变化，请刷新。");
+      const where=windows?"Windows 公共桌面":"/workspace"+(dir==="."?"":"/"+dir);
+      const tools=group("actions");
+      if(!windows&&dir!==".")tools.append(button("上一级",()=>{dir=dir.includes("/")?dir.slice(0,dir.lastIndexOf("/")):".";return loadFiles()}));
+      tools.append(button("刷新列表",loadFiles));
+      area.append(group("flow-note",element("strong",where),tools));
+      const entries=[],selected=selection();
+      const child=item=>dir==="."?leaf(item.path):dir+"/"+leaf(item.path);
+      if(windows){
+        for(const name of info.names)entries.push({label:name,key:name});
+        if(mode==="save")for(const name of selected)if(!info.names.includes(name))selected.delete(name);
+      }else for(const f of info){
+        const path=child(f);
+        if(!leaf(path)||[".",".."].includes(leaf(path)))continue;
+        if(f.kind==="directory")area.append(button("文件夹 · "+leaf(path),()=>{dir=path;return loadFiles()},"tree-leaf"));
+        else if(f.kind==="file")entries.push({label:leaf(path),key:path,info:formatSize(f.size)});
+      }
+      if(!entries.length&&(windows||!info.length))area.append(element("p","这里没有可选文件。生成文件后可刷新列表。","flow-info"));
+      const hidden=[...selected].filter(v=>!entries.some(e=>e.key===v));
+      if(hidden.length)for(const path of hidden)entries.unshift({key:path,label:path,info:"已选"});
+      chooseFiles(entries,area,selected);
+      feedback.textContent=mode==="collect"?"通过控制台停止时自动保存。文件缺失会暂停停止操作。到期前请主动保存重要文件。":"保留原文件名。在项目内同名保存会生成新版本。";
+    }
+    async function loadFiles(){
+      const stamp=++revision;
+      reading=true;update();feedback.textContent="";
+      const progress=element("progress");progress.setAttribute("aria-label","正在加载文件");
+      area.replaceChildren(group("flow-progress",progress,element("small","正在加载文件…")));
+      try{
+        if(mode==="send"){
+          const data=await list(dest.input.value);
+          if(stamp!==revision)return;
+          area.replaceChildren();drawSend(data);
+        }else{
+          const pending=area.firstElementChild;
+          await drawGuest(stamp);pending.remove();
+        }
+      }catch(e){
+        if(stamp!==revision||login.aborted)return;
+        const reason=windows&&mode!=="send"?"暂时无法读取桌面。请等待 Windows 文件服务启动后重试。":ctx.userMessage(e);
+        area.replaceChildren(group("flow-note",element("small",reason),button("重试",loadFiles)));
+        if(mode!=="collect")selection().clear();
+        if(mode==="collect"&&selection().size){later.input.value=[...selection()].join("\n");selection().clear();custom.open=true}
+      }finally{if(stamp===revision){reading=false;update()}}
+    }
+    dest.input.onchange=()=>{if(mode==="send")loadFiles()};
+    footer.append(button("收发记录",()=>finish("",dest.input.value,route()),"wb-link"));
+    if(r.work?.vm?.can_snapshot)footer.append(button("管理快照",async()=>{await panels.close();location.hash="snapshots"},"wb-link"));
+    if(!windows)footer.append(button("打开文件编辑器",async()=>{await panels.close();ctx.go(r.id,"editor")},"wb-link"));
+    openPanel("文件与存储",element("strong",name(r)),body,footer);
+    await loadFiles();
   }
   async function choose(id,files,test=false,r=null,skip=null){
     const module=await import("./testing.js");return module.planDialog(ctx,api,id,files,test,r,skip);

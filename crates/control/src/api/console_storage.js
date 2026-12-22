@@ -237,7 +237,7 @@ export async function storageView(ctx,api){
   const out=[head,box];
   if(active.length&&writable&&api.home.execute){
     const entries=active.map(r=>[api.name(r),r.viewer?"Windows 公共桌面":"工作目录",
-      group("actions",button("从存储发送",()=>api.choose(id,[],false,r)),button("保存到存储",()=>api.saveFrom(r)),r.binding?button("关联设置",()=>api.filesFor(r)):null)]);
+      button("收发文件",()=>api.filesFor(r,"send","",false,id))]);
     out.push(group("flow-stack",element("h2","运行中的沙箱"),table(["沙箱","收发位置","操作"],entries)));
   }
   let retained;

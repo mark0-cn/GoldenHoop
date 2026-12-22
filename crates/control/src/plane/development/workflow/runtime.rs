@@ -148,14 +148,15 @@ impl Context<'_> {
                     s.name = w.settings.name;
                     s.environment = w.settings.environment;
                 }
-                s.image = self
+                let sandbox = self
                     .root
                     .store()?
                     .sandbox(*sandbox_id)
                     .await
                     .map_err(vm::fault)?
-                    .sandbox
-                    .image;
+                    .sandbox;
+                s.sandbox_expires_at = Some(sandbox.expires_at.timestamp_millis());
+                s.image = sandbox.image;
                 s.to(Stage::Transferring)
             }
             Target::Template { .. } => {
@@ -252,6 +253,7 @@ impl Context<'_> {
         if stored.sandbox.state != SandboxState::Running {
             return Err(busy());
         }
+        s.sandbox_expires_at = Some(stored.sandbox.expires_at.timestamp_millis());
         s.image = stored.sandbox.image;
         self.associate(id, &[]).await?;
         s.to(Stage::Transferring);

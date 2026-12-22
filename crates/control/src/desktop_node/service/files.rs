@@ -1,5 +1,5 @@
-//! Receive under a random name or read one explicit public-desktop leaf.
-//! No shell, process launch, directory enumeration or client-selected path.
+//! Byte transfer and in-guest digest verification. Only a validated public
+//! desktop leaf reaches the file API. Staging is internal to the node.
 use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use sha2::{Digest, Sha256};
@@ -19,7 +19,7 @@ impl Machine {
         if !self.supports_files() {
             return Err(AGENT);
         }
-        let path = format!(r"C:\Users\Public\Desktop\{name}");
+        let path = format!(r"C:\Users\Public\Desktop\{}", self.wire_leaf(name)?);
         let handle = self
             .guest("guest-file-open", Some(json!({"path":path,"mode":"rb"})))?
             .as_u64()
@@ -71,7 +71,10 @@ impl Machine {
             return false;
         };
         info["supported_commands"].as_array().is_some_and(|list| {
-            ["open", "write", "flush", "seek", "read", "close"]
+            ["guest-exec", "guest-exec-status"].iter().all(|&name| {
+                list.iter()
+                    .any(|e| e["enabled"] == true && e["name"] == name)
+            }) && ["open", "write", "flush", "seek", "read", "close"]
                 .iter()
                 .all(|name| {
                     list.iter()
@@ -90,20 +93,17 @@ impl Machine {
         if !self.supports_files() {
             return Err(AGENT);
         }
-        let name = format!(
-            "GH-{}-{}",
-            &Uuid::new_v4().simple().to_string()[..16],
-            upload.name
-        );
-        let path = format!(r"C:\Users\Public\Desktop\{name}");
-        let handle = self
-            .guest("guest-file-open", Some(json!({"path":path,"mode":"w+b"})))?
-            .as_u64()
-            .ok_or(AGENT)?;
-        let result = self.stream(reader, handle, upload.bytes);
-        let closed = self.guest("guest-file-close", Some(json!({"handle":handle})));
-        let sha256 = result?;
-        closed?;
+        let name = upload.name;
+        let sha256 = self.publish(&name, |path| {
+            let handle = self
+                .guest("guest-file-open", Some(json!({"path":path,"mode":"w+b"})))?
+                .as_u64()
+                .ok_or(AGENT)?;
+            let result = self.stream(reader, handle, upload.bytes);
+            let closed = self.guest("guest-file-close", Some(json!({"handle":handle})));
+            closed?;
+            result
+        })?;
         Ok(Reply::Uploaded {
             name,
             bytes: upload.bytes,

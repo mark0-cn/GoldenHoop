@@ -187,6 +187,25 @@ async fn tick(config: &Config, root: &Unified, limit: Arc<Semaphore>, id: &str) 
     tx.commit().await?;
     Ok(())
 }
+// A cold Windows boot on shared storage can take several minutes. Bound
+// guest readiness by both the test budget and the original sandbox lease.
+// Do not renew an existing sandbox or use up its entire lease waiting.
+fn guest_budget(start: i64, expires: Option<i64>, ttl: u64) -> i64 {
+    let budget = i64::try_from(ttl).unwrap_or(i64::MAX).saturating_mul(1000);
+    let left = expires
+        .map_or(budget, |v| v.saturating_sub(start).min(budget))
+        .max(0);
+    (left - (left / 10).clamp(10_000, 60_000)).max(0)
+}
+#[cfg(test)]
+#[test]
+fn cold_guest_waits_within_both_leases() {
+    assert_eq!(guest_budget(1_000, Some(1_201_000), 3600), 1_140_000);
+    assert_eq!(guest_budget(0, Some(60_000), 3600), 50_000);
+    assert_eq!(guest_budget(0, None, 120), 108_000);
+    assert_eq!(guest_budget(3000, Some(2000), 120), 0);
+}
+
 impl Work {
     fn failed(&mut self, error: Fault) -> i64 {
         let s = &mut self.step;
@@ -209,7 +228,9 @@ impl Work {
                 < match s.state {
                     Stage::Queued => plan.ttl_seconds as i64 * 1000,
                     Stage::Starting => 300_000,
-                    Stage::Transferring if error.1.contains("Windows file service") => 180_000,
+                    Stage::Transferring if error.1.contains("Windows file service") => {
+                        guest_budget(s.changed_at, s.sandbox_expires_at, plan.ttl_seconds)
+                    }
                     Stage::Snapshotting | Stage::Restoring => 120_000,
                     _ => 12_000,
                 }

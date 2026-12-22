@@ -207,7 +207,7 @@ shared:
     uploadMiB: 256
 ```
 
-用独立的临时桌面[验证文件与原生快照](agent-workspaces.zh-CN.md#qemu-disks)。仅支持单一临时 QCOW2 系统盘，基础卷只读。文件上传需要 Windows 内已启用 QEMU Guest Agent 文件通道。停用前先处理正在使用的桌面，再关闭 Helm 选项和套接字。原生快照无法替代离机备份。
+用独立的临时桌面[验证文件与原生快照](agent-workspaces.zh-CN.md#qemu-disks)。仅支持单一临时 QCOW2 系统盘，基础卷只读。文件上传需要 Windows 内启用 QEMU Guest Agent 文件操作、`guest-exec` 和 `guest-exec-status`。节点只执行固定的临时目录、校验和文件收发操作。使用独立的磁盘复制或桌面联网服务账号时，可通过 `shared.desktopTools.screenshots=true` 启用测试截图，通过 `shared.desktopTools.pauseControl=true` 单独授权暂停和继续运行。仅授予该命名空间下对应子资源的权限。停用前先处理正在使用的桌面，再关闭 Helm 选项和套接字。原生快照无法替代离机备份。
 
 <a id="offline-system-disks"></a>
 

@@ -201,6 +201,7 @@ pub(crate) async fn router(
         routing: Some(store),
         caller: None,
         principal: None,
+        browser_web: None,
     };
     let config = Arc::new(Config {
         bind: SocketAddrV4::new(settings.public_ip, 443),
@@ -415,6 +416,7 @@ impl Unified {
             if secret.starts_with("ghs_") {
                 let owner = accounts::owner(self.store()?, key.id).await?;
                 self.principal = Some(owner);
+                self.browser_web = Some(accounts::web_limit(self.store()?, owner).await?);
                 // Only these handlers consult the owner's logical workspaces.
                 // They construct their own requests to the in-process runtime.
                 // A client-supplied runtime request always uses its own scoped

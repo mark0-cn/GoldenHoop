@@ -191,7 +191,9 @@ impl Identity {
                 return Err(denied());
             }
             let owner = if self.browser {
-                accounts::owner(store, id).await.map_err(|_| denied())?
+                let owner = accounts::owner(store, id).await.map_err(|_| denied())?;
+                user.browser_web = Some(accounts::web_limit(store, owner).await?);
+                owner
             } else if key.resources == KeyResources::All {
                 store.workspace_principal(id).await.map_err(|_| denied())?
             } else {

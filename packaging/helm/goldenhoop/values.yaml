@@ -40,6 +40,9 @@ shared:
     enabled: false
     snapshotMemoryMiB: 0
     uploadMiB: 256
+    # Optional KubeVirt subresources on the dedicated VM provider only.
+    screenshots: false
+    pauseControl: false
   # Enable only on a dedicated KubeVirt namespace with enforced NetworkPolicy.
   # The provider account can read the web Service and inspect the namespace policies.
   # The namespace and account default to the shared disk-copy provider when set.

@@ -31,6 +31,8 @@ def access_flows(browser, assets):
                  for kind in ("test","activate","reset")]
     base = "https://console.example.test/console/"
     proof = uuid4().hex + "." + uuid4().hex + uuid4().hex
+    tab = dict(id=str(uuid4()),tab=uuid4().hex+uuid4().hex)
+    alive = [True]
 
     def answer(route):
         req = route.request
@@ -41,7 +43,8 @@ def access_flows(browser, assets):
             return route.fulfill(json={"unified": True, "accounts": True})
         if path.startswith("/console/auth/"):
             op = path.split("/")[-1]
-            assert "cookie" not in req.headers
+            if op != "restore":
+                assert "cookie" not in req.all_headers()
             if req.method == "POST":
                 assert req.headers.get("x-goldenhoop-console") == "1"
                 send.append(op)
@@ -55,7 +58,15 @@ def access_flows(browser, assets):
                     return route.fulfill(json={"requires_password_change": True})
                 if data.get("new_password",data["password"]) != new:
                     return route.fulfill(status=401,json={"code":"login_failed"})
-                return route.fulfill(json=dict(session=bearer, user=identity,expires_at="2099-01-01T00:00:00Z"))
+                assert req.headers.get("x-goldenhoop-resume")=="1"
+                return route.fulfill(json=dict(session=bearer,user=identity,resume=tab,expires_at="2099-01-01T00:00:00Z"),
+                    headers={"Set-Cookie":"__Secure-gh-tab-test=fixture; Secure; SameSite=Strict; HttpOnly; Path=/console/auth/restore"})
+            if op == "restore":
+                assert req.post_data_json==tab and "authorization" not in req.headers
+                assert req.all_headers().get("cookie")=="__Secure-gh-tab-test=fixture"
+                if not alive[0]:
+                    return route.fulfill(status=401,json={"code":"login_failed"})
+                return route.fulfill(json=dict(session=bearer,user=identity,expires_at="2099-01-01T00:00:00Z"))
             if op in ("activate","reset"):
                 assert req.post_data_json["code"] == proof
                 return route.fulfill(json={"completed":True})
@@ -156,8 +167,27 @@ def access_flows(browser, assets):
         expect(page.locator("#adminNav")).not_to_be_visible()
         state=page.evaluate("JSON.stringify([localStorage,sessionStorage,history.state])")
         assert all(v not in state for v in [new,temporary,bearer,proof])
+        for _ in range(2):
+            page.reload()
+            expect(page.locator("#content")).to_contain_text("当前账号为只读")
+            expect(page.locator("#userIdentity")).to_contain_text(address)
+            assert "fixture" not in page.evaluate("document.cookie")
+        assert send.count("restore")==2 and "logout" not in send
+        alive[0]=False
+        page.reload()
+        expect(page.locator("#loginStatus")).to_contain_text("失效")
+        page.reload()
+        expect(page.locator("#email")).to_be_visible()
+        assert send.count("restore")==3
+        alive[0]=True
+        page.locator("#email").fill(address)
+        page.locator("#password").fill(new)
+        btn("登录").click()
         btn("退出登录").click()
         expect(page.locator("#email")).to_be_visible()
+        page.reload()
+        expect(page.locator("#email")).to_be_visible()
+        assert send.count("restore")==3 and send.count("logout")==1
         btn("令牌登录").click()
         page.locator("#secret").fill("fixture-admin")
         page.evaluate("location.hash='users'")

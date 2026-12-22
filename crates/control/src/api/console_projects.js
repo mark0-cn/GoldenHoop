@@ -272,6 +272,7 @@ export function developmentCenter({request,remove,button,form,panels,complete,no
     mode.input.id="network-mode-"+w.id;
     mode.label.htmlFor=mode.input.id;
     mode.input.setAttribute("aria-describedby",tip.id);
+    if(catalog.can_public===false)mode.input.querySelector('[value="public"]').disabled=true;
     const updateMode=button("应用联网方式",async()=>{
       if(changing||mode.input.value===policy.network||!policy.can_switch)return;
       const next=mode.input.value;
@@ -372,7 +373,8 @@ export function developmentCenter({request,remove,button,form,panels,complete,no
     const cells=group("dev-radio");
     for(const [value,label] of Object.entries(labels)){
       const input=element("input");
-      Object.assign(input,{type:"radio",name:"dev-network",value,checked:initial===value,disabled:value!=="offline"&&!catalog.can_network});
+      const denied=value!=="offline"&&!catalog.can_network||value==="public"&&catalog.can_public===false;
+      Object.assign(input,{type:"radio",name:"dev-network",value,checked:initial===value&&!denied,disabled:denied});
       const card=element("label");
       card.append(input,group("",element("strong",label),element("small",notes[value])));
       cells.append(card);

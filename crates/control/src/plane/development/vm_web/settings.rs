@@ -17,8 +17,8 @@ impl Unified {
         w: &mut Workspace,
         body: Value,
     ) -> Result<Response, Fault> {
-        self.dev_permit(true, Network::Allowlist)?;
         let change: Change = serde_json::from_value(body).map_err(|_| invalid())?;
+        self.dev_permit(true, change.network)?;
         if w.owner != self.dev_actor() || !w.settings.vm() {
             return Err(missing());
         }

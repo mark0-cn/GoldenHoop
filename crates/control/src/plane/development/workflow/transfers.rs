@@ -264,6 +264,12 @@ impl Context<'_> {
                 Reply::Failure { reason } if reason == "guest" => {
                     Err(Fault(UNAVAILABLE, "Waiting for Windows file service"))
                 }
+                Reply::Failure { reason } if reason == "exists" => {
+                    Err(bad("Desktop file already exists"))
+                }
+                Reply::Failure { reason } if reason == "filename" => {
+                    Err(bad("Windows cannot preserve this file name"))
+                }
                 _ => Err(mismatch()),
             }
         } else {

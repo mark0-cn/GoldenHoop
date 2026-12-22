@@ -2,6 +2,43 @@
 //! bearer in memory only. No cookie is shared with a preview or desktop.
 mod mail;
 mod records;
+mod resume;
+use goldenhoop_protocol::WorkspaceNetwork as Network;
+
+fn public_web() -> Network {
+    Network::Public
+}
+pub(super) fn permits(limit: Network, requested: Network) -> bool {
+    requested == Network::Offline || limit == Network::Public || limit == requested
+}
+pub(super) async fn web_limit(store: &Store, id: Uuid) -> std::result::Result<Network, StatusCode> {
+    if id == store.installation_id() {
+        return Ok(Network::Public);
+    }
+    let db = store.development_catalog().map_err(|_| UNAVAILABLE)?;
+    let mut conn = db.acquire().await.map_err(|_| UNAVAILABLE)?;
+    browser_web(&mut conn, id).await
+}
+pub(super) async fn browser_web(
+    db: &mut sqlx::AnyConnection,
+    id: Uuid,
+) -> std::result::Result<Network, StatusCode> {
+    #[derive(Deserialize)]
+    struct Web {
+        id: Uuid,
+        role: Role,
+        enabled: bool,
+        activated: bool,
+        #[serde(default = "public_web")]
+        network_limit: Network,
+    }
+    let record: Option<Web> = records::lookup(db, &records::user(id))
+        .await
+        .map_err(|_| UNAVAILABLE)?;
+    Ok(record
+        .filter(|a| a.id == id && a.role == Role::Developer && a.enabled && a.activated)
+        .map_or(Network::Offline, |a| a.network_limit))
+}
 
 pub(super) async fn owner(store: &Store, key: Uuid) -> std::result::Result<Uuid, StatusCode> {
     let db = store.development_catalog().map_err(|_| UNAVAILABLE)?;
@@ -101,6 +138,8 @@ struct Account {
     id: Uuid,
     email: String,
     role: Role,
+    #[serde(default = "public_web")]
+    network_limit: Network,
     enabled: bool,
     activated: bool,
     hash: String,
@@ -113,7 +152,7 @@ impl Account {
     fn view(&self) -> Value {
         json!({"id":self.id, "email":self.email, "role":self.role, "enabled":self.enabled,
             "activated":self.activated, "temporary_until":self.temporary_until,
-            "created_at":self.created_at, "last_login":self.last_login})
+            "network_limit":self.network_limit,"created_at":self.created_at, "last_login":self.last_login})
     }
 
     fn new(email: String, hash: String) -> Self {
@@ -121,6 +160,7 @@ impl Account {
             id: Uuid::new_v4(),
             email,
             role: Role::Viewer,
+            network_limit: Network::Public,
             enabled: true,
             activated: false,
             hash,
@@ -198,6 +238,8 @@ struct Update {
     id: Uuid,
     role: Role,
     enabled: bool,
+    #[serde(default)]
+    network_limit: Option<Network>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -227,8 +269,15 @@ impl Accounts {
             axum::routing::any(move |req: Request<Body>| {
                 let app = self.clone();
                 async move {
-                    let mut response = match app.dispatch(req).await {
-                        Ok(value) => Json(value).into_response(),
+                    let mut cookie = None;
+                    let mut response = match app.dispatch(req, &mut cookie).await {
+                        Ok(value) => {
+                            let mut r = Json(value).into_response();
+                            if let Some(c) = cookie {
+                                r.headers_mut().insert(header::SET_COOKIE, c);
+                            }
+                            r
+                        }
                         Err(error) => error.into_response(),
                     };
                     response
@@ -247,10 +296,15 @@ impl Accounts {
             }),
         )
     }
-    async fn dispatch(self: &Arc<Self>, req: Request<Body>) -> Result<Value> {
+    async fn dispatch(
+        self: &Arc<Self>,
+        req: Request<Body>,
+        cookie: &mut Option<HeaderValue>,
+    ) -> Result<Value> {
         let (head, body) = req.into_parts();
         if head.uri.query().is_some()
-            || head.headers.contains_key(header::COOKIE)
+            || (head.headers.contains_key(header::COOKIE)
+                && head.uri.path() != "/console/auth/restore")
             || head.headers.get_all(header::AUTHORIZATION).iter().count() > 1
             || head
                 .headers
@@ -274,7 +328,8 @@ impl Accounts {
                 _ => Err(denied()),
             };
         }
-        // Login endpoints never accept a browser's implicit credentials.
+        // No endpoint accepts ambient cookies alone. Restore additionally
+        // requires an independent per-tab secret in the JSON request body.
         // A cross-origin form cannot supply this media type and custom header.
         if head.method != Method::POST
             || head
@@ -297,9 +352,25 @@ impl Accounts {
                 .to_vec(),
         );
         match action {
+            "login"
+                if head
+                    .headers
+                    .get("x-goldenhoop-resume")
+                    .is_some_and(|v| v == "1") =>
+            {
+                self.login_for_tab(read(&data)?, cookie).await
+            }
             "login" => self.login(read(&data)?).await,
-            "logout" => self.logout(&head.headers).await,
-            "password" => self.change_password(&head.headers, read(&data)?).await,
+            "restore" => self.restore(&head.headers, read(&data)?).await,
+            "logout" | "password" => {
+                let r = if action == "logout" {
+                    self.logout(&head.headers).await?
+                } else {
+                    self.change_password(&head.headers, read(&data)?).await?
+                };
+                *cookie = resume::clear(&head.headers)?;
+                Ok(r)
+            }
             "register" | "resend" | "forgot" => self.clone().send_link(action, &data).await,
             "activate" | "reset" => self.consume(action, read(&data)?).await,
             "settings" if admin => self.save_settings(read(&data)?).await,

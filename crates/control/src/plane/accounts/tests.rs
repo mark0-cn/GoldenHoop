@@ -172,6 +172,7 @@ async fn disabled_registration_and_scoped_browser_sessions() {
         id,
         role: Role::Developer,
         enabled: true,
+        network_limit: None,
     })
     .await
     .unwrap();
@@ -186,6 +187,7 @@ async fn disabled_registration_and_scoped_browser_sessions() {
         id,
         role: Role::Developer,
         enabled: false,
+        network_limit: None,
     })
     .await
     .unwrap();
@@ -316,6 +318,141 @@ async fn activation_and_password_recovery_are_purpose_bound_and_single_use() {
     ] {
         assert!(!view.contains(v))
     }
+}
+
+#[tokio::test]
+async fn reload_needs_both_shares_and_never_extends_or_recreates_a_session() {
+    let (_dir, a, _) = service().await;
+    a.save_settings(serde_json::from_value(policy()).unwrap())
+        .await
+        .unwrap();
+    let account = a
+        .create(Address {
+            email: EMAIL.into(),
+        })
+        .await
+        .unwrap();
+    let temp = account["temporary_password"].as_str().unwrap();
+    let id: Uuid = serde_json::from_value(account["user"]["id"].clone()).unwrap();
+    a.update(Update {
+        id,
+        role: Role::Developer,
+        enabled: true,
+        network_limit: None,
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        browser_web(&mut a.db.acquire().await.unwrap(), id)
+            .await
+            .unwrap(),
+        Network::Public
+    );
+    let api = a.clone().router();
+    let submit = |op: &str, body: Value| {
+        Request::builder()
+            .method(Method::POST)
+            .uri(format!("/console/auth/{op}"))
+            .header("x-goldenhoop-console", "1")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("x-goldenhoop-resume", "1")
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    };
+    let read = |res: Response| async move {
+        serde_json::from_slice::<Value>(&axum::body::to_bytes(res.into_body(), 8192).await.unwrap())
+            .unwrap()
+    };
+    let response = api
+        .clone()
+        .oneshot(submit(
+            "login",
+            json!({"email":EMAIL,"password":temp,"new_password":PASS}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let cookie = response.headers()[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        cookie.contains("Path=/console/auth/restore;")
+            && cookie.ends_with("Secure; HttpOnly; SameSite=Strict")
+    );
+    let device = HeaderValue::from_str(cookie.split(';').next().unwrap()).unwrap();
+    let login = read(response).await;
+    let bearer = login["session"].as_str().unwrap();
+    let proof = login["resume"].clone();
+    assert!(!cookie.contains(bearer) && !proof.to_string().contains(bearer));
+    let restore = || {
+        let mut req = submit("restore", proof.clone());
+        req.headers_mut().insert(header::COOKIE, device.clone());
+        req
+    };
+    for _ in 0..2 {
+        let r = api.clone().oneshot(restore()).await.unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+        assert!(!r.headers().contains_key(header::SET_COOKIE));
+        let reply = read(r).await;
+        for k in ["session", "user", "expires_at"] {
+            assert_eq!(reply[k], login[k])
+        }
+    }
+    let mut wrong = proof.clone();
+    wrong["tab"] = json!(nonce());
+    let mut invalid = submit("restore", wrong);
+    invalid.headers_mut().insert(header::COOKIE, device.clone());
+    let mut dup = restore();
+    dup.headers_mut().append(header::COOKIE, device.clone());
+    let mut foreign = restore();
+    foreign
+        .headers_mut()
+        .insert("sec-fetch-site", HeaderValue::from_static("same-site"));
+    for req in [submit("restore", proof.clone()), invalid, dup, foreign] {
+        assert!(matches!(
+            api.clone().oneshot(req).await.unwrap().status(),
+            StatusCode::UNAUTHORIZED | FORBIDDEN
+        ));
+    }
+    let mut logout = submit("logout", json!({}));
+    logout.headers_mut().insert(
+        header::AUTHORIZATION,
+        format!("Bearer {bearer}").parse().unwrap(),
+    );
+    let out = api.clone().oneshot(logout).await.unwrap();
+    assert_eq!(out.status(), StatusCode::OK);
+    assert!(
+        out.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .contains("Max-Age=0;")
+    );
+    assert_eq!(
+        api.clone().oneshot(restore()).await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let old = a.login(credentials(PASS, None)).await.unwrap();
+    a.update(Update {
+        id,
+        role: Role::Developer,
+        enabled: true,
+        network_limit: Some(Network::Allowlist),
+    })
+    .await
+    .unwrap();
+    assert!(
+        a.store
+            .authenticate_api_key(old["session"].as_str().unwrap())
+            .await
+            .is_err()
+    );
+    let limit = browser_web(&mut a.db.acquire().await.unwrap(), id)
+        .await
+        .unwrap();
+    assert!(permits(limit, Network::Allowlist) && !permits(limit, Network::Public));
+    assert!(!permits(Network::Offline, Network::Allowlist));
+    assert!(permits(Network::Public, Network::Allowlist));
 }
 
 #[tokio::test]

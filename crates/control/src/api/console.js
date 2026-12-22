@@ -2291,7 +2291,7 @@ function accountContext(){
     }
   };
 }
-async function enterConsole(login){
+async function enterConsole(login,resuming=false){
   const scope=lifetime.signal;
   token=login.session;
   currentUser=login.user;
@@ -2306,11 +2306,14 @@ async function enterConsole(login){
     access=capabilities?.installation_id===identity.installation_id?capabilities:null;
     if(currentUser){
       check(access&&!access.administrator,"账号权限校验失败，请重新登录。");
+      if(!resuming)accountModule.remember(login.resume);
       access.personal=true;
       if(!["sandboxes","sandbox","templates","files","archives","client","",...(health.workflow?["snapshots","jobs","test-runs"]:[])].includes(location.hash.slice(1).split("/")[0])){
         history.replaceState(null,"","#sandboxes");
       }
-      sessionEnd=setTimeout(()=>disconnect("本次登录已到期，请重新登录。"),Math.max(1,Date.parse(login.expires_at)-Date.now()));
+      const remaining=Date.parse(login.expires_at)-Date.now();
+      check(remaining>0,"本次登录已到期，请重新登录。");
+      sessionEnd=setTimeout(()=>disconnect("本次登录已到期，请重新登录。"),Math.min(remaining,2147483647));
     }
     const who=byId("userIdentity");who.hidden=!currentUser;
     if(currentUser){
@@ -2322,14 +2325,17 @@ async function enterConsole(login){
     byId("shell").hidden=false;byId("login").hidden=true;
     await refresh();
   }catch(error){
-    if(!scope.aborted)disconnect();
+    if(!scope.aborted)disconnect("",resuming&&![401,403].includes(error.status));
     throw error;
   }
 }
 
-function disconnect(hint="") {
+function disconnect(hint="",preserve=false) {
   clearTimeout(sessionEnd);
-  if(currentUser&&token)accountModule.authRequest("logout",{},token,true).catch(()=>{});
+  if(!preserve&&currentUser){
+    accountModule.remember();
+    if(token)accountModule.authRequest("logout",{},token,true).catch(()=>{});
+  }
   currentUser=null;
   byId("userIdentity").replaceChildren();byId("userIdentity").hidden=true;
   byId("userIdentity").onclick=null;
@@ -2372,13 +2378,13 @@ byId("authenticate").onsubmit = async event => {
   byId("secret").value = "";
   try {
     await enterConsole({session:accessToken});
+    accountModule?.remember();
   } catch (error) {
     if(accountSignIn)byId("useToken").click();
     byId("loginError").textContent = error.status===401?"令牌不匹配，请核对当前登录入口和令牌。":userMessage(error);
   } finally { submit.disabled = false;submit.removeAttribute("aria-busy");submit.textContent="连接控制台"; }
 };
 byId("endpoint").textContent = root.href;
-byId("authenticate").querySelector("button").disabled = false;
 const other = pairedInstance(true) || pairedInstance(false);
 if (gateway.length) {
   const current = gateway.find(i => i.active);
@@ -2396,12 +2402,25 @@ if(accountsAvailable){
   try{
     accountModule=await import("./accounts.js");
     const options=await accountModule.authRequest("options");
-    if(options.email_login)accountSignIn=accountModule.signIn(options,loginProof,enterConsole);
+    if(options.email_login){
+      let message="";
+      if(!loginProof){
+        byId("authenticate").hidden=true;
+        byId("loginStatus").textContent="正在检查登录状态…";
+        try{
+          const saved=await accountModule.restore();
+          if(saved)await enterConsole(saved,true);
+        }catch(err){message=err.message}
+      }
+      accountSignIn=accountModule.signIn(options,loginProof,enterConsole);
+      if(message)byId("loginStatus").textContent=message;
+    }
   }catch{
     byId("loginStatus").textContent="邮箱登录暂不可用，仍可使用访问令牌。";
   }
 }
 loginProof=null;
+byId("authenticate").querySelector("button").disabled=false;
 byId("account").onclick=()=>workbench?.account();
 byId("logout").onclick = ()=>{disconnect();history.replaceState(null,"",location.pathname)};
 byId("refresh").onclick = event => perform(event.currentTarget,async ()=>{
@@ -2413,4 +2432,7 @@ window.addEventListener("hashchange", async () => {
   if(workbench&&!await workbench.approveNavigation(route))return;
   if(route===location.hash.slice(1))await refresh();
 });
-window.addEventListener("pagehide",()=>disconnect());
+// A reload or back/forward cache transition is not a logout. Tear down
+// viewers, polling and in-memory state and revalidate before displaying it.
+window.addEventListener("pagehide",()=>disconnect("",true));
+window.addEventListener("pageshow",event=>{if(event.persisted)location.reload()});

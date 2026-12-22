@@ -618,6 +618,13 @@ fn windows_tuning_requires_all_capabilities_on_the_same_node() {
         false
     );
     validate_plan(&win, &win).unwrap();
+    assert_eq!(
+        win["spec"]["domain"]["devices"]["inputs"][0]["type"],
+        "tablet"
+    );
+    let mut relative = win.clone();
+    relative["spec"]["domain"]["devices"]["inputs"] = Value::Null;
+    assert!(validate_plan(&win, &relative).is_err());
     let mut changed = win.clone();
     changed["spec"]["domain"]["features"]["hyperv"]["vpindex"]["enabled"] = json!(false);
     assert!(validate_plan(&win, &changed).is_err());

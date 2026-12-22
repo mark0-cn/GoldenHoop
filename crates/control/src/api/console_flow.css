@@ -39,6 +39,15 @@ label.flow-check{display:flex;flex-direction:row;align-items:center;margin:0;pad
 .flow-pair>*{min-width:0}
 .flow-choices{padding-block:6px}
 .flow-choices button{flex:1 1 140px;white-space:normal}
+.flow-switch{display:flex;gap:4px;padding:4px;background:#ecf3f1;border:1px solid var(--border);border-radius:10px}
+.flow-switch>button{flex:1 1 0;min-width:0;padding:8px 5px;white-space:normal;line-height:1.45;background:transparent;color:#365c55;border:1px solid transparent;box-shadow:none}
+.flow-switch>button[aria-pressed=true]{background:white;color:#065e50;border-color:#bdd7d0;box-shadow:0 1px 3px #123a3420}
+.flow-foot{display:flex;gap:14px;flex-wrap:wrap;align-items:center}
+.flow-foot .wb-link{font-size:13px;min-height:32px;padding:4px 1px}
+.flow-stack .flow-note{justify-content:space-between}
+.flow-stack .flow-note>strong{overflow-wrap:anywhere}
+.flow-stack .tree-leaf{justify-content:flex-start;overflow-wrap:anywhere;white-space:normal}
+.flow-stack:empty,.flow-switch[hidden],.flow-pair:has(>[hidden]:first-child):not(:has(>:not([hidden]))){display:none}
 :is(.flow-check,.flow-progress,.flow-items,.flow-path,.flow-batch,.flow-attachments)[hidden]{display:none!important}
 @media(max-width:800px){
  #projectScope:not([hidden]){flex-wrap:wrap}

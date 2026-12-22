@@ -9,6 +9,7 @@ use std::{
     path::Path,
 };
 use uuid::Uuid;
+mod directory;
 mod files;
 mod libvirt;
 use libvirt::Machine;
@@ -106,6 +107,12 @@ fn dispatch(message: Message, input: &mut impl Read) -> Result<Reply> {
     };
     let vm = Machine::open(&format!("{ns}_gh-run-{}", t.sandbox))?;
     match message.request {
+        Request::ListFiles => {
+            if native && vm.in_progress()? {
+                return Err(BUSY);
+            }
+            vm.list_files()
+        }
         Request::Export { name } => {
             if native && vm.in_progress()? {
                 return Err(BUSY);

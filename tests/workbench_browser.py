@@ -241,6 +241,7 @@ def workbench_flows(browser, assets, origin, token):
             responses["/v1/desktop-tools/"+physical]=dict(sandbox_id=physical,upload_limit=268435456,windows=True,
                 can_snapshot=True,view=dict(upload=True,native=True,job=None,points=[
                     dict(name="安装前",id=pairid,bytes=720000000,created_at=1797930000)]))
+            responses["/v1/desktop-tools/"+physical+"/files"]=dict(sandbox_id=physical,names=["中文 报告(1).txt","app.exe"])
             if path=="/v1/workflow/"+instance+"/uploads/"+pairid+"/0":
                 assert req.method=="PUT" and req.post_data_buffer==b"sample"
                 return route.fulfill(status=204)
@@ -253,6 +254,10 @@ def workbench_flows(browser, assets, origin, token):
                     return route.fulfill(json=dict(space=sid,items=files if sid==instance else [],next=None,
                           logical_bytes=6,stored_bytes=6,runs=flags.get("flow_runs",[]),plans=[],members=[]))
                 assert req.headers.get("idempotency-key")
+                if action=="storage_import":
+                    assert body["path"]==body["save_as"]=="中文 报告(1).txt" and body["sandbox_id"]==physical
+                    flags["saved_original"]=True
+                    return route.fulfill(json=dict(id=pairid,path=body["path"],space=sid,sha256="a"*64))
                 if action=="upload_start":
                     assert body["spec"]["path"]=="sample.txt" and body["spec"]["size"]==6
                     flags["checksum"]=body["spec"]["chunks"][0]
@@ -827,6 +832,19 @@ def workbench_flows(browser, assets, origin, token):
         connect()
         expect(page.locator("#workflowScope")).to_be_visible()
         expect(btn("文件")).to_be_visible()
+        btn("文件").click()
+        expect(panel).to_contain_text("自动选中")
+        expect(panel).not_to_contain_text("null")
+        expect(panel.get_by_text("任务名称")).to_have_count(0)
+        btn("停止前保存").click()
+        expect(panel.get_by_text("app.exe",exact=True)).to_be_visible()
+        btn("存到项目").click()
+        panel.get_by_text("中文 报告(1).txt",exact=True).click()
+        expect(panel.get_by_text("项目内名称",exact=True)).not_to_be_visible()
+        fits()
+        btn("保存到项目（1）").click()
+        expect(panel).not_to_be_visible()
+        assert flags.get("saved_original")
         page.locator("#navigation a[href='#files']").click()
         expect(btn("上传文件")).to_be_visible()
         page.locator(".flow-storage input[type=file]").set_input_files(
@@ -905,7 +923,7 @@ def desktop_tool_flows(browser, assets, origin):
             if(path===base+'/files' && opt.method==='PUT' && opt.desktopFile){
               const f=opt.body;
               actions.push([f.name,await f.text()]);
-              return {name:'GH-test-'+f.name,bytes:f.size,result:'uploaded',sha256:'a'.repeat(64)};
+              return {name:f.name,bytes:f.size,result:'uploaded',sha256:'a'.repeat(64)};
             }
             if(path!==base+'/snapshots'||opt.method!=='POST')throw new Error();
             const a=opt.body;

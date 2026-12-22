@@ -109,6 +109,14 @@ async fn authorize(hub: &Hub, ip: Ipv4Addr) -> io::Result<(Session, Arc<policy::
     let (sid, workspace, intent) = registry.web_peer(ip).await.map_err(|_| denied())?;
     let (w, row) = tokio::join!(hub.attached(sid), store.sandbox(sid));
     let w = w.map_err(|_| denied())?.ok_or_else(denied)?;
+    if w.owner != store.installation_id() {
+        let allowed = accounts::web_limit(store, w.owner)
+            .await
+            .map_err(|_| denied())?;
+        if !accounts::permits(allowed, w.settings.network) {
+            return Err(denied());
+        }
+    }
     let row = row.map_err(|_| denied())?;
     let s = &row.sandbox;
     let handle = row.handle.as_ref().ok_or_else(denied)?;

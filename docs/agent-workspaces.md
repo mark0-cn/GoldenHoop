@@ -22,7 +22,7 @@ Create a project under **Storage** and select it in the project picker. Open the
 
 ### Access and retention
 
-Select several versions to move, download, delete or copy them to another project. A cross-project copy requires edit access on both ends. It has an independent ID, retention policy and chunk storage. The original stays in place. Open a run's delivery receipt to copy the actual name if Windows added a prefix.
+Select several versions to move, download, delete or copy them to another project. A cross-project copy requires edit access on both ends. It has an independent ID, retention policy and chunk storage. The original stays in place. In **Files and storage**, choose the direction and select files. Use **Save before stop** to choose existing files or enter paths for files that a later step will create.
 
 Manual tests on display-only Windows desktops can opt in to a screenshot when the operator submits a verdict. This is off by default. Hide sensitive information first. The project can read the captured image. The controller reports a collection failure if the KubeVirt screenshot API is unavailable. Tests can also declare screenshot and report files in their output lists.
 
@@ -52,8 +52,8 @@ See the [enterprise CI step](../packaging/ci/goldenhoop-test.sh) and [GitHub Act
 Use the shared HTTPS endpoint. Sign in with the installation administrator token and open **System administration → Accounts**. Members can then use their email and password. Standalone instances and older gateways retain their existing token sign-in.
 
 1. **Create account** generates a temporary password shown once and valid for 24 hours. Deliver it privately. Resetting the temporary password invalidates that account's previous sessions.
-2. On first sign-in, choose a password of 15 to 128 characters. Select the email at the bottom of the sidebar to change it later. Sessions last up to eight hours and are held only in the open page. Reloading or closing the page requires another sign-in.
-3. Accounts start with read-only access to their own projects. Choose **Grant developer access** to allow sandbox creation, code execution and desktop access. Sign in again after changing roles. Project ownership follows a stable account ID. Changing permissions or passwords and disabling an account invalidate existing sessions. Signing out leaves running sandboxes intact.
+2. On first sign-in, choose a password of 15 to 128 characters. Select the email at the bottom of the sidebar to change it later. Email sign-in survives a reload in the same tab when site cookies and tab storage are available. Reloading keeps the original eight-hour expiry. Sign out on shared computers. A token login requires the token again after a reload.
+3. Accounts start with read-only access to their own projects. Choose **Grant developer access** to allow sandbox creation, code execution and desktop access. Sign in again after changing roles. New environments start offline by default. Developers may select an allowlist or the controlled public web gateway. Administrators can limit the available modes per account. Project ownership follows a stable account ID. Changing permissions or passwords and disabling an account invalidate existing sessions. Signing out leaves running sandboxes intact.
 4. Email accounts do not confer system administration, key issuance or network policy privileges. Existing API keys, the administrator token and paired Codex projects keep their scopes. Never use an email password as a CLI or MCP token.
 
 ### Optional email delivery
@@ -276,7 +276,7 @@ Revoking use also revokes snapshots. Access changes affect the selected version 
 
 When an administrator [enables desktop tools](helm.md#desktop-tools), take control of your Windows desktop. Drop one or more files onto the screen or choose **Upload files**. Compress folders first. Keep the original console signed in if you use a separate viewer window. Offline guests are supported.
 
-Files appear on the Windows public desktop at `C:\Users\Public\Desktop`. Other Windows accounts in that VM can see them. Each file receives a unique prefix to avoid overwriting a file with the same name. Wait for the read-back verification to finish. Interrupted uploads can leave partial copies. If the file service is unavailable, wait for Windows to boot and check that QEMU Guest Agent file operations are enabled.
+Files appear on the Windows public desktop at `C:\Users\Public\Desktop`. Other Windows accounts in that VM can see them. Files retain their original names. GoldenHoop verifies the staged bytes before delivery and refuses to overwrite an existing name. If the file service is unavailable, wait for Windows to boot and check that QEMU Guest Agent file and process operations are enabled. The console offers only fixed file operations.
 
 ### Roll back a running desktop in place
 

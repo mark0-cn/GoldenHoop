@@ -1,0 +1,40 @@
+{{- $tools := .Values.shared.desktopTools -}}
+{{- if or $tools.screenshots $tools.pauseControl -}}
+{{- if not (and $tools.enabled .Values.shared.enabled .Values.shared.registryClaim) }}{{ fail "desktop actions require the shared desktop tools and registry" }}{{ end -}}
+{{- $copy := .Values.shared.diskCopy -}}
+{{- $web := .Values.shared.vmWeb -}}
+{{- $ns := default $copy.namespace $web.namespace -}}
+{{- $sa := default $copy.providerAccount $web.providerAccount -}}
+{{- if not (or $copy.enabled $web.enabled) }}{{ fail "pin a dedicated QEMU provider before granting desktop actions" }}{{ end -}}
+{{- range $id := list $ns $sa -}}
+{{- if or (gt (len $id) 63) (not (regexMatch "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$" $id)) (eq $id "default") }}{{ fail "pin the QEMU namespace and provider account" }}{{ end -}}
+{{- end -}}
+{{- if or (hasPrefix "kube-" $ns) (eq $ns .Release.Namespace) (eq $sa "gh-system-copy") }}{{ fail "use a dedicated namespace and VM provider" }}{{ end -}}
+{{- if and $copy.enabled (or (ne $ns $copy.namespace) (ne $sa $copy.providerAccount)) }}{{ fail "use the registered QEMU provider for all desktop actions" }}{{ end -}}
+{{- $name := printf "%s-gh-desktop-actions" .Release.Name }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  namespace: {{ $ns }}
+rules:
+  {{- if $tools.screenshots }}
+  - apiGroups: ["subresources.kubevirt.io"]
+    resources: ["virtualmachineinstances/vnc/screenshot"]
+    verbs: ["get"]
+  {{- end }}
+  {{- if $tools.pauseControl }}
+  - apiGroups: ["subresources.kubevirt.io"]
+    resources: ["virtualmachineinstances/pause", "virtualmachineinstances/unpause"]
+    verbs: ["update"]
+  {{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  namespace: {{ $ns }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $name }}}
+subjects:
+  - {kind: ServiceAccount, namespace: {{ $ns }}, name: {{ $sa }}}
+{{- end }}

@@ -86,6 +86,7 @@ pub struct Upload {
 #[serde(rename_all = "snake_case", tag = "kind", deny_unknown_fields)]
 pub enum Request {
     Inspect,
+    ListFiles,
     Upload(Upload),
     Export { name: String },
     Snapshot(Action),
@@ -136,6 +137,9 @@ pub struct View {
 #[serde(tag = "result", rename_all = "snake_case")]
 pub enum Reply {
     Status(View),
+    Files {
+        names: Vec<String>,
+    },
     Started {
         job: Job,
     },
@@ -167,13 +171,10 @@ pub fn valid_label(name: &str) -> bool {
                 || matches!(c, '/' | '\\' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
         })
 }
-/// Accept one Windows leaf name. The node adds an unpredictable prefix
-/// before using it, so device names cannot alias a Windows device.
+/// Transfers preserve the exact Windows leaf. Never admit a device, a
+/// desktop configuration file or a path that would be silently normalized.
 pub fn valid_file(name: &str) -> bool {
-    valid_windows_leaf(name)
-        && !name
-            .chars()
-            .any(|c| matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+    export_name(name)
 }
 fn valid_windows_leaf(name: &str) -> bool {
     !name.is_empty()
@@ -186,10 +187,15 @@ fn valid_windows_leaf(name: &str) -> bool {
                 || matches!(c, '/' | '\\' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
         })
 }
-/// Exports do not gain an upload prefix. Reject Windows device aliases even
+/// Reject Windows device aliases even
 /// when the caller adds an extension or a superscript digit.
 pub fn export_name(name: &str) -> bool {
-    if !valid_file(name) {
+    if !valid_windows_leaf(name)
+        || name.eq_ignore_ascii_case("desktop.ini")
+        || name
+            .chars()
+            .any(|c| matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+    {
         return false;
     }
     let stem = name
@@ -200,7 +206,7 @@ pub fn export_name(name: &str) -> bool {
         .to_ascii_uppercase();
     if matches!(
         stem.as_str(),
-        "" | "CON" | "NUL" | "AUX" | "PRN" | "CONIN$" | "CONOUT$" | "CLOCK$"
+        "CON" | "NUL" | "AUX" | "PRN" | "CONIN$" | "CONOUT$" | "CLOCK$"
     ) {
         return false;
     }
@@ -373,6 +379,7 @@ impl Registry {
             return Err(invalid("Check the file name and upload size"));
         }
         let len = file.bytes;
+        let expected = file.name.clone();
         let mut s = self
             .connect(&Message {
                 target,
@@ -400,7 +407,12 @@ impl Registry {
         }
         s.shutdown().await.map_err(|_| node_error())?;
         let result = response(&mut s).await?;
-        if let Reply::Uploaded { bytes, sha256, .. } = &result
+        if let Reply::Uploaded {
+            name,
+            bytes,
+            sha256,
+        } = &result
+            && *name == expected
             && *bytes == len
             && *sha256 == format!("{:x}", hash.finalize())
         {
@@ -549,7 +561,7 @@ mod tests {
                 s.read_to_end(&mut data).await.unwrap();
                 assert_eq!(data, b"abc");
                 let end = send(Reply::Uploaded {
-                    name: "GH-test-a".into(),
+                    name: "a".into(),
                     bytes: 3,
                     sha256: digest.into(),
                 });
@@ -613,10 +625,18 @@ mod tests {
             "x:ads",
             "CONOUT$.log",
         ] {
-            assert!(!export_name(name))
+            assert!(!export_name(name));
+            assert!(!valid_file(name));
         }
         assert!(export_name("报告 1.log"));
-        for good in ["报告 2026.csv", "a.tar.gz", "demo-1.txt", "hello🌟.pdf"] {
+        for good in [
+            "报告 2026.csv",
+            "a.tar.gz",
+            "demo-1.txt",
+            "hello🌟.pdf",
+            "50% (最终).txt",
+            ".gitignore",
+        ] {
             assert!(valid_file(good));
         }
         for bad in [
@@ -631,6 +651,7 @@ mod tests {
             "x\u{202e}pdf",
             " name",
             "trailing ",
+            "DeSkToP.Ini",
         ] {
             assert!(!valid_file(bad));
         }

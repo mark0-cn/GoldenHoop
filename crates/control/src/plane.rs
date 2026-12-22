@@ -58,6 +58,10 @@ pub(super) struct Unified {
     caller: Option<goldenhoop_protocol::ApiKey>,
     #[serde(skip)]
     principal: Option<Uuid>,
+    // A console user's web traffic is governed by the application gateway.
+    // This never grants raw network-policy or host network access.
+    #[serde(skip)]
+    browser_web: Option<development::Network>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -537,6 +541,14 @@ impl Unified {
             matches!(i.kind, Kind::Desktop | Kind::Control) && self.member(i.port).is_some()
         });
         let mut report = report.finish(desktop);
+        if self
+            .browser_web
+            .is_some_and(|m| m != development::Network::Offline)
+        {
+            report
+                .permissions
+                .insert(goldenhoop_protocol::KeyPermission::Network);
+        }
         if config.dev.is_some() {
             let allowed = self.dev_permit(true, development::Network::Offline).is_ok();
             let ready = report

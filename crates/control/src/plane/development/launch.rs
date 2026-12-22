@@ -231,14 +231,14 @@ impl Unified {
                 options.push(json!({"name":env,"boot_defaults":boot_defaults,"capacity":offer(&env,ready(image.profile())),"disk_capacity":disk,"title":image.spec.name,"os":image.spec.os,
                     "profile":image.profile(),"version_id":image.id,"image_version":image.image_version,"image":image.reference().map_err(vm::fault)?,"qemu":true,"managed":managed,
                     "desktop_web":web && !managed,
-                    "network_default":if web && !managed {choice.network}else{Network::Offline},
+                    "network_default":if web && !managed && self.browser_web.is_none() {choice.network}else{Network::Offline},
                     "ready":ready(image.profile()).is_some(),"desktop":true,"hibernate":false,"online_resize":false,
                     "admin_only":image.admin_only && self.caller.is_none(),"assigned":image.admin_only && self.caller.is_some(),"disk_tasks":image.admin_only && registry.copies_enabled() && image.spec.os==goldenhoop_protocol::qemu::Guest::Windows,"can_snapshot":rights.is_some_and(|g|g.can_snapshot),"machine":!image.admin_only && registry.clones_enabled(),"virtual_bytes":image.virtual_bytes,"temporary_disk":"copy_on_write","commands":managed,"files":managed,"network":managed||web}));
             }
         }
         Ok(Json(json!({"environments":options,"can_create":self.dev_permit(true,Network::Offline).is_ok(),
             "service_connections":hub.vault.is_some() && self.dev_permit(true,Network::Allowlist).is_ok(),
-            "can_network":self.dev_permit(true,Network::Allowlist).is_ok(),"history":history,"desktop_capacity":offer("desktop",desktop),
+            "can_network":self.dev_permit(true,Network::Allowlist).is_ok(),"can_public":self.dev_permit(true,Network::Public).is_ok(),"history":history,"desktop_capacity":offer("desktop",desktop),
             "max_archive_bytes":MAX_ARCHIVE,"allowlist":defaults.domains,"source_groups":defaults.groups(),
             "prewarm":profiles.iter().any(|p|p.capabilities.contains(&goldenhoop_protocol::Capability::WarmPool)),
             "command_limits":command.map(|p|p.max_resources.clone()),"desktop_limits":desktop.map(|p|p.max_resources.clone())})).into_response())
@@ -866,6 +866,7 @@ mod tests {
             routing: None,
             caller: None,
             principal: None,
+            browser_web: None,
         };
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("test.db");

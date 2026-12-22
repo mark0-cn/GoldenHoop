@@ -401,7 +401,9 @@ export async function launchForm(ctx,preset="develop",initial={}){
     if(native)desktop.input.checked=true;
     else if(!item?.desktop)desktop.input.checked=false;
     network.input.disabled=native||!catalog.can_network||(viewer&&!item.desktop_web);
-    if(network.input.disabled)network.input.value="offline";
+    const publicWeb=network.input.querySelector('[value="public"]');
+    publicWeb.hidden=publicWeb.disabled=catalog.can_public===false;
+    if(network.input.disabled||(publicWeb.disabled&&network.input.value==="public"))network.input.value="offline";
     size.label.hidden=vm||!desktop.input.checked;
     displayHelp.textContent=viewer?"可先连接桌面查看开机过程。没有客体服务时，系统是否已启动需要在桌面中确认。":vm?"客体服务响应后才可使用终端。桌面分辨率由虚拟机管理。":native?"可以休眠并恢复已打开的程序。":item?.desktop?
       "桌面在当前环境中运行，共用相同的文件和资源。":"该环境尚无配套桌面镜像。需要桌面时请选择支持的环境或图形桌面预设。";

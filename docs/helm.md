@@ -240,7 +240,7 @@ shared:
     uploadMiB: 256
 ```
 
-[Verify uploads and native snapshots](agent-workspaces.md#qemu-disks) in a disposable desktop. The guest needs a single ephemeral QCOW2 system disk over a read-only base for native snapshots. Uploads require QEMU Guest Agent file operations in Windows. Finish active work before disabling the Helm option and stopping the socket. Keep separate off-host backups.
+[Verify uploads and native snapshots](agent-workspaces.md#qemu-disks) in a disposable desktop. The guest needs a single ephemeral QCOW2 system disk over a read-only base for native snapshots. Uploads need the Windows QEMU Guest Agent file commands, `guest-exec` and `guest-exec-status`. The node uses fixed operations for staging and directory listing. With a dedicated disk copy or VM web provider, set `shared.desktopTools.screenshots=true` for optional test captures. Set `shared.desktopTools.pauseControl=true` only when the provider needs to pause and resume a VM. The Role grants these subresources in that namespace only. Finish active work before disabling the Helm option and stopping the socket. Keep separate off-host backups.
 
 <a id="offline-system-disks"></a>
 

@@ -16,6 +16,8 @@ function summary(nums){return Object.entries(nums).filter(([,n])=>n).map(([s,n])
 function reason(s){
   const patterns=[
     [/Waiting for (.+) capacity/,"资源不足，正在等待可用配额。"],[/Waiting for Windows/,"等待 Windows 文件服务就绪。"],
+    [/Desktop file already exists/,"公共桌面有同名文件，原文件已保留。请改名后重试。"],
+    [/cannot preserve this file name/,"Windows 未能保留原文件名，请改名后重试。"],
     [/Destination exists/,"目标存在同名文件，内容不同。请改名后重试。"],[/file name, guest agent/,"请检查公共桌面的文件名和文件服务。"],
     [/approved desktop screenshot/,"截图收集失败，请检查桌面状态和 KubeVirt 截图支持。"],[/Workspace store unavailable/,"存储正在重试，稍后再查看。"],
     [/Source file/,"找不到要收集的文件，请核对路径。"],[/project permission|Project permission/i,"项目权限已变更。"],
@@ -65,7 +67,7 @@ export async function planDialog(ctx,api,id,files=[],test=false,chosen=null,skip
   }
   const destination=help(field("目标目录","","text",{required:false,placeholder:"留空使用各环境默认目录"}),"默认写入项目目录或 Windows 公共桌面。现有同名文件不会被覆盖。");
   if(chosen?.mode==="volume")destination.input.value="volumes/project";
-  const network=select("新环境联网方式",[["offline","离线"],...(catalog.can_network?[["allowlist","默认白名单"],["public","开放公网"]]:[])]);
+  const network=select("新环境联网方式",[["offline","离线"],...(catalog.can_network?[["allowlist","默认白名单"]]:[]),...(catalog.can_network&&catalog.can_public!==false?[["public","开放公网"]]:[])]);
   const ttl=field("新环境有效时间（分钟）","60","number",{min:2,max:1440});
   const count=field("并行数量","","number",{min:1,required:false,placeholder:"自动 · 按实时资源排队"});
   const snapshot=checkField("分发后保存原生快照");
@@ -82,9 +84,12 @@ export async function planDialog(ctx,api,id,files=[],test=false,chosen=null,skip
   const summaryRow=element("p",null,"flow-info");summaryRow.setAttribute("role","status");
   const dataNode=inputs?inputs.node:group("flow-selection",...files.map(f=>element("span",f.path+" · "+formatSize(f.size))));
   const submitAction=select("提交方式",[["run","保存计划并立即运行"],["save","只保存测试计划"]]);
-  const fields=[title,section("输入文件 · "+api.title(id),dataNode),
+  const advanced=element("details",null,"flow-attachments");
+  advanced.append(element("summary","更多分发设置"),group("flow-stack",title.label,destination.label,count.label));
+  const fields=[section("输入文件 · "+api.title(id),dataNode),
     section("目标环境",groupBox,group("actions",selectAll,clear)),
-    section("分发设置",destination.label,group("flow-pair",network.label,ttl.label),count.label,snapshot.label)];
+    group("flow-pair",network.label,ttl.label),snapshot.label,advanced];
+  if(test){fields.unshift(title);advanced.querySelector(".flow-stack").prepend(destination.label)}
   if(test)fields.push(section("测试与回收",mode.label,modeHelp,command,outputs.label,frame.label,release.label,hold.label,submitAction.label));
   fields.push(summaryRow);
   const keys=new Map();
@@ -117,6 +122,12 @@ export async function planDialog(ctx,api,id,files=[],test=false,chosen=null,skip
     for(const t of targets)t.option.label.hidden=!t.option.label.textContent.toLowerCase().includes(search.input.value.trim().toLowerCase());
     live.hidden=pick.input.value!=="sandbox";templates.hidden=!live.hidden;
     network.label.hidden=ttl.label.hidden=release.label.hidden=!newVm;
+    destination.label.hidden=win;
+    if(win)destination.input.value="";
+    count.label.hidden=rows.length<2;
+    if(count.label.hidden)count.input.value="";
+    advanced.hidden=test&&win&&count.label.hidden;
+    content.querySelector(".form-actions .primary").disabled=!rows.length||(!test&&!fileList().length);
     snapshot.input.disabled=!rows.length||rows.some(t=>!t.snapshot);
     snapshot.label.hidden=snapshot.input.disabled;
     frame.label.hidden=!rows.length||mode.input.value!=="manual"||rows.some(t=>!t.viewer);
@@ -182,7 +193,9 @@ async function reportDialog(ctx,api,id,run,all){
     const env=index.get(t.environment||t.target.environment);
     const name=env?names(ctx,env):t.name;
     const elapsed=t.started_at?Math.max(0,Math.floor(((t.finished_at||Date.now())-t.started_at)/1000))+" 秒":"—";
-    const why=[t.waiting?reason(t.waiting):null,reason(t.reason),t.note,t.exit_code!=null?"退出码 "+t.exit_code:null,t.release_at&&!terminal(t.state)?"保留至 "+date(t.release_at):null,t.reclaimed?"已核实回收":null].filter(Boolean).join(" · ");
+    const waited=t.waiting&&t.changed_at?Math.max(0,Math.floor((Date.now()-t.changed_at)/1000)):0;
+    const why=[t.waiting?reason(t.waiting):null,waited?"当前阶段已用 "+Math.floor(waited/60)+" 分 "+waited%60+" 秒":null,
+      t.waiting&&t.sandbox_expires_at?"实例到期 "+date(t.sandbox_expires_at):null,reason(t.reason),t.note,t.exit_code!=null?"退出码 "+t.exit_code:null,t.release_at&&!terminal(t.state)?"保留至 "+date(t.release_at):null,t.reclaimed?"已核实回收":null].filter(Boolean).join(" · ");
     if(t.delivered.length){
       controls.append(button("收件清单",()=>openPanel("实际送达文件",element("p",name),
         ...t.delivered.map(file=>group("box wb-title",element("strong",file.name),element("small",formatSize(file.bytes)),

@@ -252,7 +252,11 @@ impl Unified {
                 || (edit
                     && (!k.permissions.contains(&KeyPermission::Write)
                         || !k.permissions.contains(&KeyPermission::Execute)))
-                || (net != Network::Offline && !k.permissions.contains(&KeyPermission::Network))
+                || if let Some(web) = self.browser_web {
+                    !accounts::permits(web, net)
+                } else {
+                    net != Network::Offline && !k.permissions.contains(&KeyPermission::Network)
+                }
         }) {
             return Err(Fault(
                 FORBIDDEN,
@@ -329,7 +333,7 @@ impl Unified {
                         3
                     };
                     Ok(Json(json!({"items":items,"environments":envs,"can_edit":self.dev_permit(true,Network::Offline).is_ok(),
- "can_network":self.dev_permit(true,Network::Public).is_ok(),"allowlist":defaults.domains,"source_groups":defaults.groups(),
+ "can_network":self.dev_permit(true,Network::Allowlist).is_ok(),"can_public":self.dev_permit(true,Network::Public).is_ok(),"allowlist":defaults.domains,"source_groups":defaults.groups(),
  "max_archive_bytes":MAX_ARCHIVE,"history":history,"resource_policy":hub.registry.is_some()})).into_response())
                 }
                 Method::POST => {

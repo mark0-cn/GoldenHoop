@@ -92,7 +92,11 @@ impl Cluster {
             v["spec"]["domain"]["firmware"] = json!({"bootloader":{"efi":{"secureBoot":false}}})
         }
         if spec.os == Guest::Windows {
-            v["metadata"]["labels"]["kubevirt.io/os"] = json!("windows")
+            v["metadata"]["labels"]["kubevirt.io/os"] = json!("windows");
+            // VNC supplies absolute framebuffer coordinates. A relative PS/2
+            // mouse alone drifts with guest acceleration, scale and clipping.
+            v["spec"]["domain"]["devices"]["inputs"] =
+                json!([{"type":"tablet","bus":"usb","name":"pointer"}]);
         }
         v
     }
@@ -142,6 +146,8 @@ pub(super) fn validate_plan(plan: &Value, actual: &Value) -> Result<()> {
         "ephemeral"
     };
     if !windows::admitted(plan, actual)
+        || (expected["domain"]["devices"]["inputs"].is_array()
+            && devices["inputs"] != expected["domain"]["devices"]["inputs"])
         || !web::admitted(plan, actual)
         || volumes.as_array().is_none_or(|a| a.len() != 1)
         || disk["name"] != "system"

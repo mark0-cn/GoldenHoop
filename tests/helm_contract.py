@@ -129,6 +129,17 @@ def main():
     assert [e["value"] for e in api["env"] if e["name"] == name] == ["kvm-test:4096:256"]
     api["env"] = [e for e in api["env"] if e["name"] != name]
     assert instance == before, "desktop tools must not change mounts, privileges or RBAC"
+    lifecycle=["--set","shared.desktopTools.screenshots=true,shared.desktopTools.pauseControl=true"]
+    render(*shared,*option,*lifecycle,valid=False)
+    render(*with_registry,*tools,*lifecycle,valid=False)
+    limited=render(*shared,*option,*tools,*lifecycle)
+    actions="trial-gh-desktop-actions"
+    assert limited[("Role",actions)]["rules"]==[
+        {"apiGroups":["subresources.kubevirt.io"],"resources":["virtualmachineinstances/vnc/screenshot"],"verbs":["get"]},
+        {"apiGroups":["subresources.kubevirt.io"],"resources":["virtualmachineinstances/pause","virtualmachineinstances/unpause"],"verbs":["update"]}]
+    assert limited[("RoleBinding",actions)]["subjects"]==[{"kind":"ServiceAccount","namespace":"trial-vms","name":"vm-provider"}]
+    capture=render(*shared,*option,*tools,"--set","shared.desktopTools.screenshots=true")
+    assert capture[("Role",actions)]["rules"]==limited[("Role",actions)]["rules"][:1]
     alternate = render(*shared, "--set-string", "shared.nodeAddress=10.1.2.4")
     checksum = "checksum/gateway"
     assert alternate["Deployment", "trial-gh"]["spec"]["template"]["metadata"]["annotations"][checksum] != (

@@ -9,7 +9,9 @@ const message=error=>{
     ["Desktop operation in progress","另一项操作正在进行或记录已更新，请刷新后重试。"],
     ["Desktop instance changed","桌面已停止或已更换，请返回沙箱列表。"],
     ["not permitted","未获得此操作的授权，请联系管理员。"],
-    ["Guest file verification failed","文件未通过回读校验。请忽略桌面上的不完整副本，重新上传。"],
+    ["Guest file verification failed","未能确认桌面文件的内容，请检查桌面后重试。"],
+    ["Desktop file already exists","桌面有同名文件，原文件已保留。请先重命名或移走其中一个文件。"],
+    ["Windows cannot preserve this file name","该系统无法保留原文件名，请在本机改名后重试。"],
     ["Windows guest file service unavailable","请等待 Windows 启动并启用 QEMU Guest Agent 的文件服务。"],
     ["Desktop file size limit","文件超过这台桌面的单文件上限。"],
     ["Native snapshot storage","原生快照预留空间不足，请清理不再使用的快照。"],
@@ -41,7 +43,7 @@ export function desktopClient(request,id){
       }
       if(verb==="files"){
         const receipt=await request(path+"/files",{method:"PUT",body:value,desktopFile:true,signal:AbortSignal.timeout(1800000)});
-        if(receipt.result!=="uploaded"||receipt.bytes!==value.size||!/^[a-f0-9]{64}$/.test(receipt.sha256))throw new Error();
+        if(receipt.result!=="uploaded"||receipt.name!==value.name||receipt.bytes!==value.size||!/^[a-f0-9]{64}$/.test(receipt.sha256))throw new Error();
         return receipt;
       }
       const job=await request(path+"/snapshots",{method:"POST",body:value,key:value.id,signal:AbortSignal.timeout(65000)});
@@ -114,6 +116,7 @@ function button(label,press,css){
 function time(seconds){return new Date(seconds*1000).toLocaleString("zh-CN",{hour12:false})}
 function allowedName(text){return text&&text.length<=60&&new TextEncoder().encode(text).length<=144&&!/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069/\\]/.test(text)}
 function allowedFile(name){
+  if(/^(?:con|nul|aux|prn|conin\$|conout\$|clock\$|(?:com|lpt)[0-9¹²³])\s*(\.|$)|^desktop\.ini$/i.test(name))return false;
   return name&&name.trim()===name&&name.length<=176&&new TextEncoder().encode(name).length<=440&&!/[. ]$|[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069/\\:*?"<>|]/.test(name);
 }
 export function mountTools(host,before,client,active,storage=null){

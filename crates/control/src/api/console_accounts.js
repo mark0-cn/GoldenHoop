@@ -30,16 +30,42 @@ const formError={
   settings_changed:"另一位管理员已更新设置。请刷新后再试。",
   access_denied:"当前账号没有执行此操作的权限。"
 };
+// A tab nonce has no authority by itself. The second proof is an HttpOnly
+// cookie sent only to /console/auth/restore. Never persist raw credentials.
+const resumeKey="goldenhoop.console.tab.v1."+location.pathname;
+export function remember(proof){
+  try{
+    if(!proof){sessionStorage.removeItem(resumeKey);return}
+    const {id,tab}=proof;
+    if(/^[0-9a-f-]{36}$/.test(id)&&/^[0-9a-f]{64}$/.test(tab))
+      sessionStorage.setItem(resumeKey,JSON.stringify({id,tab}));
+  }catch{/* Private browser settings may disallow storage. */}
+}
+export async function restore(){
+  let proof;
+  try{proof=JSON.parse(sessionStorage.getItem(resumeKey))}catch{remember();return}
+  if(!proof)return;
+  try{return await authRequest("restore",{id:proof.id,tab:proof.tab})}
+  catch(err){
+    if([400,401,403,404].includes(err.status)){
+      remember();
+      throw new Error("上次登录已失效，请重新登录。");
+    }
+    throw new Error("暂时无法恢复登录。请刷新重试，或重新登录。");
+  }
+}
 export async function authRequest(action,body,credential,keepalive=false) {
   if(!window.isSecureContext)throw new Error("请通过 HTTPS 连接工作台。");
   const headers={"X-GoldenHoop-Console":"1","Accept":"application/json"};
   if(body!==undefined)headers["Content-Type"]="application/json";
   if(credential)headers.Authorization="Bearer "+credential;
+  if(action==="login")headers["X-GoldenHoop-Resume"]="1";
+  const credentials=["login","restore","password","logout"].includes(action)?"same-origin":"omit";
   let res;
   try {
     res=await fetch(new URL("auth/"+action,location.href),{
       method:body===undefined?"GET":"POST",headers,body:JSON.stringify(body),
-      mode:"same-origin",credentials:"omit",cache:"no-store",referrerPolicy:"no-referrer",
+      mode:"same-origin",credentials,cache:"no-store",referrerPolicy:"no-referrer",
       redirect:"error",keepalive,signal:AbortSignal.timeout(30000)
     });
   }catch{throw new Error(action==="send-test"?"未能确认提交结果，请先检查投递记录和收件箱。":"暂时无法连接登录服务，请稍后重试。")}
@@ -359,9 +385,28 @@ export async function directory(ctx){
     openPanel("创建账号",f);
   }
   async function change(user,next){
-    const action=next.enabled!==user.enabled?(next.enabled?"启用":"停用"):next.role==="developer"?"授予开发权限":"改为只读";
+    const web=next.network_limit!==user.network_limit;
+    const action=web?"修改联网权限":next.enabled!==user.enabled?(next.enabled?"启用":"停用"):next.role==="developer"?"授予开发权限":"改为只读";
     if(!await confirmAction(user.email+" · "+action+"。此账号的现有登录将失效，已保存的项目会保留。",action))return;
-    await call("update",{id:user.id,role:next.role,enabled:next.enabled});await refresh();notice("账号权限已更新");
+    await call("update",{id:user.id,role:next.role,enabled:next.enabled,...(web?{network_limit:next.network_limit}:{})});
+    await refresh();notice("账号权限已更新");
+  }
+  function webPermission(user){
+    if(user.role!=="developer")return "—";
+    const picker=node("select");
+    picker.setAttribute("aria-label",user.email+" 的最高联网权限");
+    for(const [value,title] of [["offline","仅离线"],["allowlist","最多白名单"],["public","允许公网"]])
+      picker.append(new Option(title,value));
+    const prior=user.network_limit||"public";
+    picker.value=prior;
+    picker.disabled=!user.enabled||!user.activated||!user.network_limit;
+    picker.onchange=async()=>{
+      picker.disabled=true;
+      try{await change(user,{...user,network_limit:picker.value})}
+      catch{notice("联网权限更新失败，请刷新后重试。",true)}
+      finally{if(picker.isConnected){picker.value=prior;picker.disabled=false}}
+    };
+    return picker;
   }
   async function issue(u){
     if(!await confirmAction("为 "+u.email+" 重置临时密码？原密码与已登录会话都会失效。","重置密码"))return;
@@ -396,14 +441,14 @@ export async function directory(ctx){
           button("重置密码",()=>issue(u)));
       }
       buttons.append(button(u.enabled?"停用":"启用",()=>change(u,{...u,enabled:!u.enabled}),u.enabled?"danger":""));
-      return [u.email,permission(u.role),itemState(u),toDate(u.last_login),buttons];
+      return [u.email,permission(u.role),webPermission(u),itemState(u),toDate(u.last_login),buttons];
     });
-    slot.replaceChildren(table(["账号","权限","状态","最近登录","操作"],rows,users.length?"未找到匹配的账号。":"暂无邮箱账号。点击「创建账号」为同事开通访问。"));
+    slot.replaceChildren(table(["账号","权限","最高联网权限","状态","最近登录","操作"],rows,users.length?"未找到匹配的账号。":"暂无邮箱账号。点击「创建账号」为同事开通访问。"));
   }
   search.oninput=draw;draw();
-  section.append(node("small","开发者可以创建和操作自己的沙箱。账号之间的项目相互隔离，系统管理和密钥签发仍由管理员负责。"));
+  section.append(node("small","开发者只能管理自己的沙箱。新建时默认离线，最多可选上表允许的联网范围。公网仍通过网关，不能访问内网。"));
   const labels={login:"登录成功",created:"管理员开通",settings:"更新邮件设置",disabled:"账号停用",developer:"授予开发权限",viewer:"调整为只读",
-    temporary:"生成临时密码",activate:"激活成功",reset:"重置密码",password_changed:"修改密码",relay_ok:"SMTP 验证成功",relay_failed:"SMTP 验证失败"};
+    network_limit:"修改联网权限",temporary:"生成临时密码",activate:"激活成功",reset:"重置密码",password_changed:"修改密码",relay_ok:"SMTP 验证成功",relay_failed:"SMTP 验证失败"};
   const other=events.filter(e=>!e.template&&!e.action.match(/^(activation|reset)_(sent|failed)$/));
   const log=node("details");log.append(node("summary","登录与账号记录 · "+other.length+" 条"),
     table(["时间","账号","操作"],other.map(e=>[toDate(e.at),e.email||"系统",

@@ -13,6 +13,15 @@ fn failed(reason: &str) -> Fault {
     match reason {
         "busy" => Fault::conflict("Desktop operation in progress or changed"),
         "changed" => Fault::conflict("Desktop instance changed"),
+        "exists" => Fault::conflict("Desktop file already exists"),
+        "filename" => Fault(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Windows cannot preserve this file name",
+        ),
+        "listing" => Fault(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Windows desktop listing unavailable",
+        ),
         "invalid" => invalid(),
         "unsupported" => Fault(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -81,6 +90,9 @@ impl Access<'_> {
         let t = self.target;
         let result = match verb {
             "status" => r.invoke(t, desktop::Request::Inspect).await,
+            "list" if self.windows && r.upload_limit() > 0 => {
+                r.invoke(t, desktop::Request::ListFiles).await
+            }
             "files" if self.windows => {
                 let file = file_info(req.headers(), r.upload_limit())?;
                 r.transfer(t, file, req.into_body()).await
@@ -165,6 +177,11 @@ impl Access<'_> {
                 Ok((StatusCode::ACCEPTED, Json(job)).into_response())
             }
             res @ Reply::Uploaded { .. } if verb == "files" => Ok(Json(res).into_response()),
+            Reply::Files { names }
+                if verb == "list" && names.iter().all(|name| desktop::export_name(name)) =>
+            {
+                Ok(Json(json!({"sandbox_id":t.sandbox,"names":names})).into_response())
+            }
             Reply::Failure { reason } => Err(failed(&reason)),
             _ => Err(failed("operation")),
         }
@@ -247,6 +264,7 @@ impl Unified {
     ) -> Result<Response, Fault> {
         let (raw, verb) = match (req.method(), rest) {
             (&Method::GET, [id]) => (*id, "status"),
+            (&Method::GET, [id, "files"]) => (*id, "list"),
             (&Method::POST, [id, "snapshots"]) => (*id, "snapshots"),
             (&Method::PUT, [id, "files"]) => (*id, "files"),
             _ => return Err(invalid()),
@@ -295,7 +313,9 @@ impl Unified {
             request_id: Some(Uuid::new_v4()),
             target_id: Some(id),
             sandbox_id: Some(sid),
-            action: if verb == "files" {
+            action: if verb == "list" {
+                AuditAction::Read
+            } else if verb == "files" {
                 AuditAction::Write
             } else {
                 AuditAction::Sandbox

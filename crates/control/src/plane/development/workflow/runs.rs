@@ -63,6 +63,8 @@ pub(super) struct Step {
     pub name: String,
     pub created_at: i64,
     pub started_at: Option<i64>,
+    #[serde(default)]
+    pub sandbox_expires_at: Option<i64>,
     pub finished_at: Option<i64>,
     pub changed_at: i64,
     pub delivered: Vec<Delivery>,
@@ -104,6 +106,7 @@ impl Step {
             name: format!("{slug} · {}-{}", ordinal + 1, &id.simple().to_string()[..8]),
             created_at: now(),
             started_at: None,
+            sandbox_expires_at: None,
             finished_at: None,
             changed_at: now(),
             delivered: vec![],
