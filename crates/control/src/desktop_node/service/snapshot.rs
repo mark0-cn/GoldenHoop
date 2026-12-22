@@ -84,13 +84,14 @@ fn check_disk(blocks: &Value) -> Result<(String, Vec<Point>)> {
     if disk["qdev"] != "ua-system"
         || inserted["ro"] != false
         || inserted["drv"] != "qcow2"
-        || inserted["backing_file_depth"] != 1
-        || inserted["image"]["filename"]
-            != "/var/run/kubevirt-ephemeral-disks/disk-data/system/disk.qcow2"
-        || !node
-            .strip_prefix("libvirt-")
-            .and_then(|n| n.strip_suffix("-format"))
-            .is_some_and(|n| n.parse::<u32>().is_ok())
+        || !(node == "gh-system" && inserted["backing_file_depth"] == 2
+            || inserted["backing_file_depth"] == 1
+                && inserted["image"]["filename"]
+                    == "/var/run/kubevirt-ephemeral-disks/disk-data/system/disk.qcow2"
+                && node
+                    .strip_prefix("libvirt-")
+                    .and_then(|n| n.strip_suffix("-format"))
+                    .is_some_and(|n| n.parse::<u32>().is_ok()))
     {
         return Err(UNSUPPORTED);
     }

@@ -1410,6 +1410,23 @@ mod tests {
             ErrorCode::Forbidden
         );
         r.metadata.remove(qemu::WEB_WORKSPACE);
+        // An approved full-machine copy never authorizes a second disk,
+        // a memory overlay, or a different workspace lease.
+        for ticket in [
+            format!("{project}/{lease}"),
+            format!("{project}/{}", Uuid::new_v4()),
+        ] {
+            r.metadata.insert(qemu::WINDOWS_LAYER.into(), ticket);
+            assert_eq!(
+                store
+                    .admit_sandbox(&profile, &r, &key)
+                    .await
+                    .unwrap_err()
+                    .code,
+                ErrorCode::Forbidden
+            );
+            r.metadata.remove(qemu::WINDOWS_LAYER);
+        }
         let sid = store
             .admit_sandbox(&profile, &r, &key)
             .await

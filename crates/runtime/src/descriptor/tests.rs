@@ -18,13 +18,16 @@ fn send_many(stream: &UnixStream, file: &File, count: usize, tag: u8) {
         iov_len: 1,
     };
     let mut control = [0usize; 32];
+    // SAFETY: A zero-filled msghdr is a valid empty message. All pointers are initialized before use.
     let mut message: libc::msghdr = unsafe { mem::zeroed() };
     message.msg_iov = &mut vector;
     message.msg_iovlen = 1;
     message.msg_control = control.as_mut_ptr().cast();
     message.msg_controllen =
+        // SAFETY: CMSG_SPACE only computes the required size for this bounded descriptor count.
         unsafe { libc::CMSG_SPACE((count * mem::size_of::<RawFd>()) as u32) } as _;
     assert!(length(message.msg_controllen).unwrap() <= mem::size_of_val(&control));
+    // SAFETY: The control array has room for the checked descriptor count and all borrowed descriptors stay live.
     unsafe {
         let header = libc::CMSG_FIRSTHDR(&message);
         (*header).cmsg_level = libc::SOL_SOCKET;
@@ -57,6 +60,7 @@ async fn actual_rights_transfer_keeps_the_file_and_atomically_sets_cloexec() {
     send(&sender, &source).await.unwrap();
     let mut received = receive(&receiver).await.unwrap();
     assert_eq!(
+        // SAFETY: The owned descriptor is still open and F_GETFD has no extra argument.
         unsafe { libc::fcntl(received.as_raw_fd(), libc::F_GETFD) } & libc::FD_CLOEXEC,
         libc::FD_CLOEXEC
     );

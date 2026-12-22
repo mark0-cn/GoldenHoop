@@ -13,7 +13,9 @@ mod directory;
 mod files;
 mod libvirt;
 use libvirt::Machine;
+mod boot;
 mod snapshot;
+mod volume;
 type Result<T> = std::result::Result<T, &'static str>;
 const UNAVAILABLE: &str = "unavailable";
 const IDENTITY: &str = "changed";
@@ -107,6 +109,14 @@ fn dispatch(message: Message, input: &mut impl Read) -> Result<Reply> {
     };
     let vm = Machine::open(&format!("{ns}_gh-run-{}", t.sandbox))?;
     match message.request {
+        Request::ConfigurePointer => vm.pointer(),
+        Request::Mount {
+            slot,
+            bytes,
+            initialize,
+            serial,
+        } if native => vm.attach(slot, bytes, initialize, serial),
+        Request::Sleep { op, point } if native && !point.is_nil() => vm.hibernate(op, point),
         Request::ListFiles => {
             if native && vm.in_progress()? {
                 return Err(BUSY);

@@ -191,6 +191,7 @@ export function mountTools(host,before,client,active,storage=null){
   function render(){
     const view=info.view;
     upload.hidden=!info.windows||!info.upload_limit;
+    points.hidden=info.can_snapshot===false;
     form.hidden=!view.native;
     name.placeholder="例如，安装 Office 前";
     hint.textContent=info.can_snapshot?

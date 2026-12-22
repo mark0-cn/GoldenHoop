@@ -402,6 +402,16 @@ impl Hub {
         Ok(())
     }
     pub(super) async fn remove(&self, w: &Workspace) -> Result<(), Fault> {
+        if w.settings.vm() && (w.settings.project_mib.is_some() || w.settings.memory) {
+            if w.sandbox.is_some() {
+                return Err(Fault::conflict("Stop the QEMU guest first"));
+            }
+            self.qemu
+                .as_ref()
+                .ok_or_else(missing)?
+                .delete_windows(w.id, w.owner)
+                .map_err(vm::fault)?;
+        }
         if w.settings.machine {
             if w.sandbox.is_some() {
                 return Err(Fault::conflict("Stop the QEMU guest first"));

@@ -43,6 +43,8 @@ shared:
     # Optional KubeVirt subresources on the dedicated VM provider only.
     screenshots: false
     pauseControl: false
+    # Requires the node helper with descriptor handoff and NTFS support.
+    privateDisks: false
   # Enable only on a dedicated KubeVirt namespace with enforced NetworkPolicy.
   # The provider account can read the web Service and inspect the namespace policies.
   # The namespace and account default to the shared disk-copy provider when set.

@@ -68,6 +68,7 @@ impl Registry {
             images.iter().fold(
                 free.saturating_sub(reserve * GIB)
                     .saturating_sub(self.growth_budget(images)?)
+                    .saturating_sub(self.private_growth()?)
                     .saturating_sub(self.copy_reservations()?),
                 |n, i| n.saturating_sub(remaining(i)),
             ),

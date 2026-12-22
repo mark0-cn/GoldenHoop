@@ -172,7 +172,7 @@ def workbench_flows(browser, assets, origin, token):
             preference=flags.get("net_default","offline")
             responses["/v1/qemu/images"].update(desktop_web=True,network_defaults={vm_id:preference})
             responses["/v1/sandboxes/catalog"]["environments"][-1]=dict(demo,os="windows",machine=False,
-                disk_tasks=True,admin_only=True,can_snapshot=True,version_id=vm_id,image_version=disk["image_version"],
+                disk_tasks=True,admin_only=True,can_snapshot=True,project_disk=True,hibernate=True,version_id=vm_id,image_version=disk["image_version"],
                 boot_defaults=boot,network=True,desktop_web=True,network_default=preference)
             if path=="/v1/qemu/images/"+vm_id+"/boot-defaults":
                 change=req.post_data_json
@@ -698,6 +698,20 @@ def workbench_flows(browser, assets, origin, token):
         panel.get_by_label("开发环境",exact=True).select_option("python")
         panel.get_by_label("开发环境",exact=True).select_option(vm_ref)
         expect(net).to_have_value("allowlist")
+        retention=panel.get_by_label("停止时",exact=True)
+        expect(retention).to_have_value("temporary")
+        retention.select_option("files")
+        disk_size=panel.get_by_role("combobox",name="独立项目盘容量")
+        expect(disk_size).to_have_value("16384")
+        disk_size.select_option("4096")
+        expect(panel).to_contain_text("保留 4 GiB 项目盘")
+        retention.select_option("memory")
+        expect(disk_size).not_to_be_visible()
+        expect(panel).to_contain_text("唤醒后继续使用")
+        expect(net).to_be_enabled()
+        expect(panel.get_by_label("空闲后休眠")).not_to_be_visible()
+        expect(retention).to_have_value("memory")
+        fits()
         expect(ram).to_have_value("2")
         expect(panel.get_by_label("CPU 核数",exact=True)).to_have_value("2")
         panel.get_by_role("button",name="取消",exact=True).click()

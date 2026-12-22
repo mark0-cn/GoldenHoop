@@ -158,7 +158,9 @@ impl Hub {
                 report["web_attached"] = json!(attached);
                 report["can_switch"] = json!(
                     attached
-                        || (w.sandbox.is_none() && w.settings.machine && w.pending_disk.is_none())
+                        || (w.sandbox.is_none()
+                            && (w.settings.machine || w.settings.project_mib.is_some())
+                            && w.pending_disk.is_none())
                 );
             }
             return Ok(Json(report).into_response());

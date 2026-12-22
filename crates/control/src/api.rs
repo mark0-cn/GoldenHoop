@@ -744,6 +744,7 @@ fn check_public_disk(
         return Ok(());
     };
     if request.metadata.contains_key(qemu::WEB_WORKSPACE)
+        || request.metadata.contains_key(qemu::WINDOWS_LAYER)
         || request.metadata.contains_key(qemu::ADMIN_TRIAL)
         || request.metadata.contains_key(qemu::DISK)
         || (qemu::profile(&request.profile)

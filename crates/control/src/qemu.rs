@@ -7,6 +7,8 @@ pub use copies::{CopyAction, CopyOrder, CopyView};
 pub mod desktop;
 mod driver;
 mod import;
+mod layers;
+pub use layers::{Reservation as WindowsReservation, Retain as WindowsRetention};
 mod registry;
 #[cfg(test)]
 mod tests;

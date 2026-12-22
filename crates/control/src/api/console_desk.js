@@ -225,13 +225,14 @@ export function sandboxDesk(ctx,current,preferred){
   if(run&&ctx.flow&&can("write")&&r.work&&!r.unassigned)action.append(button("文件与存储",()=>ctx.flow.filesFor(r)));
   if(run&&can("write")){
     if(r.mode==="machine")action.append(button("停止并保留磁盘",()=>ctx.act(r,"close")));
-    if(r.mode==="files")action.append(button("保存并停止",()=>ctx.act(r,"close")));
+    if(r.mode==="files")action.append(button(r.work?.vm?.project_mib?"停止并保留项目盘":"保存并停止",()=>ctx.act(r,"close")));
     if(r.mode==="memory")action.append(button("休眠",()=>ctx.act(r,"hibernate")));
     if(r.mode==="temporary")action.append(button("停止并删除",()=>ctx.act(r,"terminate"),"danger"));
   }
   const alert=group("desk-alerts");
   node.append(group("row desk-tools",head,action));
   if(signals)node.append(signals);
+  if(r.work?.vm?.project_mib)node.append(element("small","项目盘 GH-Projects · "+bytes(r.work.vm.project_mib*2**20)+"。请将项目和依赖放在此盘，停止后系统盘和公共桌面会重置。","flow-info"));
   node.append(alert);
   let files,terminal,desktop,preview;
   const view={id:r.id,sid:r.box?.id,state:r.state,node,update(next){r=next;signals?.update(next.binding);},dirty:()=>!!files?.dirty(),guardDirty:()=>files?.dirtyGuard()??true,prepareLeave:async()=>{
@@ -282,7 +283,7 @@ export function sandboxDesk(ctx,current,preferred){
     if(id==="preview")preview?.poll(true);
   }
   if(editor)files=explorer(ctx,r,()=>activate("editor"));
-  if(r.binding&&r.mode==="files"&&can("write")&&can("execute"))files.side.append(projectTools(ctx,r,files));
+  if(files&&r.binding&&r.mode==="files"&&can("write")&&can("execute"))files.side.append(projectTools(ctx,r,files));
   if(term)terminal=terminals(ctx,r,term);
   if(graph)desktop=displayPanel(ctx,r,graph);
   if(port)preview=previews(ctx,r,port);
@@ -304,7 +305,7 @@ export function sandboxDesk(ctx,current,preferred){
   commands.append(button("执行日志",()=>ctx.executionLog(r.box)),button("任务时间线",()=>ctx.timeline(r.box.id,r.box.profile)));
   if(port)commands.append(button("端口",()=>activate("preview")));
   if(can("write")&&r.work&&r.mode!=="memory"){
-    if(r.mode==="files")commands.append(button("保存版本",()=>ctx.act(r,"save")),button("保存记录",()=>ctx.versions(r.work)));
+    if(!r.viewer&&r.mode==="files")commands.append(button("保存版本",()=>ctx.act(r,"save")),button("保存记录",()=>ctx.versions(r.work)));
     if(!r.vm&&r.environment!=="base")commands.append(button("扩容",async()=>(await ctx.devTools()).expand(r.work)));
   }
   if(!r.viewer&&r.work&&can("write")&&can("execute"))commands.append(button("环境变量",()=>ctx.vars(r)));
@@ -335,7 +336,7 @@ export function sandboxDesk(ctx,current,preferred){
       if(r.expires&&Date.parse(r.expires)-Date.now()<=180000){
         const remaining=Math.max(0,Math.ceil((Date.parse(r.expires)-Date.now())/60000));
         const prompt=remaining?"本次计算还剩约 "+remaining+" 分钟，请及时保存。":"实例已到期，请刷新核实回收情况。";
-        notices.push(group("row",element("span",prompt),remaining&&r.mode==="files"?button("保存版本",()=>ctx.act(r,"save")):null,
+        notices.push(group("row",element("span",prompt),remaining&&!r.viewer&&r.mode==="files"?button("保存版本",()=>ctx.act(r,"save")):null,
           remaining&&r.mode==="memory"?button("休眠",()=>ctx.act(r,"hibernate")):null,button("刷新状态",()=>ctx.refresh())));
       }
       if(r.work&&r.network==="allowlist"&&can("network")){

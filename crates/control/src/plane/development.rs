@@ -116,6 +116,8 @@ struct Settings {
     memory: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     machine: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    project_mib: Option<u32>,
     #[serde(default)]
     idle_seconds: u32,
     #[serde(default)]
@@ -192,7 +194,7 @@ impl Workspace {
         goldenhoop_store::capacity::Scope {
             owner: self.owner,
             project: self.id,
-            template: if self.settings.memory {
+            template: if self.settings.memory && !self.settings.vm() {
                 "desktop".into()
             } else {
                 self.settings.environment.clone()
@@ -371,6 +373,7 @@ impl Unified {
                 (method.as_str(), &rest[1..]),
                 ("GET", []) | ("PUT", ["variables"])
             )
+            && !(w.settings.vm() && matches!(&rest[1..], ["allowlist"] | ["desktop-network"]))
         {
             return Err(Fault::conflict(
                 "Use the desktop lifecycle for a memory sandbox",
@@ -577,12 +580,12 @@ impl Unified {
             ));
         }
         let member = self.dev_member()?;
-        if w.settings.machine && action == "save" {
+        if (w.settings.machine || w.settings.project_mib.is_some()) && action == "save" {
             return Err(Fault::conflict(
                 "A retained system persists on its private disk",
             ));
         }
-        if action != "abandon" && !w.settings.machine {
+        if action != "abandon" && !w.settings.machine && w.settings.project_mib.is_none() {
             if !w.ready {
                 return Err(Fault::conflict("Workspace is still being prepared"));
             }

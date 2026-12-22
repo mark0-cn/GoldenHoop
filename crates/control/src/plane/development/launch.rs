@@ -18,7 +18,10 @@ fn completed_stop(w: &Workspace, current: &SandboxBinding, action: &Action) -> b
         && current.sandbox_id.is_none()
         && w.sandbox.is_some()
         && w.sandbox == action.sandbox_id
-        && (w.settings.machine && current.state == "stopped" && action.action == "close"
+        && ((w.settings.machine || w.settings.project_mib.is_some())
+            && current.state == "stopped"
+            && action.action == "close"
+            || w.settings.memory && current.state == "hibernated" && action.action == "hibernate"
             || w.settings.temporary
                 && current.state == "terminated"
                 && action.action == "terminate"
@@ -59,8 +62,10 @@ impl Workspace {
         let qemu = goldenhoop_protocol::qemu::version(&req.environment).is_some();
         if (machine && !qemu)
             || (qemu
-                && (memory
-                    || req.workspace_mib.is_some()
+                && (req.workspace_mib.is_some() && req.persistence != Keep::Files
+                    || memory
+                        && (req.idle_seconds.unwrap_or(0) != 0
+                            || req.retention_seconds.unwrap_or(0) != 0)
                     || !req.connections.is_empty()
                     || !req.cpu_millis.unwrap_or(2000).is_multiple_of(1000)))
         {
@@ -93,11 +98,15 @@ impl Workspace {
             name,
             environment: req.environment,
             network: req.network,
-            cpu_millis: req.cpu_millis.unwrap_or(if memory { 1000 } else { 2000 }),
-            memory_mib: req.memory_mib.unwrap_or(if memory { 512 } else { 2048 }),
+            cpu_millis: req
+                .cpu_millis
+                .unwrap_or(if memory && !qemu { 1000 } else { 2000 }),
+            memory_mib: req
+                .memory_mib
+                .unwrap_or(if memory && !qemu { 512 } else { 2048 }),
             ttl_seconds: req
                 .ttl_seconds
-                .unwrap_or(if memory { 1200 } else { lifetime() }),
+                .unwrap_or(if memory && !qemu { 1200 } else { lifetime() }),
             variables: req.variables,
             connections: req.connections,
             template_variables: req.template_variables,
@@ -112,6 +121,7 @@ impl Workspace {
             labels: req.labels,
             temporary: req.persistence == Keep::Temporary,
             prefer_warm: req.prefer_warm,
+            project_mib: if qemu { req.workspace_mib } else { None },
             memory,
             machine,
             display,
@@ -119,6 +129,7 @@ impl Workspace {
             retention_seconds: req.retention_seconds.unwrap_or(0),
         };
         if memory
+            && !qemu
             && (settings.environment != "base"
                 || settings.network != Network::Offline
                 || !settings.cpu_millis.is_multiple_of(1000)
@@ -137,9 +148,10 @@ impl Workspace {
                 "Hibernation requires a compatible offline desktop with at least 512 MiB",
             ));
         }
-        if req
-            .workspace_mib
-            .is_some_and(|size| size == 0 || u64::from(size) > settings.memory_mib)
+        if !qemu
+            && req
+                .workspace_mib
+                .is_some_and(|size| size == 0 || u64::from(size) > settings.memory_mib)
         {
             return Err(invalid());
         }
@@ -228,11 +240,17 @@ impl Unified {
                 } else {
                     None
                 };
+                let project_disk = registry.windows_layers()
+                    && !managed
+                    && image.spec.os == goldenhoop_protocol::qemu::Guest::Windows;
+                let hibernate = project_disk
+                    && registry.native_enabled()
+                    && (!image.admin_only || rights.as_ref().is_some_and(|r| r.can_snapshot));
                 options.push(json!({"name":env,"boot_defaults":boot_defaults,"capacity":offer(&env,ready(image.profile())),"disk_capacity":disk,"title":image.spec.name,"os":image.spec.os,
                     "profile":image.profile(),"version_id":image.id,"image_version":image.image_version,"image":image.reference().map_err(vm::fault)?,"qemu":true,"managed":managed,
                     "desktop_web":web && !managed,
                     "network_default":if web && !managed && self.browser_web.is_none() {choice.network}else{Network::Offline},
-                    "ready":ready(image.profile()).is_some(),"desktop":true,"hibernate":false,"online_resize":false,
+                    "ready":ready(image.profile()).is_some(),"desktop":true,"hibernate":hibernate,"project_disk":project_disk,"online_resize":false,
                     "admin_only":image.admin_only && self.caller.is_none(),"assigned":image.admin_only && self.caller.is_some(),"disk_tasks":image.admin_only && registry.copies_enabled() && image.spec.os==goldenhoop_protocol::qemu::Guest::Windows,"can_snapshot":rights.is_some_and(|g|g.can_snapshot),"machine":!image.admin_only && registry.clones_enabled(),"virtual_bytes":image.virtual_bytes,"temporary_disk":"copy_on_write","commands":managed,"files":managed,"network":managed||web}));
             }
         }
@@ -295,6 +313,17 @@ impl Unified {
             image_defaults(&mut launch, defaults);
         }
         let owner = self.dev_actor();
+        if launch.persistence == Keep::Files
+            && launch.workspace_mib.is_none()
+            && goldenhoop_protocol::qemu::version(&launch.environment).is_some()
+            && let Some(r) = &hub.qemu
+            && r.windows_layers()
+            && let Ok(image) = r.selected(&launch.environment, true)
+            && image.spec.os == goldenhoop_protocol::qemu::Guest::Windows
+            && !image.spec.managed
+        {
+            launch.workspace_mib = Some(16 * 1024);
+        }
         let mut proposal = Workspace::from_launch(owner, launch)?;
         proposal
             .extra_hosts
@@ -360,7 +389,7 @@ impl Unified {
         w: &mut Workspace,
     ) -> Result<(), Fault> {
         self.dev_permit(true, w.settings.network)?;
-        if w.settings.memory {
+        if w.settings.memory && !w.settings.vm() {
             return self.provision_memory(hub, w).await;
         }
         if w.settings.temporary && w.generation > 0 && w.sandbox.is_none() {
@@ -378,6 +407,13 @@ impl Unified {
         if w.settings.vm()
             && let Some(images) = hub.qemu.as_ref()
         {
+            if w.settings.memory
+                && b.sandbox_id.is_none()
+                && images.suspended(w.id, w.owner).map_err(vm::fault)?
+            {
+                b.state = "hibernated".to_owned();
+                b.desktop_workspace_id = None;
+            }
             b.vm_status = Some(images.vm_status(&b, w.ready));
         }
         Ok(b)
@@ -388,7 +424,7 @@ impl Unified {
             return Ok(w.binding("stopped"));
         };
         let member = self.dev_member()?;
-        if w.settings.memory {
+        if w.settings.memory && !w.settings.vm() {
             let current = member
                 .get(&format!("/v1/workspaces/{sid}/desktop-state"))
                 .await;
@@ -441,7 +477,18 @@ impl Unified {
         mut w: Workspace,
         change: Action,
     ) -> Result<Response, Fault> {
-        self.dev_permit(true, w.settings.network)?;
+        let cleaning = matches!(
+            change.action.as_str(),
+            "terminate" | "delete" | "discard" | "abandon" | "close"
+        );
+        self.dev_permit(
+            true,
+            if cleaning {
+                Network::Offline
+            } else {
+                w.settings.network
+            },
+        )?;
         let current = self.resolve_binding(hub, &w).await?;
         // A lost HTTP response can outlive the physical VM. Accept the original
         // stop request only for the exact just-collected incarnation. File saves
@@ -456,7 +503,7 @@ impl Unified {
         }
         let member = self.dev_member()?;
         let action = change.action.as_str();
-        if matches!(action, "terminate" | "abandon" | "close")
+        if matches!(action, "terminate" | "abandon" | "close" | "hibernate")
             && w.ready
             && current.state == "running"
             && let Some(sid) = current.sandbox_id
@@ -465,7 +512,7 @@ impl Unified {
         }
         // A confirmed cleanup can arrive after a failed open/close or while the
         // user is away. Reconcile the durable pointer before editing or deleting.
-        if !w.settings.memory
+        if (!w.settings.memory || w.settings.vm())
             && current.sandbox_id.is_none()
             && let Some(expired) = w.sandbox
         {
@@ -480,7 +527,12 @@ impl Unified {
             }
             return Ok(Json(self.resolve_binding(hub, &w).await?).into_response());
         }
-        if w.settings.vm() && matches!(action, "restart" | "display" | "open") {
+        if w.settings.vm()
+            && matches!(
+                action,
+                "restart" | "display" | "open" | "resume" | "hibernate"
+            )
+        {
             self.workspace_image(hub, &w.settings).await?;
         }
         if action == "restart" && w.settings.vm() {
@@ -504,7 +556,55 @@ impl Unified {
             binding.vm_status = hub.qemu.as_ref().map(|r| r.vm_status(&binding, false));
             return Ok((StatusCode::ACCEPTED, Json(binding)).into_response());
         }
-        if action == "display" {
+        if w.settings.vm() && w.settings.memory && action != "delete" {
+            let registry = hub.qemu.as_ref().ok_or_else(missing)?;
+            match action {
+                "hibernate" if current.state == "running" && w.ready => {
+                    let sid = w.sandbox.ok_or_else(invalid)?;
+                    let row = self.store()?.sandbox(sid).await.map_err(vm::fault)?;
+                    let h = row
+                        .handle
+                        .as_ref()
+                        .filter(|v| v.sandbox_id == sid)
+                        .ok_or_else(missing)?;
+                    registry
+                        .suspend_windows(w.owner, w.id, w.lease, h)
+                        .await
+                        .map_err(vm::fault)?;
+                    hub.disconnect(sid);
+                    checkpoint::close(member, sid).await?;
+                    w.released();
+                    w.saved_at = Some(chrono::Utc::now().to_rfc3339());
+                    hub.update(&w).await?;
+                }
+                "resume" if current.state == "hibernated" => self.open_vm(hub, &mut w).await?,
+                "open"
+                    if !w.ready
+                        && current.state != "hibernated"
+                        && (w.generation == 0 || w.sandbox.is_some()) =>
+                {
+                    self.open_vm(hub, &mut w).await?
+                }
+                "terminate" if change.discard_unsaved && w.sandbox.is_some() => {
+                    let sid = w.sandbox.ok_or_else(invalid)?;
+                    hub.disconnect(sid);
+                    checkpoint::close(member, sid).await?;
+                    w.released();
+                    hub.update(&w).await?;
+                    hub.remove(&w).await?;
+                    return Ok(StatusCode::NO_CONTENT.into_response());
+                }
+                "discard"
+                    if change.discard_unsaved
+                        && current.state == "hibernated"
+                        && w.sandbox.is_none() =>
+                {
+                    hub.remove(&w).await?;
+                    return Ok(StatusCode::NO_CONTENT.into_response());
+                }
+                _ => return Err(invalid()),
+            }
+        } else if action == "display" {
             if w.settings.memory || !w.ready || current.state != "running" {
                 return Err(Fault::conflict(
                     "Start this sandbox before enabling the desktop",
@@ -687,6 +787,7 @@ impl Unified {
                                 "desktop_web":!image.spec.managed && hub.guest_web.get().is_some() && self.dev_permit(true,Network::Allowlist).is_ok(),
                                 "desktop_tools":!image.spec.managed && hub.qemu.as_ref().is_some_and(|r|r.desktop_enabled()),
                                 "native_count":native_count,"native_reserved_mib":native_mib,
+                                "project_mib":w.settings.project_mib,"windows_memory":w.settings.memory,
                                 "can_use":image.selectable(rights.is_some()),"can_snapshot":rights.is_some_and(|r|r.can_snapshot),
                                 "version_id":image.id,"image_version":image.image_version}))
                         }else{None};

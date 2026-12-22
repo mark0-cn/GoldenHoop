@@ -69,7 +69,14 @@ async fn validate_private_review(
     use goldenhoop_protocol::qemu;
     let review = request.metadata.get(qemu::ADMIN_TRIAL);
     let web = request.metadata.get(qemu::WEB_WORKSPACE);
-    let Some(logical) = review.or(web) else {
+    let volume = request.metadata.get(qemu::WINDOWS_LAYER);
+    let logical_id = volume
+        .and_then(|id| id.split_once('/'))
+        .map(|v| v.0.to_owned());
+    let Some(logical) = review.or(web).or(logical_id.as_ref()) else {
+        if volume.is_some() {
+            return Err(ApiError::new(ErrorCode::Forbidden, "Missing Windows lease"));
+        }
         return Ok(());
     };
     let denied = || {
@@ -83,6 +90,8 @@ async fn validate_private_review(
             != usize::from(review.is_some())
                 + usize::from(web.is_some())
                 + usize::from(request.metadata.contains_key(qemu::DISK))
+                + usize::from(volume.is_some())
+        || (volume.is_some() && request.metadata.contains_key(qemu::DISK))
         || web.is_some_and(|owner| owner != logical)
         || logical.parse::<Uuid>().is_err()
         || request.network != NetworkPolicy::default()
@@ -104,20 +113,21 @@ async fn validate_private_review(
     .await
     .map_err(db)?;
     let (data, key, owner, installation) = binding.ok_or_else(denied)?;
-    if review.is_some()
-        && owner != installation
-        && crate::disk_access::grant(
+    let record: serde_json::Value = decode(&data)?;
+    let memory = record["settings"]["memory"] == true;
+    if review.is_some() && owner != installation {
+        let grant = crate::disk_access::grant(
             tx,
             qemu::version(env).ok_or_else(denied)?,
             digest,
             owner.parse().map_err(|_| denied())?,
         )
         .await?
-        .is_none()
-    {
-        return Err(denied());
+        .ok_or_else(denied)?;
+        if !grant.can_use || volume.is_some() && memory && !grant.can_snapshot {
+            return Err(denied());
+        }
     }
-    let record: serde_json::Value = decode(&data)?;
     let lease = record["lease"]
         .as_str()
         .and_then(|v| v.parse::<Uuid>().ok())
@@ -135,6 +145,15 @@ async fn validate_private_review(
                 record["settings"]["temporary"] != false
                     || record["settings"]["machine"] != true
                     || attachment != &format!("{logical}/{lease}")
+            }
+            None if volume.is_some() => {
+                let project = record["settings"]["project_mib"].as_u64();
+                record["settings"]["temporary"] != false
+                    || record["settings"]["machine"] == true
+                    || volume != Some(&format!("{logical}/{lease}"))
+                    || memory == project.is_some()
+                    || project.is_some_and(|n| !(256..2097152).contains(&n))
+                    || record["settings"]["display"].as_str().is_none()
             }
             None => {
                 record["settings"]["temporary"] != true || record["settings"]["machine"] == true

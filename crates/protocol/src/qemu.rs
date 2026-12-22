@@ -31,6 +31,8 @@ pub const DISK: &str = "goldenhoop.qemu.disk";
 pub const ADMIN_TRIAL: &str = "goldenhoop.qemu.admin-review";
 /// Internal placement intent bound to a workbench workspace. It never grants access on its own.
 pub const WEB_WORKSPACE: &str = "goldenhoop.qemu.web-workspace";
+/// Internal lease for an independent data disk or a suspendable system overlay.
+pub const WINDOWS_LAYER: &str = "goldenhoop.qemu.windows-layer";
 
 pub fn environment(id: Uuid) -> String {
     format!("qemu-{}", id.simple())

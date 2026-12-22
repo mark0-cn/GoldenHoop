@@ -100,7 +100,66 @@ impl Registry {
             }
         }
         self.include_native(&mut l)?;
+        for d in self.retained_layers()? {
+            let add = |u: &mut Use| {
+                u.working_disks += 1;
+                u.disk_mib = u.disk_mib.saturating_add(d.charge());
+                u.snapshots += u64::from(d.mode == super::super::layers::Retain::Memory);
+            };
+            add(&mut l.global);
+            add(l.users.entry(d.actor).or_default());
+            add(l.templates.entry(environment(d.image)).or_default());
+        }
         Ok(l)
+    }
+    pub(in crate::qemu) fn admit_layer(&self, d: &super::super::layers::Layer) -> Result<()> {
+        use goldenhoop_store::capacity::check;
+        let b = self.plan()?;
+        b.require_fresh()?;
+        let remaining = self.local_budget(&self.list()?)?.unwrap_or_else(|| {
+            fs2::available_space(self.root())
+                .unwrap_or(0)
+                .saturating_sub(16 * GIB)
+        });
+        if remaining < d.charge().saturating_mul(MIB) {
+            return Err(ApiError::new(
+                ErrorCode::QuotaExceeded,
+                "Insufficient storage for a retained Windows volume",
+            ));
+        }
+        let held = self.reserved_memory()?;
+        if d.ram_mib > 0
+            && self
+                .cluster
+                .config
+                .desktop
+                .as_ref()
+                .is_none_or(|n| held.saturating_add(d.ram_mib) > n.budget)
+        {
+            return Err(ApiError::new(
+                ErrorCode::QuotaExceeded,
+                "Native snapshot storage budget reached",
+            ));
+        }
+        let mut l = self.ledger()?;
+        let policy = &b.document.policy;
+        let apply = |name: &str, caps: &Caps, used: &Use| -> Result<()> {
+            check(name, caps, Metric::WorkingDisks, used.working_disks, 1)?;
+            check(name, caps, Metric::DiskMib, used.disk_mib, d.charge())?;
+            if d.ram_mib > 0 {
+                check(name, caps, Metric::Snapshots, used.snapshots, 1)?
+            }
+            Ok(())
+        };
+        apply("global", &policy.global, &l.global)?;
+        if let Some(c) = policy.users.get(&d.actor) {
+            apply("user", c, l.users.entry(d.actor).or_default())?
+        }
+        let key = environment(d.image);
+        if let Some(c) = policy.templates.get(&key) {
+            apply("template", c, l.templates.entry(key).or_default())?
+        }
+        Ok(())
     }
     /// The administrator sees usage, not another user's file paths or contents.
     pub fn disk_usage(&self) -> Result<Value> {

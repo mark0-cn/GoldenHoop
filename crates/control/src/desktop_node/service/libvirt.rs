@@ -9,6 +9,16 @@ type Handle = *mut c_void;
 type Release = unsafe extern "C" fn(Handle) -> c_int;
 type Agent = unsafe extern "C" fn(Handle, *const c_char, c_int, c_uint) -> *mut c_char;
 type Monitor = unsafe extern "C" fn(Handle, *const c_char, *mut *mut c_char, c_uint) -> c_int;
+type MonitorFiles = unsafe extern "C" fn(
+    Handle,
+    *const c_char,
+    c_uint,
+    *mut c_int,
+    *mut c_uint,
+    *mut *mut c_int,
+    *mut *mut c_char,
+    c_uint,
+) -> c_int;
 
 // The dependency is specific to the dedicated amd64 launcher node. Keeping
 // it runtime-loaded means neither controller images nor builds require it.
@@ -64,6 +74,7 @@ pub(super) struct Machine {
     _connection: Object,
     _library: Library,
     monitor: Monitor,
+    monitor_files: Option<MonitorFiles>,
     agent: Agent,
 }
 
@@ -103,6 +114,14 @@ impl Machine {
         let free = symbol!(lib, c"virDomainFree", Release);
         let agent = symbol!(lib, c"virDomainQemuAgentCommand", Agent);
         let monitor = symbol!(lib, c"virDomainQemuMonitorCommand", Monitor);
+        let monitor_files = lib
+            .get(c"virDomainQemuMonitorCommandWithFiles")
+            .ok()
+            .map(|sym| {
+                // SAFETY: libvirt-qemu.h defines this exact ABI since 8.2.
+                // The handle outlives the machine and its monitor connections.
+                unsafe { std::mem::transmute::<*mut c_void, MonitorFiles>(sym.as_ptr()) }
+            });
         // SAFETY: the fixed URI is NUL-terminated. The process has already
         // changed directory to the verified and locked runtime directory.
         let raw = unsafe { connect(c"qemu+unix:///session?socket=./virtqemud-sock".as_ptr()) };
@@ -120,10 +139,17 @@ impl Machine {
             _library: lib,
             agent,
             monitor,
+            monitor_files,
         })
     }
 
-    fn send(&self, verb: &'static str, args: Option<Value>, guest: bool) -> Result<Value> {
+    fn send(
+        &self,
+        verb: &'static str,
+        args: Option<Value>,
+        guest: bool,
+        file: Option<&File>,
+    ) -> Result<Value> {
         let mut cmd = json!({"execute":verb});
         if let Some(args) = args {
             cmd["arguments"] = args
@@ -135,7 +161,23 @@ impl Machine {
         // SAFETY: the domain and command are live for each synchronous
         // call. The result slot is writable. Flags 0 request JSON replies.
         unsafe {
-            if guest {
+            if let Some(f) = file {
+                let send = self.monitor_files.ok_or(UNSUPPORTED)?;
+                let mut fd = f.as_raw_fd();
+                if send(
+                    domain,
+                    command.as_ptr(),
+                    1,
+                    &mut fd,
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    &mut result,
+                    0,
+                ) != 0
+                {
+                    return Err(error);
+                }
+            } else if guest {
                 result = (self.agent)(domain, command.as_ptr(), 15, 0)
             } else if (self.monitor)(domain, command.as_ptr(), &mut result, 0) != 0 {
                 return Err(error);
@@ -159,9 +201,18 @@ impl Machine {
             .ok_or(error)
     }
     pub(super) fn monitor(&self, operation: &'static str, args: Option<Value>) -> Result<Value> {
-        self.send(operation, args, false)
+        self.send(operation, args, false, None)
     }
     pub(super) fn guest(&self, operation: &'static str, args: Option<Value>) -> Result<Value> {
-        self.send(operation, args, true)
+        self.send(operation, args, true, None)
+    }
+    pub(super) fn pass_file(&self, file: &File, serial: Uuid) -> Result<u64> {
+        let info = self.send(
+            "add-fd",
+            Some(json!({"opaque":format!("gh-storage-{serial}")})),
+            false,
+            Some(file),
+        )?;
+        info["fdset-id"].as_u64().ok_or(FAILED)
     }
 }

@@ -1,7 +1,7 @@
 //! Durable native ownership. A separate Rust supervisor owns each VMM so worker
 //! death neither breaks its console pipes nor suspends absolute expiry.
 pub(crate) mod cgroup;
-mod descriptor;
+use goldenhoop_runtime::descriptor;
 mod driver;
 mod image;
 pub mod installation;

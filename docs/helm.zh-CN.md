@@ -209,6 +209,23 @@ shared:
 
 用独立的临时桌面[验证文件与原生快照](agent-workspaces.zh-CN.md#qemu-disks)。仅支持单一临时 QCOW2 系统盘，基础卷只读。文件上传需要 Windows 内启用 QEMU Guest Agent 文件操作、`guest-exec` 和 `guest-exec-status`。节点只执行固定的临时目录、校验和文件收发操作。使用独立的磁盘复制或桌面联网服务账号时，可通过 `shared.desktopTools.screenshots=true` 启用测试截图，通过 `shared.desktopTools.pauseControl=true` 单独授权暂停和继续运行。仅授予该命名空间下对应子资源的权限。停用前先处理正在使用的桌面，再关闭 Helm 选项和套接字。原生快照无法替代离机备份。
 
+### Windows 项目盘与休眠
+
+更新 API、Worker 和桌面节点工具，确认专用 KVM 节点有 `/usr/bin/qemu-img` 和 `/usr/sbin/mkntfs`，libvirt 支持通过 Unix 套接字传递文件描述符。开启下面的选项前，核对 QEMU 服务账号、注册卷、存储余量和快照预算。使用同一块持久卷的 API 和 Worker 必须能访问节点套接字。先用可丢弃桌面验证。
+
+```yaml
+shared:
+  desktopTools:
+    enabled: true
+    privateDisks: true
+    pauseControl: true
+    screenshots: true
+    snapshotMemoryMiB: 32768
+    uploadMiB: 256
+```
+
+仅为需要收集测试画面的环境启用 `screenshots`。虚拟机在 Kubernetes 完成调度后以暂停状态启动，挂接经过校验的写入层和鼠标设备后才继续运行。每个项目盘独立计费，休眠还预留快照名额和内存对应的磁盘预算。休眠状态和项目盘保存在 QEMU 注册卷。升级 QEMU、KubeVirt 或更换节点前，请先唤醒、备份并正常停止休眠中的桌面。跨架构、跨版本和跨节点恢复没有保证。
+
 <a id="offline-system-disks"></a>
 
 ## Windows 离线系统盘复制

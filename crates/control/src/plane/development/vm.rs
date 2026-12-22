@@ -61,13 +61,26 @@ impl Hub {
     pub(super) fn approved_vm(&self, s: &Settings, admin: bool) -> Result<model::Image, Fault> {
         let provider = self.qemu.as_ref().ok_or_else(missing)?;
         let image = provider.selected(&s.environment, admin).map_err(fault)?;
-        if image.admin_only && (s.prefer_warm || s.machine == s.temporary || !admin) {
+        let extra = s.memory || s.project_mib.is_some();
+        if image.admin_only && (s.prefer_warm || !extra && s.machine == s.temporary || !admin) {
             return Err(Fault(
                 FORBIDDEN,
                 "Assigned disks cannot join a prewarm pool",
             ));
         }
-        if s.memory
+        if extra
+            && (!provider.windows_layers()
+                || image.spec.managed
+                || image.spec.os != model::Guest::Windows
+                || s.machine
+                || s.temporary
+                || s.prefer_warm
+                || s.memory
+                    && (!provider.native_enabled()
+                        || s.project_mib.is_some()
+                        || s.idle_seconds != 0
+                        || s.retention_seconds != 0)
+                || s.project_mib.is_some_and(|m| !(256..2097152).contains(&m)))
             || !s.cpu_millis.is_multiple_of(1000)
             || !s.connections.is_empty()
             || (s.machine
@@ -78,7 +91,7 @@ impl Hub {
                 }) || s.temporary
                     || s.prefer_warm))
             || (!image.spec.managed
-                && (!s.temporary && !s.machine
+                && (!s.temporary && !s.machine && !extra
                     || s.display.is_none()
                     || !s.startup.is_empty()
                     || (s.network != Network::Offline
@@ -130,8 +143,11 @@ impl Unified {
         s: &Settings,
     ) -> Result<model::Image, Fault> {
         let image = hub.approved_vm(s, true)?;
-        if image.admin_only && self.disk_permissions(&image).await?.is_none() {
-            return Err(missing());
+        if image.admin_only {
+            let grant = self.disk_permissions(&image).await?.ok_or_else(missing)?;
+            if !grant.can_use || s.memory && !grant.can_snapshot {
+                return Err(missing());
+            }
         }
         if !image.spec.managed && s.network != Network::Offline {
             self.dev_permit(true, s.network)?;
@@ -155,7 +171,7 @@ impl Unified {
             }
             return s.check(std::slice::from_ref(&s.environment));
         }
-        if s.machine {
+        if s.machine || s.project_mib.is_some() {
             return Err(invalid());
         }
         s.check(&self.dev_envs()?)
@@ -187,6 +203,30 @@ impl Unified {
             spec.resources.cpu_millis = w.settings.cpu_millis;
             spec.resources.memory_bytes = w.settings.memory_mib << 20;
             spec.ttl_seconds = w.settings.ttl_seconds;
+            if w.settings.memory || w.settings.project_mib.is_some() {
+                use goldenhoop_control::qemu::{WindowsReservation, WindowsRetention};
+                let registry = hub.qemu.as_ref().ok_or_else(missing)?;
+                registry
+                    .set_copy_budget(self.store()?.budget().await.map_err(fault)?)
+                    .map_err(fault)?;
+                registry
+                    .reserve_windows(
+                        WindowsReservation {
+                            project: w.id,
+                            actor: w.owner,
+                            lease: w.lease,
+                            mode: if w.settings.memory {
+                                WindowsRetention::Memory
+                            } else {
+                                WindowsRetention::Project
+                            },
+                            size_mib: w.settings.project_mib,
+                        },
+                        &image,
+                        &mut spec,
+                    )
+                    .map_err(fault)?;
+            }
             if w.settings.machine {
                 hub.qemu
                     .as_ref()

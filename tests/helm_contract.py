@@ -140,6 +140,15 @@ def main():
     assert limited[("RoleBinding",actions)]["subjects"]==[{"kind":"ServiceAccount","namespace":"trial-vms","name":"vm-provider"}]
     capture=render(*shared,*option,*tools,"--set","shared.desktopTools.screenshots=true")
     assert capture[("Role",actions)]["rules"]==limited[("Role",actions)]["rules"][:1]
+    disks=["--set","shared.desktopTools.privateDisks=true"]
+    render(*shared,*option,*tools,*disks,valid=False)
+    windows=render(*shared,*option,*tools,*lifecycle,*disks)
+    assert windows[("Role",actions)]==limited[("Role",actions)]
+    for c in windows[changed]["spec"]["template"]["spec"]["containers"]:
+        flags={v["name"]:v.get("value") for v in c.get("env",[]) if v["name"].startswith("GOLDENHOOP_")}
+        assert ("GOLDENHOOP_WINDOWS_LAYERS" in flags)==(c["name"] in ("api","worker"))
+        if "GOLDENHOOP_WINDOWS_LAYERS" in flags:
+            assert flags["GOLDENHOOP_DESKTOP_BOOT"]=="1" and flags["GOLDENHOOP_DESKTOP_TOOLS"]=="kvm-test:4096:256"
     alternate = render(*shared, "--set-string", "shared.nodeAddress=10.1.2.4")
     checksum = "checksum/gateway"
     assert alternate["Deployment", "trial-gh"]["spec"]["template"]["metadata"]["annotations"][checksum] != (

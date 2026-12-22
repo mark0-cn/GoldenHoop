@@ -27,10 +27,12 @@ fn send_once(socket: RawFd, file: RawFd) -> io::Result<()> {
         iov_len: 1,
     };
     let mut control = [0usize; 8];
+    // SAFETY: A zero-filled msghdr is a valid empty message. All pointers are initialized before use.
     let mut message: libc::msghdr = unsafe { mem::zeroed() };
     message.msg_iov = &mut vector;
     message.msg_iovlen = 1;
     message.msg_control = control.as_mut_ptr().cast();
+    // SAFETY: CMSG_SPACE only computes the required size for this bounded descriptor count.
     message.msg_controllen = unsafe { libc::CMSG_SPACE(mem::size_of::<RawFd>() as u32) } as _;
     // SAFETY: the aligned control array has room for this header and one FD;
     // the borrowed source descriptor remains live throughout sendmsg.
@@ -54,26 +56,32 @@ fn send_once(socket: RawFd, file: RawFd) -> io::Result<()> {
     }
 }
 
-fn receive_once(socket: RawFd) -> io::Result<File> {
+/// Receive a single file on a blocking local socket. Reject extra,
+/// truncated or missing descriptors and close every received handle.
+pub fn receive_blocking(socket: &impl AsRawFd) -> io::Result<File> {
+    loop {
+        match take(socket.as_raw_fd(), 0) {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            result => return result,
+        }
+    }
+}
+fn take(socket: RawFd, flags: libc::c_int) -> io::Result<File> {
     let mut byte = 0u8;
     let mut vector = libc::iovec {
         iov_base: (&mut byte as *mut u8).cast(),
         iov_len: 1,
     };
     let mut control = [0usize; 8];
+    // SAFETY: A zero-filled msghdr is a valid empty message. All pointers are initialized before use.
     let mut message: libc::msghdr = unsafe { mem::zeroed() };
     message.msg_iov = &mut vector;
     message.msg_iovlen = 1;
     message.msg_control = control.as_mut_ptr().cast();
     message.msg_controllen = mem::size_of_val(&control) as _;
     // MSG_CMSG_CLOEXEC installs received descriptors atomically with CLOEXEC.
-    let count = unsafe {
-        libc::recvmsg(
-            socket,
-            &mut message,
-            libc::MSG_DONTWAIT | libc::MSG_CMSG_CLOEXEC,
-        )
-    };
+    // SAFETY: The vector and aligned control buffer stay live and writable through recvmsg.
+    let count = unsafe { libc::recvmsg(socket, &mut message, flags | libc::MSG_CMSG_CLOEXEC) };
     if count < 0 {
         return Err(io::Error::last_os_error());
     }
@@ -83,19 +91,23 @@ fn receive_once(socket: RawFd) -> io::Result<File> {
     // Even on truncation or a bad tag, adopt and drop every FD delivered by the
     // kernel. Linux closes SCM_RIGHTS entries that did not fit the control area.
     let end = control.as_ptr() as usize + returned_length.min(mem::size_of_val(&control));
+    // SAFETY: The message refers to the live aligned receive buffer.
     let mut header = unsafe { libc::CMSG_FIRSTHDR(&message) };
     while !header.is_null() {
         let start = header as usize;
+        // SAFETY: This only requests the platform header size.
         let minimum = unsafe { libc::CMSG_LEN(0) } as usize;
         if start < control.as_ptr() as usize || start.checked_add(minimum).is_none_or(|n| n > end) {
             malformed = true;
             break;
         }
+        // SAFETY: The preceding range check covered the entire header.
         let size = length(unsafe { (*header).cmsg_len })?;
         if size < minimum || start.checked_add(size).is_none_or(|n| n > end) {
             malformed = true;
             break;
         }
+        // SAFETY: The entire control record lies in the validated receive region.
         let accepted = unsafe {
             (*header).cmsg_level == libc::SOL_SOCKET && (*header).cmsg_type == libc::SCM_RIGHTS
         };
@@ -114,12 +126,14 @@ fn receive_once(socket: RawFd) -> io::Result<File> {
                 if descriptor < 0 {
                     malformed = true;
                 } else {
+                    // SAFETY: Each nonnegative SCM_RIGHTS entry is owned by this process exactly once.
                     files.push(unsafe { OwnedFd::from_raw_fd(descriptor) });
                 }
             }
         } else {
             malformed = true;
         }
+        // SAFETY: The current header and message lengths were validated against the control buffer.
         header = unsafe { libc::CMSG_NXTHDR(&message, header) };
     }
     if count == 0 {
@@ -139,7 +153,8 @@ fn receive_once(socket: RawFd) -> io::Result<File> {
     Ok(File::from(files.pop().expect("one received descriptor")))
 }
 
-pub(super) async fn send(stream: &UnixStream, file: &File) -> io::Result<()> {
+/// Pass one authorized file after the authenticated peer has acknowledged the request.
+pub async fn send(stream: &UnixStream, file: &File) -> io::Result<()> {
     loop {
         match stream
             .async_io(Interest::WRITABLE, || {
@@ -152,10 +167,13 @@ pub(super) async fn send(stream: &UnixStream, file: &File) -> io::Result<()> {
         }
     }
 }
-pub(super) async fn receive(stream: &UnixStream) -> io::Result<File> {
+/// Receive one close-on-exec file. All surplus rights are closed on error.
+pub async fn receive(stream: &UnixStream) -> io::Result<File> {
     loop {
         match stream
-            .async_io(Interest::READABLE, || receive_once(stream.as_raw_fd()))
+            .async_io(Interest::READABLE, || {
+                take(stream.as_raw_fd(), libc::MSG_DONTWAIT)
+            })
             .await
         {
             Err(error) if error.kind() == io::ErrorKind::Interrupted => (),

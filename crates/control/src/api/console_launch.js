@@ -251,6 +251,12 @@ export async function launchForm(ctx,preset="develop",initial={}){
   const canKeep=o=>o?.disk_tasks&&o?.can_snapshot;
   if(options.some(o=>o.machine||canKeep(o)))persistence.input.add(retain);
   const filesChoice=persistence.input.querySelector('[value="files"]');
+  const projectSize=select("独立项目盘容量",["4","8","16","32","64","128","256","512"].map(n=>[String(Number(n)*1024),n+" GiB"]));
+  projectSize.input.value="16384";
+  const projectNote=element("small","在 Windows 的「计算机」中找 GH-Projects 盘，将项目和依赖放在里面。容量按需占用，停止时会清空系统盘上的更改。");
+  projectNote.id="project-disk-"+crypto.randomUUID();
+  projectSize.input.setAttribute("aria-describedby",projectNote.id);
+  projectSize.label.append(projectNote);
   const network=select("联网方式",[["offline","离线"],["allowlist","默认白名单"],["public","开放公网（受控代理）"]]);
   const netTip=element("small");
   const netId="launch-network-"+crypto.randomUUID();
@@ -320,7 +326,7 @@ export async function launchForm(ctx,preset="develop",initial={}){
   const details=group("wb-stack launch-options",source,
     groupFields("环境",name.label,env.label),environmentNote,
     group("display-option",desktop.label,size.label),displayHelp,
-    groupFields("保存与网络",persistence.label,network.label),netTip,domainsText.label,variables,compute,advanced);
+    groupFields("保存与网络",persistence.label,network.label),netTip,domainsText.label,projectSize.label,variables,compute,advanced);
   const attachment=ctx.flow?.launchFiles();
   if(attachment)details.insertBefore(attachment.node,advanced);
   const summary=group("wb-stack preview-plan");
@@ -342,7 +348,7 @@ export async function launchForm(ctx,preset="develop",initial={}){
   const chart=group("launch-body",details,group("launch-summary",summary));
   form.append(shortcuts,chart,error,actions);
   function matchDefaults(){
-    const item=picked(),native=persistence.input.value==="memory";
+    const item=picked(),native=!item?.qemu&&persistence.input.value==="memory";
     if(item?.qemu&&item.boot_defaults)return;
     const offer=native?catalog.desktop_capacity:item?.capacity;
     if(!offer?.fresh)return;
@@ -358,7 +364,7 @@ export async function launchForm(ctx,preset="develop",initial={}){
   function choose(choice) {
     selected=choice;
     const native=choice==="desktop",temporary=choice==="temporary";
-    if(native&&!options.some(x=>x.hibernate)){
+    if(native&&!options.some(x=>x.hibernate&&!x.qemu)){
       selected="develop";notice("当前服务没有可休眠的桌面。请先核对 KVM 节点状态。",true);return;
     }
     for(const b of shortcuts.querySelectorAll("button"))b.setAttribute("aria-pressed",String(b.dataset.preset===choice));
@@ -379,16 +385,18 @@ export async function launchForm(ctx,preset="develop",initial={}){
     const item=picked(),vm=!!item?.qemu,viewer=vm&&!item.managed;
     retain.disabled=retain.hidden=!item?.machine&&!canKeep(item);
     retain.textContent=canKeep(item)?(item.admin_only?"配置草稿 · 可保存为新版本":"保留工作盘 · 可打快照"):"保留整机磁盘（不保留内存）";
-    filesChoice.disabled=viewer;
-    if((retain.disabled&&persistence.input.value==="machine")||(viewer&&persistence.input.value==="files")){
+    filesChoice.disabled=viewer&&!item.project_disk;
+    filesChoice.textContent=viewer?"保留项目盘（重置系统盘）":"保留项目文件和依赖缓存";
+    if((retain.disabled&&persistence.input.value==="machine")||(filesChoice.disabled&&persistence.input.value==="files")){
       persistence.input.value=viewer?"temporary":"files";
     }
-    if(vm&&persistence.input.value==="memory")persistence.input.value="temporary";
+    if(!item?.hibernate&&persistence.input.value==="memory")persistence.input.value=viewer?"temporary":"files";
+    projectSize.label.hidden=projectSize.input.disabled=!viewer||!item.project_disk||persistence.input.value!=="files";
     if(viewer)desktop.input.checked=true;
     if(vm){project.kind.value="empty";project.update()}
     source.hidden=vm;variables.hidden=advanced.hidden=viewer;
     if(services.node)services.node.hidden=vm;
-    const native=persistence.input.value==="memory";
+    const native=!vm&&persistence.input.value==="memory";
     if(previousMemory!==native){
       cpu.input.value=native?"1":"2";
       memory.input.value=native?"0.5":"2";
@@ -405,7 +413,7 @@ export async function launchForm(ctx,preset="develop",initial={}){
     publicWeb.hidden=publicWeb.disabled=catalog.can_public===false;
     if(network.input.disabled||(publicWeb.disabled&&network.input.value==="public"))network.input.value="offline";
     size.label.hidden=vm||!desktop.input.checked;
-    displayHelp.textContent=viewer?"可先连接桌面查看开机过程。没有客体服务时，系统是否已启动需要在桌面中确认。":vm?"客体服务响应后才可使用终端。桌面分辨率由虚拟机管理。":native?"可以休眠并恢复已打开的程序。":item?.desktop?
+    displayHelp.textContent=viewer?"Windows 通过图形桌面操作。系统启动后可以拖入文件或从项目中选择。":vm?"客体服务响应后才可使用终端。桌面分辨率由虚拟机管理。":native?"可以休眠并恢复已打开的程序。":item?.desktop?
       "桌面在当前环境中运行，共用相同的文件和资源。":"该环境尚无配套桌面镜像。需要桌面时请选择支持的环境或图形桌面预设。";
     const tools=recipes.find(([k])=>k===item?.name)?.[1]||"Shell · 常用命令";
     environmentNote.textContent=vm?[item.os==="windows"?"Windows":"Linux","QEMU",item.admin_only?"仅管理员":item.assigned?(item.can_snapshot?"已授权使用和快照":"已授权临时使用"):viewer?"仅桌面":"支持 Guest Agent"].join(" · "):native?"Linux · XFCE":tools;
@@ -450,11 +458,11 @@ export async function launchForm(ctx,preset="develop",initial={}){
     const mode=persistence.input.value;
     const available=quota?.available;
     const copying=canKeep(item)&&mode==="machine";
-    const message=copying?"系统会先复制一份独立工作盘。准备完成后，请在沙箱列表启动。关机后可以"+(item.admin_only?"保存为新版本或创建快照。":"创建个人快照。"):mode==="machine"?"停止后保留独立的系统盘，继续占用存储。请在关机前保存已打开的文件。":vm&&mode==="files"?"保存项目目录。系统盘的其他更改在释放后丢弃。":vm?"终止或到期会删除本机的改动，不影响基础盘或其他人的桌面。":native?"到期前请主动休眠，或设置空闲休眠。":mode==="files"?
+    const message=copying?"系统会先复制一份独立工作盘。准备完成后，请在沙箱列表启动。关机后可以"+(item.admin_only?"保存为新版本或创建快照。":"创建个人快照。"):mode==="machine"?"停止后保留独立的系统盘，继续占用存储。请在关机前保存已打开的文件。":viewer&&mode==="memory"?"到期前点击「休眠」保存系统盘和运行中的程序，释放 CPU 和内存。唤醒后继续使用。":viewer&&mode==="files"?"保留 "+projectSize.input.selectedOptions[0].text+" 项目盘。桌面文件请移到 GH-Projects 盘。":vm&&mode==="files"?"保存项目目录。系统盘的其他更改在释放后丢弃。":vm?"终止或到期会删除本机的改动，不影响基础盘或其他人的桌面。":native?"到期前请主动休眠，或设置空闲休眠。":mode==="files"?
       "保存并停止会保留项目和缓存。到期前请保存，未保存的更改会丢失。":"停止或到期后，临时文件将被删除。";
     replicas.label.hidden=replicas.input.disabled=copying||project.kind.value!=="empty";
     const quantity=replicas.input.disabled?1:Math.max(1,replicas.input.valueAsNumber||1);
-    warm.label.hidden=warm.input.disabled=item?.admin_only||item?.assigned||mode==="machine"||(viewer&&net!=="offline")||!catalog.prewarm||native&&(idle.input.value!=="0"||retention.input.value!=="0");
+    warm.label.hidden=warm.input.disabled=item?.admin_only||item?.assigned||mode==="machine"||(viewer&&(net!=="offline"||mode!=="temporary"))||!catalog.prewarm||native&&(idle.input.value!=="0"||retention.input.value!=="0");
     const pool=warm.input.checked&&!warm.input.disabled;
     const eachCPU=cpu.input.valueAsNumber*1000,eachRam=memory.input.valueAsNumber*1024;
     const bounds=[
@@ -471,7 +479,7 @@ export async function launchForm(ctx,preset="develop",initial={}){
       maxAge<120?"策略不允许在此环境启动新实例。":
       eachCPU>cpuMax*1000||eachRam>memMax*1024?"超出单台上限，请展开「资源与有效期」调整。":
       !space.label.hidden&&mount>bound.workspace_mib?"工作目录超过策略上限，请降低内存或联系管理员。":
-      mode==="files"&&(bound.versions===0||bound.revision_mib===0)?"当前策略已停用版本保存，请选择临时使用或联系管理员。":
+      mode==="files"&&!viewer&&(bound.versions===0||bound.revision_mib===0)?"当前策略已停用版本保存，请选择临时使用或联系管理员。":
       copying&&(maximum===0||remain.workspaces===0)?"工作盘数量或存储余量不足，请检查资源策略。":
       !copying&&!pool&&quantity>maximum?"受"+bounds[0][1]+"限制，请减少数量或调整规格。":
       !native&&!item?.ready?"此开发环境暂时不可用。":native&&!item?.hibernate?"此环境不支持内存休眠。":"";
@@ -496,7 +504,7 @@ export async function launchForm(ctx,preset="develop",initial={}){
     env.input.value=initial.environment;
     if(initial.desktop&&picked().desktop)desktop.input.checked=true;
     if(initial.persistence==="memory"&&picked()?.hibernate){persistence.input.value="memory";update();}
-    if(picked()?.qemu){update();applyVmDefaults();}
+    if(picked()?.qemu){if(!picked().managed&&!initial.persistence)persistence.input.value="temporary";update();applyVmDefaults();}
     if(initial.persistence&&initial.persistence!=="memory")persistence.input.value=initial.persistence;
     if(initial.memory_mib)memory.input.value=String(initial.memory_mib/1024);
     if(initial.cpu_millis)cpu.input.value=String(initial.cpu_millis/1000);
@@ -507,7 +515,11 @@ export async function launchForm(ctx,preset="develop",initial={}){
     if(initial.network&&catalog.can_network)network.input.value=initial.network;
     if(initial.resolution)size.input.value=initial.resolution;
     if(initial.working_directory)cwd.input.value=initial.working_directory;
-    if(initial.workspace_mib)setSpace(memory.input.valueAsNumber*1024,initial.workspace_mib);
+    if(initial.workspace_mib&&picked()?.project_disk){
+      const v=String(initial.workspace_mib);
+      if(![...projectSize.input.options].some(o=>o.value===v))projectSize.input.add(new Option(v+" MiB",v));
+      projectSize.input.value=v;
+    }else if(initial.workspace_mib)setSpace(memory.input.valueAsNumber*1024,initial.workspace_mib);
     for(const [f,seconds] of [[idle,initial.idle_seconds],[retention,initial.retention_seconds]]){
       if(seconds){
         if(![...f.input.options].some(o=>o.value===String(seconds)))f.input.add(new Option(seconds+" 秒",String(seconds)));
@@ -526,6 +538,7 @@ export async function launchForm(ctx,preset="develop",initial={}){
   env.input.addEventListener("change",()=>{
     if(!picked()?.hibernate&&persistence.input.value==="memory")persistence.input.value="files";
     if(picked()?.qemu){
+      if(!picked().managed)persistence.input.value="temporary";
       desktop.input.checked=true;
       update();
       applyVmDefaults();
@@ -546,7 +559,7 @@ export async function launchForm(ctx,preset="develop",initial={}){
     try{
       const vm=picked()?.qemu,viewer=vm&&!picked().managed;
       const input=vm?null:project.value();
-      const native=persistence.input.value==="memory";
+      const native=!vm&&persistence.input.value==="memory";
       check(!input||!native,"导入开发项目请选「保留项目文件和依赖缓存」。");
       check(!input||!startup.input.value,"导入完成后请在沙箱里设置启动命令，避免在文件到齐前执行。");
       if(input?.kind==="git"){
@@ -563,6 +576,7 @@ export async function launchForm(ctx,preset="develop",initial={}){
       if(spec.desktop&&!vm)spec.resolution=size.input.value;
       if(native){spec.idle_seconds=Number(idle.input.value);spec.retention_seconds=Number(retention.input.value)}
       if(!space.label.hidden&&space.input.value!=="auto")spec.workspace_mib=Number(space.input.value);
+      if(!projectSize.input.disabled)spec.workspace_mib=Number(projectSize.input.value);
       if(warm.input.checked&&!warm.input.disabled)spec.prefer_warm=true;
       if(attachment){
         const storage=attachment.value(picked(),spec.persistence);

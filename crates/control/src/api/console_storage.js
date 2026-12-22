@@ -235,6 +235,13 @@ export async function storageView(ctx,api){
   if(writable)box.append(drop);
   box.append(info,batch,area);render();
   const out=[head,box];
+  const volumes=api.filter(inventory.rows).filter(r=>r.work?.vm?.project_mib);
+  if(volumes.length){
+    const rows=volumes.map(r=>[api.name(r),formatSize(r.work.vm.project_mib*2**20),r.state==="running"?"已挂载":"已保留",
+      !r.unassigned&&ctx.can("execute")&&r.state==="running"?button("进入桌面",()=>ctx.go(r.id,"desktop")):!r.unassigned&&r.state==="stopped"&&ctx.can("execute")&&ctx.can("write")?button("启动桌面",()=>ctx.act(r,"open")):"—"]);
+    out.push(group("flow-stack",element("h2","Windows 项目盘"),element("small","项目盘跟随各自的沙箱。进入 Windows 后打开 GH-Projects 盘，删除沙箱也会删除该盘。"),
+      table(["沙箱","项目盘容量","状态","操作"],rows)));
+  }
   if(active.length&&writable&&api.home.execute){
     const entries=active.map(r=>[api.name(r),r.viewer?"Windows 公共桌面":"工作目录",
       button("收发文件",()=>api.filesFor(r,"send","",false,id))]);

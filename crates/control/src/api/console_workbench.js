@@ -114,7 +114,8 @@ export function workspaceUI(source){
       const w={...info,id:b.id,sandbox:b.sandbox_id,ready:state==="running"};
       const job=diskTasks.find(t=>t.project===b.id&&pendingCopy(t));
       const brokenDisk=b.generation===0&&b.persistence==="machine"&&diskTasks.some(t=>t.project===b.id&&t.phase==="failed");
-      rows.push({id:b.id,name:b.name,environment:b.environment,mode:b.persistence,job,brokenDisk,unassigned:info.vm?.can_use===false,
+      const name=info.vm?.title&&b.name==="qemu-"+(info.vm.version_id||"").replaceAll("-","")+"-"+short(b.id)?info.vm.title+" · "+short(b.id):b.name;
+      rows.push({id:b.id,name,environment:b.environment,mode:b.persistence,job,brokenDisk,unassigned:info.vm?.can_use===false||b.persistence==="memory"&&info.vm?.restricted&&!info.vm.can_snapshot,
         state,desktop,box,work:w,binding:b,graphical:b.desktop,vm:!!info.vm,viewer:info.vm?.managed===false,
         expires:box?.expires_at||info.expires_at,resources:box?.resources,network:info.settings.network});
     }
@@ -148,7 +149,7 @@ export function workspaceUI(source){
   async function recovery(){
     const {rows:all,diskTasks}=await inventory();
     const rows=ctx.flow?ctx.flow.filter(all):all;
-    const targets=new Map(rows.filter(r=>r.mode==="memory"&&r.desktop).map(r=>[r.desktop.workspace_id,r]));
+    const targets=new Map(rows.filter(r=>r.mode==="memory"&&r.desktop&&!r.vm).map(r=>[r.desktop.workspace_id,r]));
     const workspaces=[...targets.values()].map(r=>({...r.desktop,name:r.name,logical:r.id}));
     async function action(workspace,verb){
       const row=targets.get(workspace.workspace_id);
@@ -166,13 +167,14 @@ export function workspaceUI(source){
   const taskName={restart:"请求重启",open:"启动",save:"保存版本",close:"保存并停止",abandon:"放弃修改",terminate:"终止",hibernate:"休眠",resume:"唤醒",discard:"删除休眠快照",delete:"永久删除",display:"启用桌面"};
   async function act(r,action){
     const before=location.hash;
-    const label=action==="close"&&r.mode==="machine"?"停止并保留磁盘":taskName[action]||action;
+    const label=action==="close"&&r.work?.vm?.project_mib?"停止并保留项目盘":action==="close"&&r.mode==="machine"?"停止并保留磁盘":taskName[action]||action;
+    if(action==="close"&&r.work?.vm?.project_mib&&!await confirmAction("只保留 GH-Projects 盘里的文件。请先把桌面和系统盘中需要保留的文件放到项目盘，并保存正在编辑的文件。","停止并保留项目盘"))return;
     if(action==="close"&&r.mode==="machine"&&!await confirmAction("请先保存文件，尽量在 Windows 中正常关机。控制台停止会断开桌面连接，未保存的内容可能丢失。","停止并保留磁盘"))return;
     if(action==="restart"&&!await confirmAction("重启会中断桌面和正在运行的程序，请先保存文件。","重启虚拟机"))return;
     const destructive=["abandon","terminate","discard","delete"].includes(action);
     if(destructive){
-      const desc={abandon:"将丢弃最近一次保存后的所有修改。",terminate:"当前程序和临时文件会被清除。",discard:"已保存的程序状态和窗口无法恢复。",delete:r.mode==="machine"?"此桌面和当前工作盘将被永久删除。已保存的模板版本和个人快照继续保留。":"此沙箱和全部保存版本将被永久删除。"}[action];
-      const retained=r.mode==="memory"&&["terminate","delete"].includes(action)&&r.desktop?.generation>1?
+      const desc={abandon:"将丢弃最近一次保存后的所有修改。",terminate:"当前程序和临时文件会被清除。",discard:"已保存的程序状态和窗口无法恢复。",delete:r.work?.vm?.project_mib?"项目盘和盘中所有文件将被永久删除。已另存到项目空间的版本仍会保留。":r.mode==="machine"?"此桌面和当前工作盘将被永久删除。已保存的模板版本和个人快照继续保留。":"此沙箱和全部保存版本将被永久删除。"}[action];
+      const retained=!r.vm&&r.mode==="memory"&&["terminate","delete"].includes(action)&&r.desktop?.generation>1?
         " 已用过的快照会单独保留，可在「存储 → 快照管理」清理。":"";
       const points=r.mode==="temporary"&&r.work?.vm?.desktop_tools?" 此实例的原生快照和上传的文件也会一起删除。":"";
       if(!await confirmAction(r.name+" · "+desc+retained+points,label))return;
@@ -189,6 +191,7 @@ export function workspaceUI(source){
     const run=async()=>{
       const result=await operations.run(label+"「"+r.name+"」",async()=>{
         let state=await request(url+"/lifecycle",{method:"POST",body:data,key:ctx.key(),signal:AbortSignal.timeout(r.vm?735000:410000)});
+        if(r.vm&&action==="discard")return null;
         if(["resume","hibernate","discard"].includes(action)){
           const goal={resume:"running",hibernate:"hibernated",discard:"discarded"}[action];
           state=await until(async()=>{
@@ -258,14 +261,15 @@ export function workspaceUI(source){
         if(admin())add("保存为新版本",()=>saveDisk(ctx,r,"save_version"),"primary");
         add("创建个人快照",()=>saveDisk(ctx,r,"snapshot"));
       }
-      if(eligible()&&r.mode!=="memory"){
+      if(eligible()&&(r.mode!=="memory"||r.vm)){
         if(!r.unassigned&&r.vm&&live)add("重启虚拟机",()=>act(r,"restart"));
         if(r.mode==="machine"&&live)add("停止并保留磁盘",()=>act(r,"close"));
-        if(!live&&!r.work.sandbox&&r.mode==="files")add("资源与启动设置",async()=>(await devTools()).settings(r.work));
-        if(r.mode==="files")add("保存记录",()=>versions(r.work));
-        if(live&&r.mode==="files")add("保存版本",()=>act(r,"save"));
+        if(!live&&!r.viewer&&!r.work.sandbox&&r.mode==="files")add("资源与启动设置",async()=>(await devTools()).settings(r.work));
+        if(!r.viewer&&r.mode==="files")add("保存记录",()=>versions(r.work));
+        if(live&&r.viewer&&r.mode==="files")add("停止并保留项目盘",()=>act(r,"close"));
+        if(live&&!r.viewer&&r.mode==="files")add("保存版本",()=>act(r,"save"));
         if(live&&!r.vm&&r.environment!=="base")add("扩大工作目录",async()=>(await devTools()).expand(r.work));
-        if(!r.unassigned&&can("network")&&(r.network==="allowlist"||r.work.vm?.desktop_web&&(live||r.mode==="machine")&&!r.job))
+        if(!r.unassigned&&can("network")&&(r.network==="allowlist"||r.work.vm?.desktop_web&&(live||r.mode==="machine"||r.work.vm.project_mib)&&!r.job))
           add("联网管理",async()=>(await devTools()).manageNetwork(r.work));
         if(live&&!r.graphical&&ctx.health.shared_control)add("启用桌面",async()=>{
           const catalog=await request("v1/sandboxes/catalog");
@@ -276,15 +280,15 @@ export function workspaceUI(source){
     }
     if(!r.viewer&&can("execute")&&["running","stopped","hibernated"].includes(r.state))add("连接 Agent",()=>connect(r));
     if(can("write")&&grant()&&!r.job){
-    if(r.binding&&(!r.work.sandbox||retired.has(r.state)))add("永久删除",()=>act(r,"delete"),"danger");
-    else if(r.state==="hibernated")add("删除休眠快照",()=>act(r,"discard"),"danger");
-    else if(r.mode==="files"&&r.work?.sandbox)add("放弃未保存更改",()=>act(r,"abandon"),"danger");
-    else if(r.mode!=="machine"&&r.box?.cleanup!=="complete"&&(r.box||r.unassigned&&r.binding?.sandbox_id)&&!r.project&&!transient.has(r.state))add("终止并删除",()=>act(r,"terminate"),"danger");
+    if(r.state==="hibernated")add("删除休眠快照",()=>act(r,"discard"),"danger");
+    else if(r.binding&&(!r.work.sandbox||retired.has(r.state)))add("永久删除",()=>act(r,"delete"),"danger");
+    else if(r.mode==="files"&&r.work?.sandbox&&!r.viewer)add("放弃未保存更改",()=>act(r,"abandon"),"danger");
+    else if(r.mode!=="machine"&&!r.work?.vm?.project_mib&&r.box?.cleanup!=="complete"&&(r.box||r.unassigned&&r.binding?.sandbox_id)&&!r.project&&!transient.has(r.state))add("终止并删除",()=>act(r,"terminate"),"danger");
     }
     const info=group("wb-stack",
       group("row",element("strong",environmentNames[r.environment]||r.environment),vmSignals(r,true)||badge(r.state)),
       element("small",storageNames[r.mode]+(r.expires?" · 到期 "+date(r.expires):"")),
-      r.viewer?element("small",r.unassigned?"此版本已停止授权，可以清理自己的桌面。":r.mode==="machine"?"使用独立工作盘。先进入桌面完成设置，关机后即可保存。":"临时桌面在释放时丢弃改动。"):
+      r.viewer?element("small",r.unassigned?"此版本已停止授权，可以清理自己的桌面。":r.mode==="files"?"GH-Projects 盘单独保留，停止时会重置 Windows。":r.mode==="memory"?"休眠会保存内存和系统盘，唤醒后继续工作。":r.mode==="machine"?"使用独立工作盘。先进入桌面完成设置，关机后即可保存。":"临时桌面在释放时丢弃改动。"):
       r.work?element("small","默认目录 "+r.work.settings.working_directory+" · "+(netNames[r.network]||"离线")):null);
     const ids=fold("标识与调度",element("code","沙箱 ID "+r.id),ctx.copyButton("复制沙箱 ID",r.id),
       ...(r.box?[element("code","运行实例 "+r.box.id),ctx.copyButton("复制运行 ID",r.box.id),
@@ -334,7 +338,7 @@ export function workspaceUI(source){
     const alive=r.box&&r.box.cleanup!=="complete";
     const allocation=alive&&r.resources?r.resources.cpu_millis/1000+" 核 · "+bytes(r.resources.memory_bytes):
       r.state==="hibernated"?"已保存运行状态":r.work?.version?"项目版本 "+r.work.version:"未占用计算资源";
-    return [identity,group("wb-title",element("span",storageNames[r.mode]),element("small",allocation)),state,
+    return [identity,group("wb-title",element("span",r.work?.vm?.project_mib?"项目盘 "+bytes(r.work.vm.project_mib*2**20):storageNames[r.mode]),element("small",allocation)),state,
       group("wb-title",element("span",r.network?netNames[r.network]:"按环境策略"),element("small",alive?"到期 "+date(r.expires):r.work?.saved_at?date(r.work.saved_at):"—")),quick(r)];
   }
 
@@ -453,7 +457,7 @@ export function workspaceUI(source){
   async function archives(){
     const {rows:all,used,archiveLimit,archiveRemaining,archiveMax,history,diskTasks}=await inventory();
     const rows=ctx.flow?ctx.flow.filter(all):all;
-    const managed=rows.filter(r=>r.mode==="files");
+    const managed=rows.filter(r=>r.mode==="files"&&!r.viewer);
     const items=managed.map(r=>[r.name,r.work.version?"版本 "+r.work.version:"未保存",date(r.work.saved_at),badge(r.state),
       group("actions",button("历史版本",()=>versions(r.work)),
         button(r.state==="running"?"打开项目":"启动沙箱",()=>r.state==="running"?go(r.id):act(r,"open")))]);

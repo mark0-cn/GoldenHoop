@@ -10,6 +10,8 @@ pub(super) struct Node {
     name: String,
     pub(super) budget: u64,
     upload: u64,
+    pub(super) boot: bool,
+    pub(super) layers: bool,
 }
 impl Node {
     pub(super) fn configured() -> Result<Option<Self>> {
@@ -34,6 +36,8 @@ impl Node {
             name,
             budget: budget.into(),
             upload: u64::from(upload) << 20,
+            boot: std::env::var("GOLDENHOOP_DESKTOP_BOOT").as_deref() == Ok("1"),
+            layers: std::env::var("GOLDENHOOP_WINDOWS_LAYERS").as_deref() == Ok("1"),
         }))
     }
 }
@@ -87,9 +91,28 @@ pub struct Upload {
 pub enum Request {
     Inspect,
     ListFiles,
+    ConfigurePointer,
+    Mount {
+        slot: Slot,
+        bytes: u64,
+        initialize: bool,
+        serial: Uuid,
+    },
+    Sleep {
+        op: Operation,
+        point: Uuid,
+    },
     Upload(Upload),
-    Export { name: String },
+    Export {
+        name: String,
+    },
     Snapshot(Action),
+}
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Slot {
+    System,
+    Project,
 }
 #[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -137,6 +160,8 @@ pub struct View {
 #[serde(tag = "result", rename_all = "snake_case")]
 pub enum Reply {
     Status(View),
+    Prepared,
+    Descriptor,
     Files {
         names: Vec<String>,
     },
@@ -265,6 +290,51 @@ impl Registry {
     /// True when a private desktop node was configured for this registry.
     pub fn desktop_enabled(&self) -> bool {
         self.cluster.config.desktop.is_some()
+    }
+    pub fn windows_layers(&self) -> bool {
+        cfg!(target_os = "linux")
+            && self
+                .cluster
+                .config
+                .desktop
+                .as_ref()
+                .is_some_and(|n| n.boot && n.layers)
+    }
+    pub(in crate::qemu) fn windows_boot(&self) -> Option<&str> {
+        self.cluster
+            .config
+            .desktop
+            .as_ref()
+            .filter(|n| n.boot)
+            .map(|n| n.name.as_str())
+    }
+    /// Hand over only the file selected under the registry lock. Wait for
+    /// the node to verify both the virtual device and its backing chain.
+    #[cfg(target_os = "linux")]
+    pub(in crate::qemu) async fn mount_layer(
+        &self,
+        target: Target,
+        request: Request,
+        file: &std::fs::File,
+    ) -> Result<()> {
+        let mut s = self.connect(&Message { target, request }).await?;
+        match response(&mut s).await? {
+            Reply::Descriptor => goldenhoop_runtime::descriptor::send(&s, file)
+                .await
+                .map_err(|_| node_error())?,
+            Reply::Prepared => return Ok(()),
+            _ => return Err(unavailable("Desktop node rejected a private disk")),
+        }
+        match response(&mut s).await? {
+            Reply::Prepared => Ok(()),
+            Reply::Failure { reason } if reason == "capacity" => Err(ApiError::new(
+                ErrorCode::QuotaExceeded,
+                "Insufficient desktop node space",
+            )),
+            _ => Err(unavailable(
+                "Desktop node could not attach a verified private disk",
+            )),
+        }
     }
     /// Check configuration only. The live launcher still validates the disk.
     pub fn native_enabled(&self) -> bool {
@@ -453,6 +523,8 @@ mod tests {
             name: "node".into(),
             budget: 4096,
             upload: 1 << 20,
+            boot: false,
+            layers: false,
         });
         let t = Target {
             installation: cfg.installation,
@@ -470,6 +542,138 @@ mod tests {
         (dir, r, t)
     }
 
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn windows_layer_is_exclusive_and_charged_until_deleted() {
+        use super::super::{
+            WindowsReservation as Order, WindowsRetention as Keep, driver::Hardware, layers,
+        };
+        let (dir, mut r, target) = fixture();
+        let node = Arc::make_mut(&mut r.cluster.config)
+            .desktop
+            .as_mut()
+            .unwrap();
+        node.layers = true;
+        node.boot = true;
+        let [id, actor, project, lease] = std::array::from_fn(|_| Uuid::new_v4());
+        let mut image = r
+            .begin(
+                id,
+                Import {
+                    name: "Windows QA".into(),
+                    format: Format::Raw,
+                    os: Guest::Windows,
+                    firmware: Firmware::Bios,
+                    bus: Bus::Sata,
+                    managed: false,
+                    bytes: 1024,
+                    sha256: None,
+                },
+            )
+            .unwrap();
+        image.phase = goldenhoop_protocol::qemu::Phase::Review;
+        image.virtual_bytes = Some(GIB);
+        image.sha256 = Some("a".repeat(64));
+        image.admin_only = true;
+        let mut s = goldenhoop_protocol::CreateSandbox::new(CONSOLE, image.reference().unwrap());
+        s.metadata.insert(ADMIN_TRIAL.into(), project.to_string());
+        let req = Order {
+            actor,
+            project,
+            lease,
+            mode: Keep::Project,
+            size_mib: Some(1024),
+        };
+        r.reserve_windows(req, &image, &mut s).unwrap();
+        r.reserve_windows(req, &image, &mut s).unwrap();
+        let claim = layers::claim(&s).unwrap().unwrap();
+        let d = r.bind_lease(claim, target.sandbox, &image, &s).unwrap();
+        assert!(r.bind_lease(claim, Uuid::new_v4(), &image, &s).is_err());
+        assert!(r.delete_windows(project, actor).is_err());
+        assert!(
+            r.reserve_windows(
+                Order {
+                    actor: Uuid::new_v4(),
+                    ..req
+                },
+                &image,
+                &mut s
+            )
+            .is_err()
+        );
+        assert!(
+            r.reserve_windows(
+                Order {
+                    lease: Uuid::new_v4(),
+                    ..req
+                },
+                &image,
+                &mut s
+            )
+            .is_err()
+        );
+        let mut plan = r.cluster.plan(
+            "gh-run-test",
+            target.sandbox,
+            Uuid::new_v4(),
+            Hardware {
+                image: &image,
+                source: "approved",
+                writable: false,
+                cpu: 2,
+                mib: 2048,
+            },
+        );
+        let boot = layers::Boot::plan(&r, &image, &s).unwrap().unwrap();
+        boot.configure(&r, Some(&d), &mut plan).unwrap();
+        assert_eq!(plan["spec"]["startStrategy"], "Paused");
+        assert_eq!(
+            plan["spec"]["volumes"][1]["emptyDisk"]["capacity"],
+            "1024Mi"
+        );
+        let mut changed = plan.clone();
+        changed["spec"]["volumes"][1]["emptyDisk"]["capacity"] = json!("1Gi");
+        super::super::driver::validate_plan(&plan, &changed).unwrap();
+        changed["spec"]["volumes"][1]["emptyDisk"]["capacity"] = json!("2Gi");
+        assert!(super::super::driver::validate_plan(&plan, &changed).is_err());
+        let mut caps = Budget::default();
+        caps.document
+            .policy
+            .users
+            .entry(actor)
+            .or_default()
+            .insert(Metric::WorkingDisks, 1);
+        r.set_copy_budget(caps).unwrap();
+        assert_eq!(
+            r.reserve_windows(
+                Order {
+                    project: Uuid::new_v4(),
+                    ..req
+                },
+                &image,
+                &mut s
+            )
+            .unwrap_err()
+            .code,
+            ErrorCode::QuotaExceeded
+        );
+        r.retire_layer(claim, target.sandbox).unwrap();
+        assert_eq!(r.disk_usage().unwrap()["global"]["disk_mib"], 1024);
+        assert!(r.delete_windows(project, Uuid::new_v4()).is_err());
+        r.reserve_windows(
+            Order {
+                lease: Uuid::new_v4(),
+                ..req
+            },
+            &image,
+            &mut s,
+        )
+        .unwrap();
+        assert!(r.bind_lease(claim, target.sandbox, &image, &s).is_err());
+        r.delete_windows(project, actor).unwrap();
+        assert_eq!(r.disk_usage().unwrap()["global"]["disk_mib"], 0);
+        assert!(!dir.path().join(format!("volume-{project}.json")).exists());
+    }
     #[test]
     fn native_storage_follows_the_run_and_respects_shared_caps() {
         let (_dir, r, t) = fixture();

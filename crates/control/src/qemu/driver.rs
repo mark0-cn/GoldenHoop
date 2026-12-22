@@ -32,6 +32,8 @@ struct Binding {
     profile: String,
     vmi: Option<Uuid>,
     disk: Option<(Uuid, Uuid)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    windows: Option<layers::Boot>,
     #[serde(default)]
     provisioned: bool,
     #[serde(default)]
@@ -139,6 +141,27 @@ pub(super) fn validate_plan(plan: &Value, actual: &Value) -> Result<()> {
     let volumes = &s["volumes"];
     let devices = &s["domain"]["devices"];
     let before = &expected["volumes"][0];
+    let count = expected["volumes"].as_array().map_or(0, Vec::len);
+    if s["startStrategy"] != expected["startStrategy"]
+        || !(1..=2).contains(&count)
+        || (expected["startStrategy"] == "Paused"
+            && s["nodeSelector"]["kubernetes.io/hostname"]
+                != expected["nodeSelector"]["kubernetes.io/hostname"])
+        || (expected["domain"]["firmware"]["uuid"].is_string()
+            && s["domain"]["firmware"]["uuid"] != expected["domain"]["firmware"]["uuid"])
+        || count == 2
+            && (volumes[1]["name"] != "project"
+                || !volumes[1]["emptyDisk"].is_object()
+                || devices["disks"][1]["name"] != "project"
+                || devices["disks"][1]["disk"]["bus"] != "sata"
+                || devices["disks"][1]["serial"]
+                    != expected["domain"]["devices"]["disks"][1]["serial"]
+                || !volumes[1]["persistentVolumeClaim"].is_null()
+                || !project_bytes(&volumes[1])
+                    .is_some_and(|n| Some(n) == project_bytes(&expected["volumes"][1])))
+    {
+        return Err(conflict("Admission changed the Windows boot configuration"));
+    }
     let disk = &volumes[0];
     let key = if before["ephemeral"].is_null() {
         "persistentVolumeClaim"
@@ -149,13 +172,14 @@ pub(super) fn validate_plan(plan: &Value, actual: &Value) -> Result<()> {
         || (expected["domain"]["devices"]["inputs"].is_array()
             && devices["inputs"] != expected["domain"]["devices"]["inputs"])
         || !web::admitted(plan, actual)
-        || volumes.as_array().is_none_or(|a| a.len() != 1)
+        || volumes.as_array().is_none_or(|a| a.len() != count)
         || disk["name"] != "system"
         || (key == "ephemeral"
             && (!disk["persistentVolumeClaim"].is_null()
                 || disk["ephemeral"]["persistentVolumeClaim"]["readOnly"] == false))
         || (key == "persistentVolumeClaim" && !disk["ephemeral"].is_null())
-        || devices["disks"].as_array().is_none_or(|a| a.len() != 1)
+        || devices["disks"].as_array().is_none_or(|a| a.len() != count)
+        || devices["disks"][0]["name"] != "system"
         || devices["disks"][0]["disk"]["bus"]
             != expected["domain"]["devices"]["disks"][0]["disk"]["bus"]
         || s["domain"]["cpu"]["cores"] != expected["domain"]["cpu"]["cores"]
@@ -171,6 +195,15 @@ pub(super) fn validate_plan(plan: &Value, actual: &Value) -> Result<()> {
     Ok(())
 }
 
+fn project_bytes(v: &Value) -> Option<u64> {
+    let q = v["emptyDisk"]["capacity"].as_str()?;
+    for (suffix, factor) in [("Gi", GIB), ("Mi", 1 << 20), ("Ki", 1024), ("", 1)] {
+        if let Some(n) = q.strip_suffix(suffix) {
+            return n.parse::<u64>().ok()?.checked_mul(factor);
+        }
+    }
+    None
+}
 impl Registry {
     /// Count per-image private overlays from the same durable receipts that
     /// drive recovery. This includes in-progress launches, not allocated bytes.
@@ -359,6 +392,26 @@ fn name(id: Uuid) -> String {
     format!("gh-run-{id}")
 }
 impl Driver {
+    async fn boot_windows(&self, h: &RuntimeHandle) -> Result<()> {
+        let r = &self.registry;
+        let path = r.binding_path(h.sandbox_id);
+        let _lock = lock(&path.with_extension("lock"))?;
+        let mut b = self.binding(h)?;
+        if b.released {
+            return Err(missing());
+        }
+        let mut boot = b.windows.clone().ok_or_else(missing)?;
+        if boot.ready {
+            return Ok(());
+        }
+        let t = r.desktop_target(h).await?;
+        boot.initialize(r, t).await?;
+        b.windows = Some(boot.clone());
+        atomic(&path, &b)?;
+        boot.start(r, t).await?;
+        b.windows = Some(boot);
+        atomic(&path, &b)
+    }
     pub(crate) fn copies(&self) -> Option<&Registry> {
         (!self.managed && self.registry.copies_enabled()).then_some(&self.registry)
     }
@@ -407,6 +460,12 @@ impl Driver {
         let review = r.metadata.contains_key(ADMIN_TRIAL);
         let online = r.metadata.get(WEB_WORKSPACE);
         let image = self.registry.selected(env, review)?;
+        let volume = layers::claim(r)?;
+        if volume.is_some()
+            && (!self.registry.windows_layers() || self.managed || image.spec.os != Guest::Windows)
+        {
+            return Err(invalid("Windows private disks unavailable"));
+        }
         if let Some(owner) = online {
             let workspace = owner
                 .parse::<Uuid>()
@@ -428,6 +487,7 @@ impl Driver {
                 && (r.metadata.len()
                     != 1 + usize::from(r.metadata.contains_key(DISK))
                         + usize::from(online.is_some())
+                        + usize::from(volume.is_some())
                     || r.metadata[ADMIN_TRIAL].parse::<Uuid>().is_err()
                     || r.metadata.get(DISK).is_some_and(|token| {
                         token
@@ -454,6 +514,7 @@ impl Driver {
                     && k != DISK
                     && k != ADMIN_TRIAL
                     && k != WEB_WORKSPACE
+                    && k != WINDOWS_LAYER
             })
         {
             return Err(invalid(
@@ -465,6 +526,7 @@ impl Driver {
     pub fn warm(&self, r: &CreateSandbox) -> Result<()> {
         self.validate(r)?;
         if r.metadata.contains_key(DISK)
+            || r.metadata.contains_key(WINDOWS_LAYER)
             || r.metadata.contains_key(ADMIN_TRIAL)
             || r.metadata.contains_key(WEB_WORKSPACE)
         {
@@ -574,6 +636,7 @@ impl RuntimeDriver for Driver {
         } else {
             let b = Binding {
                 id,
+                windows: layers::Boot::plan(store, &image, r)?,
                 web_workspace,
                 intent: Uuid::new_v4(),
                 image: r.image.clone(),
@@ -609,6 +672,8 @@ impl RuntimeDriver for Driver {
             b
         };
         if b.id != id
+            || b.windows.as_ref().and_then(|v| v.claim) != layers::claim(r)?
+            || s.metadata.get(WINDOWS_LAYER) != r.metadata.get(WINDOWS_LAYER)
             || b.image != s.image
             || b.profile != s.profile
             || b.released
@@ -646,6 +711,13 @@ impl RuntimeDriver for Driver {
                 c.config.web.as_ref().ok_or_else(missing)?,
                 address,
             );
+        }
+        if let Some(boot) = &b.windows {
+            let volume = boot
+                .claim
+                .map(|c| store.bind_lease(c, id, &image, r))
+                .transpose()?;
+            boot.configure(store, volume.as_ref(), &mut plan)?;
         }
         if b.provisioned {
             let v = c
@@ -687,6 +759,9 @@ impl RuntimeDriver for Driver {
                             MachineStatus::Starting,
                             GuestStatus::Unverified,
                         )?;
+                        ObservedState::Starting
+                    } else if b.windows.as_ref().is_some_and(|w| !w.ready) {
+                        self.boot_windows(h).await?;
                         ObservedState::Starting
                     } else {
                         let acknowledged = self.managed
@@ -730,6 +805,9 @@ impl RuntimeDriver for Driver {
             .cluster
             .remove(VMI, &name(b.id), b.id, b.intent, b.vmi)
             .await?;
+        if let Some(boot) = &b.windows {
+            boot.retire(store, b.id)?
+        }
         if let Some((project, lease)) = b.disk {
             let p = store.disk_path(project);
             let _l = lock(&p.with_extension("lock"))?;

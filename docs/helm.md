@@ -242,6 +242,23 @@ shared:
 
 [Verify uploads and native snapshots](agent-workspaces.md#qemu-disks) in a disposable desktop. The guest needs a single ephemeral QCOW2 system disk over a read-only base for native snapshots. Uploads need the Windows QEMU Guest Agent file commands, `guest-exec` and `guest-exec-status`. The node uses fixed operations for staging and directory listing. With a dedicated disk copy or VM web provider, set `shared.desktopTools.screenshots=true` for optional test captures. Set `shared.desktopTools.pauseControl=true` only when the provider needs to pause and resume a VM. The Role grants these subresources in that namespace only. Finish active work before disabling the Helm option and stopping the socket. Keep separate off-host backups.
 
+### Windows project disks and hibernation
+
+Upgrade the API, worker and desktop node together. The dedicated KVM node needs `/usr/bin/qemu-img`, `/usr/sbin/mkntfs` and libvirt file descriptor passing on Unix sockets. Check the QEMU service account, disk headroom and native snapshot budget. Mount the same registry PVC and node socket for both the API and worker. Test with a disposable guest first.
+
+```yaml
+shared:
+  desktopTools:
+    enabled: true
+    privateDisks: true
+    pauseControl: true
+    screenshots: true
+    snapshotMemoryMiB: 32768
+    uploadMiB: 256
+```
+
+Enable `screenshots` only for opt-in test captures. The Kubernetes-scheduled VMI starts paused and runs only after its layers and pointer are verified. A project volume consumes a private disk reservation. Hibernation also reserves a snapshot slot and disk space corresponding to guest RAM. The registry PVC holds these volumes and states. Wake, back up and close suspended desktops before changing the node or upgrading KubeVirt or QEMU. Cross-version, cross-architecture and cross-node resume are not guaranteed.
+
 <a id="offline-system-disks"></a>
 
 ## Offline Windows disk copies

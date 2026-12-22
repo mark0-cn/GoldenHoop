@@ -76,6 +76,16 @@ impl Registry {
     fn write_charges(&self, book: &Book) -> Result<()> {
         atomic(&self.root().join("native-points.json"), book)
     }
+    pub(super) fn reserved_memory(&self) -> Result<u64> {
+        let native = self
+            .charges()?
+            .values()
+            .fold(0u64, |n, v| n.saturating_add(v.mib()));
+        Ok(self
+            .retained_layers()?
+            .iter()
+            .fold(native, |n, d| n.saturating_add(d.ram_mib)))
+    }
     pub(super) fn include_native(&self, l: &mut Ledger) -> Result<()> {
         for v in self.charges()?.values() {
             v.apply(&mut l.global);
@@ -97,7 +107,7 @@ impl Registry {
         let _guard = lock(&self.root().join("registry.lock"))?;
         self.match_desktop(t)?;
         let mut book = self.charges()?;
-        let used = book.values().fold(0u64, |n, v| n.saturating_add(v.mib()));
+        let used = self.reserved_memory()?;
         let entry = book.entry(t.sandbox).or_insert_with(|| Charge {
             actor,
             image,

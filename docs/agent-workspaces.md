@@ -267,10 +267,25 @@ In **System management → Images**, choose **Administrator review** for a verif
 | Use | Snapshots | Member access |
 | --- | --- | --- |
 | Off | Off | Cannot launch the template or connect |
-| On | Off | Temporary desktops and existing personal working disks. Network access requires a separate permission. Cannot create working disks or take or restore snapshots |
-| On | On | Can also take native snapshots of temporary desktops or keep a working disk and take personal disk snapshots after shutdown |
+| On | Off | Temporary desktops, private project disks and existing personal working disks. Network access follows the account policy. Cannot create working disks or take or restore snapshots |
+| On | On | Can also hibernate a desktop, take native snapshots of temporary desktops or keep a working disk and take personal disk snapshots after shutdown |
 
 Revoking use also revokes snapshots. Access changes affect the selected version only. The viewer disconnects on the next authorization check. Existing disks and snapshots remain. Personal snapshots cannot be distributed directly to other accounts. API keys, agents and warm pools cannot use restricted versions on behalf of an account.
+
+### Choose what to retain when Windows stops
+
+Choose the Windows template, then select the stop behavior. The available choices depend on the node and your permission on that image version.
+
+| Goal | Choice | Result |
+| --- | --- | --- |
+| Run a one-time installation test | Temporary data | Stopping or expiring the desktop removes this run and its native snapshots |
+| Keep code, dependencies and test data | Project disk | Save the files on **GH-Projects**. Opening the sandbox again attaches the same data disk and starts with a fresh Windows system disk |
+| Continue using open programs | Hibernate | Select **Hibernate** before expiry. Wait for the hibernated state, then wake it from Sandboxes or Storage → Snapshots |
+| Keep installed applications | Working disk or configuration draft | Shut down normally and restart with the retained system disk |
+
+The private NTFS data disk defaults to 16 GiB and uses sparse allocation. Windows assigns the drive letter. Deleting the sandbox also deletes its data disk. Copy important files to project storage first. Desktop transfers use the public desktop on the system disk.
+
+Hibernation requires snapshot access. It saves RAM, disk and device state before releasing compute. Shutting down inside Windows or letting the instance expire does not request hibernation. Waking needs the same image version, a compatible node and sufficient compute quota. Network connections may need to reconnect.
 
 ### Send files to Windows
 

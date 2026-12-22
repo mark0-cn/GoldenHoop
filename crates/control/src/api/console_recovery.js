@@ -53,8 +53,15 @@ export function recoveryCenter(ctx,targets,core,items){
   const points=taskList(ctx,ctx.flow?.filtered?diskTasks.filter(t=>rows.some(r=>r.id===t.project)):diskTasks,"points",rows);
   disks.append(points||element("small","还没有个人磁盘快照。"));
   const other=section("休眠与系统恢复点","查看可唤醒的桌面、可克隆的系统快照和已用恢复点。项目文件的历史版本在「项目归档」中。");
+  const suspended=rows.filter(r=>r.vm&&r.mode==="memory"&&r.state==="hibernated");
+  for(const row of suspended){
+    const actions=group("actions");
+    if(targets.rights.launch&&!row.unassigned)actions.append(ctx.button("唤醒",()=>ctx.act(row,"resume"),"primary"));
+    if(targets.rights.write)actions.append(ctx.button("删除休眠快照",()=>ctx.act(row,"discard"),"danger"));
+    other.append(group("row",group("wb-title",element("strong",row.name),element("small","Windows · "+date(row.work.saved_at)+" · 已释放计算资源")),actions));
+  }
   if(items.length||targets.workspaces.length||core[0]?.querySelector("button"))other.append(...core);
-  else other.append(element("small","当前没有其他恢复点。"));
+  else if(!suspended.length)other.append(element("small","当前没有其他恢复点。"));
   view.append(native,disks,other);
   return [view];
 }
