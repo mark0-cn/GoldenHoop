@@ -79,7 +79,8 @@ impl Hub {
                 && (!s.temporary && !s.machine
                     || s.display.is_none()
                     || !s.startup.is_empty()
-                    || s.network != Network::Offline
+                    || (s.network != Network::Offline
+                        && (!provider.web_configured() || s.prefer_warm))
                     || !s.variables.is_empty()
                     || !s.template_variables.is_empty()))
         {
@@ -130,6 +131,15 @@ impl Unified {
         if image.admin_only && self.disk_permissions(&image).await?.is_none() {
             return Err(missing());
         }
+        if !image.spec.managed && s.network != Network::Offline {
+            self.dev_permit(true, s.network)?;
+            if !hub.guest_web_ready().await {
+                return Err(Fault(
+                    UNAVAILABLE,
+                    "Desktop web gateway or isolation policy unavailable",
+                ));
+            }
+        }
         Ok(image)
     }
     pub(super) async fn check_environment(&self, hub: &Hub, s: &Settings) -> Result<(), Fault> {
@@ -167,6 +177,10 @@ impl Unified {
             if image.admin_only {
                 spec.metadata
                     .insert(model::ADMIN_TRIAL.into(), w.id.to_string());
+            }
+            if !image.spec.managed && w.settings.network != Network::Offline {
+                spec.metadata
+                    .insert(model::WEB_WORKSPACE.into(), w.id.to_string());
             }
             spec.resources.cpu_millis = w.settings.cpu_millis;
             spec.resources.memory_bytes = w.settings.memory_mib << 20;

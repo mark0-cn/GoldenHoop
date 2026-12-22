@@ -30,6 +30,7 @@ pub(super) fn isolated() -> (tempfile::TempDir, Registry) {
         max_staging_gib: Some(32),
         clone_storage: true,
         copy_image: None,
+        web: None,
         object_storage: None,
     };
     config.validate(config.installation).unwrap();
@@ -198,6 +199,10 @@ fn private_review_cannot_enter_the_public_catalog_or_warm_pool() {
     req.metadata
         .insert(ADMIN_TRIAL.into(), Uuid::new_v4().to_string());
     driver.validate(&req).unwrap();
+    req.metadata
+        .insert(WEB_WORKSPACE.into(), req.metadata[ADMIN_TRIAL].clone());
+    assert!(driver.validate(&req).is_err());
+    req.metadata.remove(WEB_WORKSPACE);
     assert!(driver.warm(&req).is_err());
     row.image.spec.managed = true;
     r.write(&row).unwrap();

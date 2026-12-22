@@ -334,7 +334,7 @@ export async function imageManager(ctx){
     if(im.phase==="uploading")actions.append(button("继续上传",()=>upload(ctx,data,im)));
     if(im.phase==="failed")actions.append(button("重试验证",()=>op("verify",null,null,"已重新提交校验")));
     if(["review","retired"].includes(im.phase)&&!im.spec.managed&&!im.admin_only)
-      actions.append(button("仅管理员试用",()=>op("admin-review","允许管理员创建离线临时桌面。其他成员和 API 密钥均不可使用，原始上传分片将释放。","开启试用","已开启管理员试用"),"primary"));
+      actions.append(button("仅管理员试用",()=>op("admin-review","允许管理员创建临时桌面。默认离线，申请时可查看可用的联网方式。其他成员和 API 密钥均不可使用，原始上传分片将释放。","开启试用","已开启管理员试用"),"primary"));
     if(["review","retired"].includes(im.phase)&&!im.admin_only&&!version)
       actions.append(button("向全部成员发布",()=>op("publish","所有有创建权限的成员均可使用。若只授权给部分用户，请先选择「仅管理员试用」。请确认已清除个人数据、密钥和自动登录信息，且已处理机器身份。","确认全部发布","模板已发布")));
     if(im.phase==="retired"){

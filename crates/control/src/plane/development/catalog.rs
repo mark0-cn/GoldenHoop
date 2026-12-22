@@ -17,6 +17,7 @@ pub(crate) struct Hub {
     pub(super) copies: Semaphore,
     pub(super) relays: Mutex<std::collections::HashMap<Uuid, tokio::sync::watch::Sender<()>>>,
     pub(super) connections: Arc<Semaphore>,
+    pub(super) guest_web: std::sync::OnceLock<Ipv4Addr>,
     pub(super) policies: Mutex<std::collections::HashMap<Uuid, Arc<super::policy::Policy>>>,
     pub(super) floor: Arc<goldenhoop_egress::ProtectedDestinations>,
     pub(super) defaults: tokio::sync::watch::Sender<Arc<super::policy::Sources>>,
@@ -106,6 +107,7 @@ impl Hub {
             defaults: tokio::sync::watch::channel(Arc::new(super::policy::Sources::default())).0,
             defaults_lock: tokio::sync::Mutex::new(()),
             connections: Arc::new(Semaphore::new(64)),
+            guest_web: Default::default(),
             floor: Arc::new(floor),
         })
     }

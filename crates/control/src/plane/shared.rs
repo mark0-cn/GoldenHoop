@@ -203,6 +203,7 @@ pub(crate) async fn router(
         live: None,
     });
     development::reconcile_disks(&config).await?;
+    development::start_vm_web(&config).await?;
     let limit = Arc::new(Semaphore::new(256));
     Ok(downloads.fallback(move |req: Request<Body>| {
         let (group, api, config, limit) =
@@ -1346,6 +1347,19 @@ mod tests {
         );
         r.metadata
             .insert(qemu::DISK.into(), format!("{project}/{lease}"));
+        // The workbench recorded an offline desktop. An injected web
+        // marker cannot change that authorization in a raw allocation.
+        r.metadata
+            .insert(qemu::WEB_WORKSPACE.into(), project.to_string());
+        assert_eq!(
+            store
+                .admit_sandbox(&profile, &r, &key)
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::Forbidden
+        );
+        r.metadata.remove(qemu::WEB_WORKSPACE);
         let sid = store
             .admit_sandbox(&profile, &r, &key)
             .await

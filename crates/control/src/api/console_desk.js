@@ -281,7 +281,8 @@ export function sandboxDesk(ctx,current,preferred){
   if(port)preview=previews(ctx,r,port);
   const extra=group("actions",editor?toggle:null);
   if(r.environment==="vscode"&&r.work)extra.append(button("打开 VS Code",async()=>(await ctx.devTools()).editor(r.work)));
-  if(r.work&&r.network==="allowlist"&&can("network"))extra.append(button("联网管理",async()=>(await ctx.devTools()).manageNetwork(r.work)));
+  if(r.work&&!r.unassigned&&(r.network==="allowlist"||r.work.vm?.desktop_web)&&can("network"))
+    extra.append(button("联网管理",async()=>(await ctx.devTools()).manageNetwork(r.work)));
   right.append(group("row desk-tabs",tabs.tabs,extra));
   for(const [k,v] of panes){tabs.bind(k,v);v.hidden=k!==activeTab;right.append(v)}
   if(editor){editor.append(files.editor);ui.append(files.side)}else ui.classList.add("no-files");

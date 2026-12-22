@@ -185,6 +185,22 @@ goldenhoop qemu inspect ./system.qcow2
 
 Inspection reads the local file and reports the format, length, virtual capacity and SHA-256 digest. It sends no network requests. A separate boot test is required. Match the original firmware and disk controller. Use VirtIO only if the guest already contains the corresponding driver.
 
+### Choose connectivity for a display-only desktop
+
+Choose a network mode when launching an eligible template, starting a trial desktop or preparing a configuration draft. Offline remains the default. The selection applies to this workspace and leaves the base image and other users' workspaces unchanged.
+
+| Network mode | Desktop access |
+| --- | --- |
+| Offline | A new VM has no network interface. The web console can still display and control it. |
+| Default allowlist | HTTPS to approved public domains. Add exact names on creation or review blocked domains and edit the list under **Network settings**. |
+| Public web | HTTPS to public domains plus single HTTP GET and HEAD requests. Check the image for sensitive data and automatic sign-ins first. |
+
+Use **Network settings** to change a connected desktop's mode. Switching to offline closes gateway streams but retains the interface. A desktop launched offline has no NIC. Start a new temporary desktop, or stop a retained working disk and set its next boot mode.
+
+Leave IPv4 and DNS on automatic. No browser proxy setup is required. Open `http://network.goldenhoop.test/` to check the private gateway without contacting an external site, then visit an approved site. The guest DNS server returns the internal gateway address. The gateway checks TLS SNI or the HTTP Host header. Direct IP connections, private destinations, other ports, external DNS and QUIC are unsupported. Use an SNI-capable browser.
+
+Requires [desktop web access](helm.md#vm-web), enforced isolation and the network permission. Import checks and disk copies remain offline. Managed guest commands continue to use the existing proxy.
+
 ### Set boot defaults for an image version
 
 Administrators can set default CPU and memory in **Images → Boot defaults**. Start a trial desktop and verify that the operating system actually loads. The display can connect while Windows is in recovery. For example, some 32-bit Windows images fail to start with 4 GiB. Try two cores and 2 GiB first.
@@ -212,7 +228,7 @@ In **System management → Images**, choose **Administrator review** for a verif
 | Use | Snapshots | Member access |
 | --- | --- | --- |
 | Off | Off | Cannot launch the template or connect |
-| On | Off | Temporary offline desktops and existing personal working disks. Cannot create working disks or take or restore snapshots |
+| On | Off | Temporary desktops and existing personal working disks. Network access requires a separate permission. Cannot create working disks or take or restore snapshots |
 | On | On | Can also prepare a private working disk and take or restore personal snapshots after shutdown |
 
 Revoking use also revokes snapshots. Access changes affect the selected version only. The viewer disconnects on the next authorization check. Existing disks and snapshots remain. Personal snapshots cannot be distributed directly to other accounts. API keys, agents and warm pools cannot use restricted versions on behalf of an account.

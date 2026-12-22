@@ -189,6 +189,26 @@ Run `goldenhoop backup create --quiesced --config "$PLAN"` after stopping all wr
 The batch schema upgrade is forward-only for the old binaries. Take a database backup before first start. If rollback is necessary, quiesce all writers and restore the matching database, deployment and disk receipts together. Never replay old Kubernetes object UIDs onto new disks.
 
 <a id="offline-system-disks"></a>
+<a name="vm-web"></a>
+
+## Optional web access for display-only desktops
+
+Use a dedicated KubeVirt namespace with an IPv4 CNI that enforces both directions of NetworkPolicy, including traffic to node addresses. Verify denial of direct traffic with a disposable Pod before enabling this feature. Do not enable it on a cluster with permissive overlapping policies, a source NAT between guest Pods and the gateway, or an untrusted namespace administrator.
+
+```yaml
+shared:
+  enabled: true
+  registryClaim: qemu-registry
+  vmWeb:
+    enabled: true
+    namespace: goldenhoop-qemu
+    providerAccount: goldenhoop-qemu
+```
+
+Use the actual namespace and provider account from your QEMU configuration. These settings can inherit the matching values from `shared.diskCopy`. The chart adds an internal IPv4 Service, denies launcher ingress, and limits opted-in launchers to the control Pod's dedicated DNS and web ports. The provider can read this Service and list policies in the guest namespace. The shared API checks the Service and egress rules on startup. The worker checks again before attaching an e1000 NIC with [KubeVirt masquerade](https://kubevirt.io/user-guide/network/interfaces_and_networks/#masquerade). A missing check blocks the online launch.
+
+Verify offline, denied, allowed and revoked access from a disposable desktop before opening access to users. Keep isolation in place for the entire VM lifetime. Drain online guests before disabling the feature or rolling back the chart. See the [desktop guide](agent-workspaces.md#qemu-disks).
+
 ## Offline Windows disk copies
 
 This optional feature needs the single-writer shared control deployment, the existing QEMU registry, a dedicated provider namespace, filesystem PVCs, enforced NetworkPolicy and Kubernetes validating admission policies. Leave it disabled on other installations. Merge the following keys into the existing values. Match the provider namespace, its service account and the installation UUID exactly.

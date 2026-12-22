@@ -263,7 +263,8 @@ export function workspaceUI(source){
         if(r.mode==="files")add("保存记录",()=>versions(r.work));
         if(live&&r.mode==="files")add("保存版本",()=>act(r,"save"));
         if(live&&!r.vm&&r.environment!=="base")add("扩大工作目录",async()=>(await devTools()).expand(r.work));
-        if(r.network==="allowlist"&&can("network"))add("联网管理",async()=>(await devTools()).manageNetwork(r.work));
+        if(!r.unassigned&&can("network")&&(r.network==="allowlist"||r.work.vm?.desktop_web&&(live||r.mode==="machine")&&!r.job))
+          add("联网管理",async()=>(await devTools()).manageNetwork(r.work));
         if(live&&!r.graphical&&ctx.health.shared_control)add("启用桌面",async()=>{
           const catalog=await request("v1/sandboxes/catalog");
           check(catalog.environments.find(x=>x.name===r.environment)?.desktop,"当前镜像没有桌面服务。请选择带桌面的模板。");
@@ -496,10 +497,14 @@ export function workspaceUI(source){
       const title=opt.title||environmentNames[opt.name]||opt.name;
       const use=button("使用模板",()=>launch("develop",{environment:opt.name,desktop:!!opt.qemu}),"primary");
       use.disabled=!catalog.can_create||!opt.ready;
+      const web=opt.qemu&&!opt.managed;
+      const audience=opt.admin_only?"仅管理员":opt.assigned?(opt.can_snapshot&&opt.disk_tasks?"已授权 · 可打快照":"已授权"):"仅桌面";
+      const access=!opt.ready?"运行环境暂不可用":web?audience+(opt.desktop_web&&catalog.can_network?" · 联网可选":" · 仅离线"):
+        opt.desktop?"终端 · 桌面":"终端";
       gallery.append(group("box wb-template",
         group("wb-identity",labelFor(opt.name),element("h3",title)),
         opt.qemu?group("image-meta",element("strong",versionText(opt)),element("small",(opt.os==="windows"?"Windows":"Linux")+" · QEMU · ID "+short(opt.version_id||opt.name.slice(5)))):element("p",recipes.find(([key])=>key===opt.name)?.[1]||"Shell · 常用命令"),
-        group("row",element("small",!opt.ready?"运行环境暂不可用":opt.admin_only?"管理员 · 离线桌面":opt.assigned?(opt.can_snapshot&&opt.disk_tasks?"已授权 · 可打快照":"已授权 · 临时桌面"):opt.qemu&&!opt.managed?"仅桌面":opt.desktop?"终端 · 桌面":"终端"),use)));
+        group("row",element("small",access),use)));
     }
     if(catalog.environments.some(opt=>opt.hibernate)){
       const use=button("使用模板",()=>launch("desktop"),"primary");

@@ -156,6 +156,26 @@ system_disks:
 批量创建涉及数据库结构升级。首次启动前先备份数据库。需要返回旧程序时，先停写，再一起恢复对应版本的数据库、服务配置和盘登记记录。禁止把历史 Kubernetes 对象 UID 直接套用到新卷上。
 
 <a id="offline-system-disks"></a>
+<a name="vm-web"></a>
+
+## 为仅桌面镜像启用网页访问
+
+使用专用 KubeVirt 命名空间。IPv4 网络插件必须实际执行双向 NetworkPolicy，并能阻止访问宿主节点。启用前用一次性 Pod 验证直连会被拒绝。如果有放宽隔离的其他策略、到网关途中会改写源 Pod 地址，或命名空间管理权限交给了不可信用户，请保持关闭。
+
+```yaml
+shared:
+  enabled: true
+  registryClaim: qemu-registry
+  vmWeb:
+    enabled: true
+    namespace: goldenhoop-qemu
+    providerAccount: goldenhoop-qemu
+```
+
+使用实际的 QEMU 命名空间和服务账号。已配置 `shared.diskCopy` 时可沿用其中的同名字段。图表新增内部 IPv4 服务，禁止外部主动连接虚拟机，限制联网桌面只能连接控制 Pod 的专用 DNS 和网页端口。服务账号只增加查询该服务和列出虚拟机命名空间网络策略的权限。统一 API 启动时核对服务和隔离策略，Worker 接入 [KubeVirt 网卡](https://kubevirt.io/user-guide/network/interfaces_and_networks/#masquerade)前再次核对。核对失败时拒绝联网申请。
+
+请用临时桌面验证离线、拦截、放行及撤销，再向用户提供服务。整个运行期间均需保留隔离策略。关闭功能或回退图表前先停止已联网的虚拟机。操作方法见[桌面使用说明](agent-workspaces.zh-CN.md#qemu-disks)。
+
 ## Windows 离线系统盘复制
 
 这是统一控制面单副本部署的可选能力，默认关闭。需要先配置 QEMU 专用命名空间和登记卷，使用文件系统类型的 PVC，并启用网络策略与 Kubernetes 准入策略。将下列字段合并到原有配置，按实际情况填写命名空间、服务账号、安装 ID 和登记卷名称。

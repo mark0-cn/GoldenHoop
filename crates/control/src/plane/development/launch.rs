@@ -203,6 +203,8 @@ impl Unified {
                 "hibernate":name=="base" && desktop.is_some(),"online_resize": name!="base" && member.scheduled && command.is_some()})
         }).collect::<Vec<_>>();
         if let Some(registry) = &hub.qemu {
+            let web =
+                self.dev_permit(true, Network::Allowlist).is_ok() && hub.guest_web_ready().await;
             for (image, boot_defaults) in registry
                 .list_with_boot_defaults()
                 .map_err(vm::fault)?
@@ -226,8 +228,9 @@ impl Unified {
                 };
                 options.push(json!({"name":env,"boot_defaults":boot_defaults,"capacity":offer(&env,ready(image.profile())),"disk_capacity":disk,"title":image.spec.name,"os":image.spec.os,
                     "profile":image.profile(),"version_id":image.id,"image_version":image.image_version,"image":image.reference().map_err(vm::fault)?,"qemu":true,"managed":managed,
+                    "desktop_web":web && !managed,
                     "ready":ready(image.profile()).is_some(),"desktop":true,"hibernate":false,"online_resize":false,
-                    "admin_only":image.admin_only && self.caller.is_none(),"assigned":image.admin_only && self.caller.is_some(),"disk_tasks":image.admin_only && registry.copies_enabled() && image.spec.os==goldenhoop_protocol::qemu::Guest::Windows,"can_snapshot":rights.is_some_and(|g|g.can_snapshot),"machine":!image.admin_only && registry.clones_enabled(),"virtual_bytes":image.virtual_bytes,"temporary_disk":"copy_on_write","commands":managed,"files":managed,"network":managed}));
+                    "admin_only":image.admin_only && self.caller.is_none(),"assigned":image.admin_only && self.caller.is_some(),"disk_tasks":image.admin_only && registry.copies_enabled() && image.spec.os==goldenhoop_protocol::qemu::Guest::Windows,"can_snapshot":rights.is_some_and(|g|g.can_snapshot),"machine":!image.admin_only && registry.clones_enabled(),"virtual_bytes":image.virtual_bytes,"temporary_disk":"copy_on_write","commands":managed,"files":managed,"network":managed||web}));
             }
         }
         Ok(Json(json!({"environments":options,"can_create":self.dev_permit(true,Network::Offline).is_ok(),
@@ -645,6 +648,7 @@ impl Unified {
                         let vm=if let Some(image)=goldenhoop_protocol::qemu::version(&w.settings.environment).and_then(|_|hub.qemu.as_ref()?.version_info(&w.settings.environment).ok()){
                             let rights=if image.admin_only {self.disk_permissions(&image).await?}else{None};
                             Some(json!({"title":image.spec.name,"os":image.spec.os,"managed":image.spec.managed,"restricted":image.admin_only,
+                                "desktop_web":!image.spec.managed && hub.guest_web.get().is_some() && self.dev_permit(true,Network::Allowlist).is_ok(),
                                 "can_use":image.selectable(rights.is_some()),"can_snapshot":rights.is_some_and(|r|r.can_snapshot),
                                 "version_id":image.id,"image_version":image.image_version}))
                         }else{None};

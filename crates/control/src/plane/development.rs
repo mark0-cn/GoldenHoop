@@ -21,6 +21,8 @@ mod resize;
 mod settings;
 mod versions;
 mod vm;
+mod vm_web;
+pub(in crate::plane) use vm_web::start_vm_web;
 mod warm;
 pub(crate) use catalog::Hub;
 use catalog::MAX_ARCHIVE;
@@ -370,7 +372,13 @@ impl Unified {
         }
         if rest[1..] == ["allowlist"] {
             self.dev_permit(true, Network::Allowlist)?;
+            if w.settings.vm() {
+                self.workspace_image(hub, &w.settings).await?;
+            }
             return hub.hosts(&mut w, method, body).await;
+        }
+        if rest[1..] == ["desktop-network"] && method == Method::PUT {
+            return self.change_desktop_network(hub, &mut w, body).await;
         }
         if method == Method::GET && rest.len() == 1 {
             return Ok(

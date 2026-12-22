@@ -9,6 +9,7 @@ mod import;
 mod registry;
 #[cfg(test)]
 mod tests;
+mod web;
 mod windows;
 mod wire;
 pub use driver::Driver;
@@ -22,6 +23,7 @@ use std::{
     time::Duration,
 };
 use uuid::Uuid;
+pub use web::{DNS as WEB_DNS_PORT, HTTP as WEB_HTTP_PORT, HTTPS as WEB_HTTPS_PORT};
 pub use windows::WindowsProfile;
 
 type Result<T> = std::result::Result<T, ApiError>;
@@ -76,6 +78,8 @@ struct Config {
     clone_storage: bool,
     #[serde(skip)]
     copy_image: Option<String>,
+    #[serde(skip)]
+    web: Option<web::Provider>,
 }
 impl Config {
     fn upload_limit(&self) -> Option<u64> {

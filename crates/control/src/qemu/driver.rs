@@ -1,6 +1,7 @@
 //! A single Kubernetes worker can serve managed and display-only QEMU
 //! profiles. VMIs are owned by a durable, per-submission random intent.
 use super::*;
+mod peer;
 mod readiness;
 use super::{
     cluster::{PVC, VMI, uid},
@@ -24,6 +25,8 @@ pub struct Driver {
 #[derive(Clone, Serialize, Deserialize)]
 struct Binding {
     id: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    web_workspace: Option<Uuid>,
     intent: Uuid,
     image: String,
     profile: String,
@@ -139,9 +142,7 @@ pub(super) fn validate_plan(plan: &Value, actual: &Value) -> Result<()> {
         "ephemeral"
     };
     if !windows::admitted(plan, actual)
-        || devices["autoattachPodInterface"] != false
-        || (!s["networks"].is_null() && s["networks"] != json!([]))
-        || (!devices["interfaces"].is_null() && devices["interfaces"] != json!([]))
+        || !web::admitted(plan, actual)
         || volumes.as_array().is_none_or(|a| a.len() != 1)
         || disk["name"] != "system"
         || (key == "ephemeral"
@@ -398,10 +399,29 @@ impl Driver {
     pub fn validate(&self, r: &CreateSandbox) -> Result<Image> {
         let (env, _) = r.image.split_once('@').ok_or_else(missing)?;
         let review = r.metadata.contains_key(ADMIN_TRIAL);
+        let online = r.metadata.get(WEB_WORKSPACE);
         let image = self.registry.selected(env, review)?;
+        if let Some(owner) = online {
+            let workspace = owner
+                .parse::<Uuid>()
+                .map_err(|_| invalid("Invalid VM web workspace"))?;
+            if self.managed
+                || !self.registry.web_configured()
+                || workspace.is_nil()
+                || workspace.to_string() != *owner
+                || (review && owner != &r.metadata[ADMIN_TRIAL])
+                || r.metadata
+                    .get(DISK)
+                    .is_some_and(|s| s.split_once('/').is_none_or(|(p, _)| p != owner))
+            {
+                return Err(invalid("Invalid desktop network binding"));
+            }
+        }
         if image.admin_only != review
             || (review
-                && (r.metadata.len() != 1 + usize::from(r.metadata.contains_key(DISK))
+                && (r.metadata.len()
+                    != 1 + usize::from(r.metadata.contains_key(DISK))
+                        + usize::from(online.is_some())
                     || r.metadata[ADMIN_TRIAL].parse::<Uuid>().is_err()
                     || r.metadata.get(DISK).is_some_and(|token| {
                         token
@@ -423,9 +443,12 @@ impl Driver {
             || !r.resources.memory_bytes.is_multiple_of(1 << 20)
             || r.resources.memory_bytes < 256 << 20
             || r.resources.pids != 256
-            || r.metadata
-                .keys()
-                .any(|k| k.starts_with("goldenhoop.qemu.") && k != DISK && k != ADMIN_TRIAL)
+            || r.metadata.keys().any(|k| {
+                k.starts_with("goldenhoop.qemu.")
+                    && k != DISK
+                    && k != ADMIN_TRIAL
+                    && k != WEB_WORKSPACE
+            })
         {
             return Err(invalid(
                 "Use a published QEMU version, whole CPU cores and an isolated disk",
@@ -435,7 +458,10 @@ impl Driver {
     }
     pub fn warm(&self, r: &CreateSandbox) -> Result<()> {
         self.validate(r)?;
-        if r.metadata.contains_key(DISK) || r.metadata.contains_key(ADMIN_TRIAL) {
+        if r.metadata.contains_key(DISK)
+            || r.metadata.contains_key(ADMIN_TRIAL)
+            || r.metadata.contains_key(WEB_WORKSPACE)
+        {
             return Err(invalid("Retained or review disks cannot join a warm pool"));
         }
         Ok(())
@@ -518,6 +544,14 @@ impl RuntimeDriver for Driver {
         }
         let id = s.id;
         let store = &self.registry;
+        let web_workspace = r
+            .metadata
+            .get(WEB_WORKSPACE)
+            .map(|v| v.parse::<Uuid>().map_err(|_| missing()))
+            .transpose()?;
+        if s.metadata.get(WEB_WORKSPACE) != r.metadata.get(WEB_WORKSPACE) {
+            return Err(conflict("Desktop network intent changed"));
+        }
         let path = store.binding_path(id);
         let _l = lock(&path.with_extension("lock"))?;
         let disk = if let Some(ticket) = r.metadata.get(DISK) {
@@ -534,6 +568,7 @@ impl RuntimeDriver for Driver {
         } else {
             let b = Binding {
                 id,
+                web_workspace,
                 intent: Uuid::new_v4(),
                 image: r.image.clone(),
                 profile: r.profile.clone(),
@@ -572,6 +607,7 @@ impl RuntimeDriver for Driver {
             || b.profile != s.profile
             || b.released
             || b.disk != disk
+            || b.web_workspace != web_workspace
         {
             return Err(conflict("QEMU dispatch changed after reservation"));
         }
@@ -582,7 +618,7 @@ impl RuntimeDriver for Driver {
         } else {
             source
         };
-        let plan = c.plan(
+        let mut plan = c.plan(
             &name(id),
             id,
             b.intent,
@@ -594,6 +630,17 @@ impl RuntimeDriver for Driver {
                 mib: s.resources.memory_bytes >> 20,
             },
         );
+        if web_workspace.is_some() {
+            let address = store
+                .web_gateway()
+                .await?
+                .ok_or_else(|| unavailable("Missing desktop web gateway"))?;
+            web::attach(
+                &mut plan,
+                c.config.web.as_ref().ok_or_else(missing)?,
+                address,
+            );
+        }
         if b.provisioned {
             let v = c
                 .get(VMI, &name(id))

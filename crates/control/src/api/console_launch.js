@@ -253,6 +253,12 @@ export async function launchForm(ctx,preset="develop",initial={}){
   const filesChoice=persistence.input.querySelector('[value="files"]');
   const network=select("联网方式",[["offline","离线"],["allowlist","默认白名单"],["public","开放公网（受控代理）"]]);
   const netTip=element("small");
+  const netId="launch-network-"+crypto.randomUUID();
+  network.input.id=netId;
+  network.label.htmlFor=netId;
+  netTip.id=netId+"-help";
+  netTip.setAttribute("role","status");
+  network.input.setAttribute("aria-describedby",netTip.id);
   const domainsText=valueField("额外允许的域名","","例如 packages.example.com，多个用逗号分隔");
   const environmentNote=element("small");
   const desktop=checkBox("开启图形桌面","终端和文件仍然可用。");
@@ -375,7 +381,7 @@ export async function launchForm(ctx,preset="develop",initial={}){
       persistence.input.value=viewer?"temporary":"files";
     }
     if(vm&&persistence.input.value==="memory")persistence.input.value="temporary";
-    if(viewer){desktop.input.checked=true;network.input.value="offline"}
+    if(viewer)desktop.input.checked=true;
     if(vm){project.kind.value="empty";project.update()}
     source.hidden=vm;variables.hidden=advanced.hidden=viewer;
     if(services.node)services.node.hidden=vm;
@@ -391,13 +397,13 @@ export async function launchForm(ctx,preset="develop",initial={}){
     desktop.input.disabled=viewer||native||!item?.desktop;
     if(native)desktop.input.checked=true;
     else if(!item?.desktop)desktop.input.checked=false;
-    if(native)network.input.value="offline";
-    network.input.disabled=viewer||native||!catalog.can_network;
+    network.input.disabled=native||!catalog.can_network||(viewer&&!item.desktop_web);
+    if(network.input.disabled)network.input.value="offline";
     size.label.hidden=vm||!desktop.input.checked;
     displayHelp.textContent=viewer?"可先连接桌面查看开机过程。没有客体服务时，系统是否已启动需要在桌面中确认。":vm?"客体服务响应后才可使用终端。桌面分辨率由虚拟机管理。":native?"可以休眠并恢复已打开的程序。":item?.desktop?
       "桌面在当前环境中运行，共用相同的文件和资源。":"该环境尚无配套桌面镜像。需要桌面时请选择支持的环境或图形桌面预设。";
     const tools=recipes.find(([k])=>k===item?.name)?.[1]||"Shell · 常用命令";
-    environmentNote.textContent=vm?[item.os==="windows"?"Windows":"Linux","QEMU",item.admin_only?"管理员 · 离线桌面":item.assigned?(item.can_snapshot?"已授权使用和快照":"已授权临时使用"):viewer?"仅桌面":"支持 Guest Agent"].join(" · "):native?"Linux · XFCE":tools;
+    environmentNote.textContent=vm?[item.os==="windows"?"Windows":"Linux","QEMU",item.admin_only?"仅管理员":item.assigned?(item.can_snapshot?"已授权使用和快照":"已授权临时使用"):viewer?"仅桌面":"支持 Guest Agent"].join(" · "):native?"Linux · XFCE":tools;
     if(vm&&item.boot_defaults){
       const boot=item.boot_defaults;
       environmentNote.textContent+=" · 镜像默认 "+boot.cpu_millis/1000+" 核、"+boot.memory_mib/1024+" GiB";
@@ -405,7 +411,12 @@ export async function launchForm(ctx,preset="develop",initial={}){
         displayHelp.textContent="本次规格与镜像默认值不同。如果系统无法启动，请恢复镜像默认规格后重试。";
     }
     const net=network.input.value;
-    netTip.textContent=viewer?"此镜像不接入网络。":vm&&net!=="offline"?"联网仅适用于终端内使用代理的程序。":native?"可休眠桌面使用独立的网络策略。":!catalog.can_network?"当前密钥无联网管理权限。":
+    netTip.textContent=native?"可休眠桌面使用独立的网络策略。":!catalog.can_network?"当前账号或密钥没有联网管理权限。":
+      viewer?(!item.desktop_web?"此实例未启用桌面联网或网络隔离检查未通过，当前仅可离线启动。":
+      net==="offline"?"不接入网卡。如需在桌面浏览网页，请选择白名单或开放公网。":
+      net==="allowlist"?"允许通过 HTTPS 访问 "+catalog.allowlist.length+" 个默认域名和下方添加的域名。运行时可在「联网管理」增删。":
+      "允许桌面应用通过域名访问公网 HTTPS 和部分 HTTP 网页。禁止直连 IP 和内网。请确认镜像不含敏感数据。"):
+      vm&&net!=="offline"?"联网仅适用于终端内使用代理的程序。":
       net==="offline"?"只在沙箱内运行。安装依赖可选默认白名单。":net==="allowlist"?
       "已包含 "+catalog.allowlist.length+" 个软件源域名，运行中可增删自定义域名。":"允许通过代理访问公网 HTTPS 及部分 HTTP 请求。内网、主机和元数据地址仍被隔离。";
     domainsText.label.hidden=net!=="allowlist";
@@ -438,7 +449,7 @@ export async function launchForm(ctx,preset="develop",initial={}){
       "保存并停止会保留项目和缓存。到期前请保存，未保存的更改会丢失。":"停止或到期后，临时文件将被删除。";
     replicas.label.hidden=replicas.input.disabled=copying||project.kind.value!=="empty";
     const quantity=replicas.input.disabled?1:Math.max(1,replicas.input.valueAsNumber||1);
-    warm.label.hidden=warm.input.disabled=item?.admin_only||item?.assigned||mode==="machine"||!catalog.prewarm||native&&(idle.input.value!=="0"||retention.input.value!=="0");
+    warm.label.hidden=warm.input.disabled=item?.admin_only||item?.assigned||mode==="machine"||(viewer&&net!=="offline")||!catalog.prewarm||native&&(idle.input.value!=="0"||retention.input.value!=="0");
     const pool=warm.input.checked&&!warm.input.disabled;
     const eachCPU=cpu.input.valueAsNumber*1000,eachRam=memory.input.valueAsNumber*1024;
     const bounds=[
@@ -555,6 +566,7 @@ export async function launchForm(ctx,preset="develop",initial={}){
         submit.textContent="正在提交…";
         const {submitCopy}=await import("./disks.js");
         await submitCopy(ctx,{action:"prepare",name:spec.name||"Windows-"+replay.slice(0,8),image:picked().version_id,
+          ...(spec.network!=="offline"?{network:spec.network,allow_hosts:spec.allow_hosts}:{}),
           cpu_millis:spec.cpu_millis,memory_mib:spec.memory_mib,ttl_seconds:spec.ttl_seconds},replay);
         return;
       }

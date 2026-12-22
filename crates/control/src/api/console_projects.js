@@ -249,7 +249,61 @@ export function developmentCenter({request,remove,button,form,panels,complete,no
     const add=element("button","添加并生效","primary");
     area.append(host.label,add);
     let changing=false;
+    const desktop=w.vm?.desktop_web===true;
+    const mode=select("桌面联网方式",[["offline","离线"],["allowlist","默认白名单"],["public","开放公网（受控代理）"]]);
+    const tip=element("small");
+    tip.id="network-mode-tip-"+w.id;
+    mode.input.id="network-mode-"+w.id;
+    mode.label.htmlFor=mode.input.id;
+    mode.input.setAttribute("aria-describedby",tip.id);
+    const updateMode=button("应用联网方式",async()=>{
+      if(changing||mode.input.value===policy.network||!policy.can_switch)return;
+      const next=mode.input.value;
+      if(next==="public"&&!await confirmAction("桌面上的程序将可以访问公网网站。请确认系统中没有需要隔离的数据。","开放公网"))return;
+      changing=true;
+      mode.input.disabled=updateMode.disabled=true;
+      stat.textContent="正在更新联网方式…";
+      try{
+        const changed=await call(path(w)+"/desktop-network",{expected_revision:policy.revision,
+          generation:policy.generation,sandbox_id:policy.sandbox_id,network:next},"PUT");
+        check(changed.workspace_id===w.id&&changed.network===next,"未确认当前桌面的联网方式，请刷新。");
+        policy=await request(url);
+        w.settings.network=policy.network;
+        render();
+        stat.textContent=w.ready?"已更新联网方式。请重新打开网页。":"已保存，下次启动生效。";
+        notice(stat.textContent);
+        await refresh();
+      }catch(error){
+        stat.textContent=error.status===409?"桌面或联网设置已变化，请刷新后重试。":"未能更新，请核对权限和网络服务。";
+        throw new Error(stat.textContent);
+      }finally{
+        changing=false;
+        mode.input.disabled=!policy.can_switch;
+        updateMode.disabled=mode.input.disabled||mode.input.value===policy.network;
+      }
+    });
+    const modeBlock=group("dev-section",group("row",mode.label,updateMode),tip);
+    const listBlock=group("wb-stack",group("dev-edit",area,hint),
+      group("dev-section",element("strong",desktop?"桌面白名单":"项目白名单"),own),
+      group("dev-section",group("row",element("strong","最近拦截"),button("刷新记录",async()=>{
+        policy=await request(url);render();notice("已更新拦截记录。");
+      })),element("small","仅放行你信任的域名。"),recent),directory());
+    const previewMode=()=>{
+      updateMode.disabled=!policy.can_switch||mode.input.value===policy.network;
+      tip.textContent=!policy.can_switch?(w.settings.machine?"当前未接入网卡。保存工作并停止桌面后，可在这里调整下次启动的联网方式。":"创建时未接入网卡。请使用同一镜像新建桌面并选择联网方式。"):
+        mode.input.value==="offline"?"阻断桌面网页访问。已连接的网页需要重新打开。":
+        mode.input.value==="public"?"允许访问公网 HTTPS 和部分 HTTP 网页，禁止直连 IP 和内网。":"仅允许白名单中的 HTTPS 域名。";
+    };
+    mode.input.addEventListener("change",previewMode);
     function render(){
+      if(desktop){
+        mode.input.value=policy.network;
+        mode.input.disabled=!policy.can_switch;
+        updateMode.hidden=!policy.can_switch;
+        active.textContent=w.ready?(policy.network==="offline"?"当前离线":policy.network==="public"?"开放公网":"白名单联网"):"下次启动生效";
+        listBlock.hidden=policy.network!=="allowlist";
+        previewMode();
+      }
       own.replaceChildren(...policy.added.map(v=>group("row",element("code",v),button("移除",()=>edit(v,true),"danger"))));
       recent.replaceChildren(...policy.blocked.map(v=>group("row",element("code",v),button("允许此域名",()=>edit(v,false,true)))));
       if(!policy.added.length)own.append(element("small","尚未添加其他域名。"));
@@ -283,12 +337,7 @@ export function developmentCenter({request,remove,button,form,panels,complete,no
       try{await edit(host.input.value);}catch(error){stat.textContent=error.message;notice(error.message,true);}
     };
     render();
-    panels.open("联网管理",intro,group("dev-edit",area,hint,stat),
-      group("dev-section",element("strong","项目白名单"),own),
-      group("dev-section",group("row",element("strong","最近拦截"),button("刷新记录",async()=>{
-        policy=await request(url);render();notice("已更新拦截记录。");
-      })),element("small","域名来自项目发出的请求，只放行你信任的站点。"),recent),
-      directory());
+    panels.open("联网管理",intro,...(desktop?[modeBlock]:[]),stat,listBlock);
   }
   function network(initial) {
     const choices=element("fieldset",null,"dev-network");

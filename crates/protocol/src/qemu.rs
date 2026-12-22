@@ -29,6 +29,8 @@ pub fn profile(name: &str) -> bool {
 }
 pub const DISK: &str = "goldenhoop.qemu.disk";
 pub const ADMIN_TRIAL: &str = "goldenhoop.qemu.admin-review";
+/// Internal placement intent bound to a workbench workspace. It never grants access on its own.
+pub const WEB_WORKSPACE: &str = "goldenhoop.qemu.web-workspace";
 
 pub fn environment(id: Uuid) -> String {
     format!("qemu-{}", id.simple())

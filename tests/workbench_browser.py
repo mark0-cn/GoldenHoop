@@ -135,7 +135,22 @@ def workbench_flows(browser, assets, origin, token):
             signals=dict(machine="running",display="verified",guest="unverified",observed_at="2026-01-01T00:00:00Z")
             current_vm=dict(binding,environment=vm_ref,name="图形测试",desktop=True,persistence="temporary",
                             sandbox_id=physical,desktop_workspace_id=physical,state="running",vm_status=signals)
-            responses["/v1/sandbox-inventory"]["items"]=[dict(item,vm=demo,binding=current_vm,ready=True)]
+            vm_policy=flags.setdefault("vm_network",dict(workspace_id=logical,sandbox_id=physical,
+                generation=1,network="allowlist",revision=0,can_switch=True,web_attached=True,added=[],blocked=[]))
+            responses["/v1/sandbox-inventory"]["items"]=[dict(item,vm=dict(demo,desktop_web=True),binding=current_vm,
+                settings=dict(settings,network=vm_policy["network"]),ready=True)]
+            if path=="/v1/dev-workspaces/"+logical+"/allowlist":
+                if req.method=="PUT":
+                    body=req.post_data_json
+                    assert body["expected_revision"]==vm_policy["revision"] and vm_policy["network"]=="allowlist"
+                    vm_policy.update(added=body["add"],revision=vm_policy["revision"]+1)
+                return route.fulfill(json=vm_policy)
+            if path=="/v1/dev-workspaces/"+logical+"/desktop-network":
+                body=req.post_data_json
+                assert req.method=="PUT" and body["generation"]==1 and body["sandbox_id"]==physical
+                assert body["expected_revision"]==vm_policy["revision"]
+                vm_policy.update(network=body["network"],revision=vm_policy["revision"]+1)
+                return route.fulfill(json=vm_policy)
             responses["/v1/sandboxes"]["items"]=[dict(box,profile=demo["profile"],image=demo["image"])]
             responses["/v1/workspaces"]["items"]=[dict(workspace_id=physical,sandbox_id=physical,phase="active",generation=1)]
             responses["/v1/sandboxes/"+logical+"/binding"]=current_vm
@@ -155,7 +170,7 @@ def workbench_flows(browser, assets, origin, token):
             responses["/v1/qemu/images"]["boot_defaults"]={vm_id:boot} if boot else {}
             responses["/v1/sandboxes/catalog"]["environments"][-1]=dict(demo,os="windows",machine=False,
                 disk_tasks=True,admin_only=True,can_snapshot=True,version_id=vm_id,image_version=disk["image_version"],
-                boot_defaults=boot)
+                boot_defaults=boot,network=True,desktop_web=True)
             if path=="/v1/qemu/images/"+vm_id+"/boot-defaults":
                 change=req.post_data_json
                 assert req.method=="PUT" and change["sha256"]==disk["sha256"] and change["previous"]==boot
@@ -595,6 +610,21 @@ def workbench_flows(browser, assets, origin, token):
         expect(main).to_contain_text("默认启动 · 2 核 · 2 GiB")
         assert flags["boot_defaults"]==dict(cpu_millis=2000,memory_mib=2048)
         btn("创建试用桌面").click()
+        net=panel.get_by_label("联网方式",exact=True)
+        expect(net).to_be_enabled()
+        expect(net).to_have_value("offline")
+        net.select_option("allowlist")
+        panel.get_by_label("额外允许的域名").fill("docs.example.org")
+        expect(panel).to_contain_text("运行时可在「联网管理」增删")
+        net.select_option("public")
+        expect(panel.get_by_label("额外允许的域名")).not_to_be_visible()
+        expect(panel).to_contain_text("禁止直连 IP 和内网")
+        panel.get_by_role("button",name="创建并进入桌面",exact=True).click()
+        expect(panel).not_to_be_visible()
+        expect(page.get_by_role("status").filter(has_text="同名沙箱")).to_be_visible()
+        assert uploads[-1]["network"]=="public" and "allow_hosts" not in uploads[-1]
+        btn("创建试用桌面").click()
+        expect(net).to_have_value("offline")
         ram=panel.get_by_label("内存（GiB）",exact=True)
         expect(ram).to_have_value("2")
         panel.locator("summary").filter(has_text="资源与有效期").click()
@@ -604,6 +634,7 @@ def workbench_flows(browser, assets, origin, token):
         expect(panel).to_contain_text("本次规格与镜像默认值不同")
         panel.get_by_label("开发环境",exact=True).select_option("python")
         panel.get_by_label("开发环境",exact=True).select_option(vm_ref)
+        expect(net).to_have_value("offline")
         expect(ram).to_have_value("2")
         expect(panel.get_by_label("CPU 核数",exact=True)).to_have_value("2")
         panel.get_by_role("button",name="取消",exact=True).click()
@@ -636,10 +667,13 @@ def workbench_flows(browser, assets, origin, token):
         main.get_by_role("button",name="创建配置草稿",exact=True).click()
         expect(panel).to_contain_text("v4.0.1")
         expect(panel.get_by_label("停止时",exact=True)).to_have_value("machine")
+        net.select_option("allowlist")
+        panel.get_by_label("额外允许的域名").fill("docs.example.org, DOCS.example.org")
         expect(panel).to_contain_text("准备完成后")
         panel.get_by_role("button",name="创建配置草稿",exact=True).click()
         expect(main).to_contain_text("正在复制磁盘")
         assert flags["copy"]["action"]=="prepare"
+        assert flags["copy"]["network"]=="allowlist" and flags["copy"]["allow_hosts"]==["docs.example.org"]
         assert flags["copy"]["cpu_millis"]==2000 and flags["copy"]["memory_mib"]==2048
         page.evaluate("location.hash='images'")
         btn("设置启动规格").click()
@@ -678,7 +712,9 @@ def workbench_flows(browser, assets, origin, token):
         page.evaluate("location.hash='templates'")
         tile=main.locator(".wb-template").filter(has_text="Generic QEMU")
         expect(tile).to_contain_text("仅桌面")
+        expect(tile).to_contain_text("仅离线")
         tile.get_by_text("使用模板").click()
+        expect(panel.get_by_label("联网方式",exact=True)).to_be_disabled()
         expect(panel.get_by_label("开发环境",exact=True)).to_have_value(vm_ref)
         expect(panel.get_by_label("停止时",exact=True)).to_have_value("temporary")
         page.locator("#close").click()
@@ -692,6 +728,23 @@ def workbench_flows(browser, assets, origin, token):
         fits()
         btn("更多 · 图形测试").click()
         expect(panel.locator(".vm-state")).to_contain_text("系统未确认")
+        panel.get_by_role("button",name="联网管理",exact=True).click()
+        mode=panel.get_by_label("桌面联网方式",exact=True)
+        expect(mode).to_have_value("allowlist")
+        panel.get_by_label("添加域名",exact=True).fill("docs.example.org")
+        btn("添加并生效").click()
+        expect(panel).to_contain_text("已允许 docs.example.org")
+        mode.select_option("offline")
+        btn("应用联网方式").click()
+        expect(panel).to_contain_text("当前离线")
+        expect(panel.get_by_label("添加域名",exact=True)).to_be_hidden()
+        assert flags["vm_network"]["network"]=="offline"
+        mode.select_option("allowlist")
+        btn("应用联网方式").click()
+        expect(panel).to_contain_text("白名单联网")
+        expect(panel).to_contain_text("docs.example.org")
+        assert flags["vm_network"]["revision"]==3
+        fits()
         page.locator("#close").click()
         flags["show_vm"]=False
         page.locator("#logout").click()

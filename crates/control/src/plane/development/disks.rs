@@ -20,6 +20,10 @@ struct Input {
     cpu_millis: Option<u32>,
     memory_mib: Option<u64>,
     ttl_seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    network: Option<Network>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    allow_hosts: std::collections::BTreeSet<String>,
 }
 
 impl Unified {
@@ -127,6 +131,11 @@ impl Unified {
     ) -> Result<CopyView, Fault> {
         let p: Input = presets::json_body(req, 4096).await?;
         let owner = self.dev_actor();
+        let network = p.network.unwrap_or_default();
+        self.dev_permit(true, network)?;
+        if !p.action.creates_workspace() && (p.network.is_some() || !p.allow_hosts.is_empty()) {
+            return Err(invalid());
+        }
         if !registry.copies_enabled() {
             return Err(Fault(UNAVAILABLE, "Offline disk copies are not configured"));
         }
@@ -189,6 +198,8 @@ impl Unified {
                     environment: env.clone(),
                     desktop: true,
                     persistence: SandboxPersistence::Machine,
+                    network,
+                    allow_hosts: p.allow_hosts.clone(),
                     cpu_millis: p.cpu_millis.or_else(|| defaults.map(|d| d.cpu_millis)),
                     memory_mib: p
                         .memory_mib
@@ -199,6 +210,8 @@ impl Unified {
                 },
             )?;
             self.workspace_image(hub, &w.settings).await?;
+            w.extra_hosts
+                .retain(|h| !hub.defaults.borrow().domains.contains(h));
             self.check_display(config, &w.settings)?;
             w.settings.check(std::slice::from_ref(&env))?;
             // The initial record *is* the durable enqueue intent. The runtime

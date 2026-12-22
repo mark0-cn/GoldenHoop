@@ -67,7 +67,9 @@ async fn validate_private_review(
     request: &CreateSandbox,
 ) -> Result<(), ApiError> {
     use goldenhoop_protocol::qemu;
-    let Some(logical) = request.metadata.get(qemu::ADMIN_TRIAL) else {
+    let review = request.metadata.get(qemu::ADMIN_TRIAL);
+    let web = request.metadata.get(qemu::WEB_WORKSPACE);
+    let Some(logical) = review.or(web) else {
         return Ok(());
     };
     let denied = || {
@@ -77,7 +79,11 @@ async fn validate_private_review(
         )
     };
     if request.profile != qemu::CONSOLE
-        || request.metadata.len() != 1 + usize::from(request.metadata.contains_key(qemu::DISK))
+        || request.metadata.len()
+            != usize::from(review.is_some())
+                + usize::from(web.is_some())
+                + usize::from(request.metadata.contains_key(qemu::DISK))
+        || web.is_some_and(|owner| owner != logical)
         || logical.parse::<Uuid>().is_err()
         || request.network != NetworkPolicy::default()
     {
@@ -98,7 +104,8 @@ async fn validate_private_review(
     .await
     .map_err(db)?;
     let (data, key, owner, installation) = binding.ok_or_else(denied)?;
-    if owner != installation
+    if review.is_some()
+        && owner != installation
         && crate::disk_access::grant(
             tx,
             qemu::version(env).ok_or_else(denied)?,
@@ -118,6 +125,11 @@ async fn validate_private_review(
     if key != format!("dev-{logical}-{lease}")
         || record["id"].as_str() != Some(logical.as_str())
         || record["settings"]["environment"] != env
+        || web.is_some()
+            != matches!(
+                record["settings"]["network"].as_str(),
+                Some("public" | "allowlist")
+            )
         || match request.metadata.get(qemu::DISK) {
             Some(attachment) => {
                 record["settings"]["temporary"] != false
@@ -130,6 +142,9 @@ async fn validate_private_review(
         }
     {
         return Err(denied());
+    }
+    if review.is_none() {
+        return Ok(());
     }
     sqlx::query("INSERT INTO meta(key,value) VALUES($1,$2)")
         .bind(format!("private-review-v1.{id}"))

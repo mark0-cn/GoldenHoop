@@ -743,7 +743,8 @@ fn check_public_disk(
     let Some(registry) = registry else {
         return Ok(());
     };
-    if request.metadata.contains_key(qemu::ADMIN_TRIAL)
+    if request.metadata.contains_key(qemu::WEB_WORKSPACE)
+        || request.metadata.contains_key(qemu::ADMIN_TRIAL)
         || request.metadata.contains_key(qemu::DISK)
         || (qemu::profile(&request.profile)
             && !request

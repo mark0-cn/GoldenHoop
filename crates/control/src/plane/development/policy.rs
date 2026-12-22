@@ -14,6 +14,7 @@ pub(super) static DEFAULTS: LazyLock<BTreeSet<String>> =
 pub(super) struct Policy {
     defaults: watch::Sender<Arc<Sources>>,
     extras: watch::Sender<BTreeSet<String>>,
+    mode: watch::Sender<Network>,
     denied: Mutex<VecDeque<String>>,
 }
 #[derive(Deserialize)]
@@ -60,6 +61,7 @@ impl Policy {
         Self {
             defaults,
             extras: watch::channel(w.extra_hosts.clone()).0,
+            mode: watch::channel(w.settings.network).0,
             denied: Default::default(),
         }
     }
@@ -104,6 +106,15 @@ impl Policy {
             }
         }
     }
+    pub(super) async fn mode_changed(&self, previous: Network) {
+        let mut mode = self.mode.subscribe();
+        if *mode.borrow_and_update() == previous {
+            let _ = mode.changed().await;
+        }
+    }
+    pub(super) fn set_mode(&self, mode: Network) {
+        self.mode.send_replace(mode);
+    }
     fn report(&self, w: &Workspace) -> Result<Value, Fault> {
         let log = self.denied.lock().map_err(|_| internal())?;
         let blocked = log
@@ -111,7 +122,8 @@ impl Policy {
             .filter(|n| !w.extra_hosts.contains(*n) && !self.defaults.borrow().domains.contains(*n))
             .collect::<Vec<_>>();
         Ok(
-            json!({"workspace_id":w.id,"network":w.settings.network,"revision":w.network_revision,"added":w.extra_hosts,"blocked":blocked}),
+            json!({"workspace_id":w.id,"network":w.settings.network,"revision":w.network_revision,
+                "sandbox_id":w.sandbox,"generation":w.generation,"added":w.extra_hosts,"blocked":blocked}),
         )
     }
 }
@@ -131,7 +143,25 @@ impl Hub {
     ) -> Result<Response, Fault> {
         let policy = self.policy(w)?;
         if method == Method::GET {
-            return Ok(Json(policy.report(w)?).into_response());
+            let mut report = policy.report(w)?;
+            if w.settings.vm() && self.guest_web.get().is_some() {
+                let attached = match (w.sandbox, &self.registry) {
+                    (Some(id), Some(store)) if w.ready => {
+                        let row = store.sandbox(id).await.map_err(vm::fault)?;
+                        row.request
+                            .metadata
+                            .get(goldenhoop_protocol::qemu::WEB_WORKSPACE)
+                            == Some(&w.id.to_string())
+                    }
+                    _ => false,
+                };
+                report["web_attached"] = json!(attached);
+                report["can_switch"] = json!(
+                    attached
+                        || (w.sandbox.is_none() && w.settings.machine && w.pending_disk.is_none())
+                );
+            }
+            return Ok(Json(report).into_response());
         }
         if method != Method::PUT || w.settings.network != Network::Allowlist {
             return Err(Fault::conflict("Select the allowlist network mode first"));
@@ -336,10 +366,16 @@ mod tests {
     async fn existing_connection_observes_policy_and_revocation() {
         let policy = Policy {
             extras: watch::channel(BTreeSet::new()).0,
+            mode: watch::channel(Network::Allowlist).0,
             defaults: watch::channel(Arc::new(Sources::default())).0,
             denied: Default::default(),
         };
         assert!(policy.allowed(Network::Allowlist, "PYPI.ORG"));
+        let mut cut = std::pin::pin!(policy.mode_changed(Network::Allowlist));
+        assert!(timeout(Duration::from_millis(10), &mut cut).await.is_err());
+        policy.set_mode(Network::Offline);
+        timeout(Duration::from_millis(100), &mut cut).await.unwrap();
+        policy.set_mode(Network::Allowlist);
         let mut watch = std::pin::pin!(policy.revoked(Network::Allowlist, "pypi.org"));
         assert!(
             timeout(Duration::from_millis(10), &mut watch)
