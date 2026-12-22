@@ -627,6 +627,9 @@ impl Unified {
                 health["shared_control"] = json!(true);
                 health["resource_policy"] = json!(1);
                 health["task_feed"] = json!(1);
+                if self.caller.is_none() && self.principal.is_none() {
+                    health["current_inventory"] = json!(1);
+                }
                 if config.dev.as_ref().is_some_and(|h| h.has_workflow()) {
                     health["workflow"] = json!(1);
                 }
@@ -1098,6 +1101,18 @@ mod tests {
         .await;
         assert_eq!(s, StatusCode::OK);
         let token = user["session"].as_str().unwrap();
+        assert_eq!(
+            call(
+                api,
+                token,
+                Method::GET,
+                "/v1/sandbox-inventory?view=current",
+                Value::Null
+            )
+            .await
+            .0,
+            FORBIDDEN
+        );
         for path in [
             "/v1/sandbox-inventory",
             "/v1/sandboxes/catalog",
@@ -1818,6 +1833,27 @@ mod tests {
         assert_eq!(health["shared_control"], true);
         assert_eq!(health["instances"].as_array().unwrap().len(), 1);
         assert_eq!(health["profiles_ready"].as_array().unwrap().len(), 2);
+        assert_eq!(health["current_inventory"], 1);
+        let (status, live) = call(
+            &api,
+            &admin,
+            Method::GET,
+            "/v1/sandbox-inventory?view=current",
+            Value::Null,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(live["current"]["sandboxes"].is_array() && live["current"]["desktops"].is_array());
+        let (status, normal) = call(
+            &api,
+            &admin,
+            Method::GET,
+            "/v1/sandbox-inventory",
+            Value::Null,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(normal.get("current").is_none());
         for path in [
             "/v1/overview",
             "/v1/capabilities",

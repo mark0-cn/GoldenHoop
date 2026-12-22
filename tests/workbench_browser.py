@@ -32,6 +32,7 @@ def workbench_flows(browser, assets, origin, token):
                for key in ("base","python","nodejs","rust","ai-coding")]
     vm_id=str(uuid4())
     vm_ref="qemu-"+vm_id.replace("-","")
+    other_vm=str(uuid4())
     demo=dict(name=vm_ref,title="Generic QEMU",profile="kubernetes-qemu-console",
               image=vm_ref+"@sha256:"+"3"*64,ready=True,qemu=True,desktop=True,managed=False,
               os="linux",machine=True,hibernate=False,online_resize=False)
@@ -319,6 +320,28 @@ def workbench_flows(browser, assets, origin, token):
             assert req.post_data_json==dict(action="close",generation=1,sandbox_id=physical,discard_unsaved=False)
             flags["state"]="stopped"
             return route.fulfill(json=dict(binding,state="stopped",sandbox_id=None))
+        if flags.get("quick"):
+            responses["/healthz"]["current_inventory"]=1
+            if path=="/v1/workflow" and flags.get("revoked"):
+                responses[path]["spaces"].pop()
+            if path=="/v1/sandboxes/catalog":
+                images=responses[path]["environments"]
+                base=images[-1]
+                base.update(title="Windows 7 x86 · Office 2013",image_version="v4.0.1")
+                if not flags.get("retired"):
+                    images.append(dict(base,name="qemu-"+other_vm.replace("-",""),title="Windows 10 x64 · Office 2016",
+                                       version_id=other_vm,image_version="v5.4.3"))
+                images.append(dict(name="browser",ready=True,desktop=True,hibernate=False))
+            if path=="/v1/sandbox-inventory" and urlsplit(req.url).query=="view=current":
+                assert admin
+                flags["current_reads"]=flags.get("current_reads",0)+1
+                responses[path]["current"]={"sandboxes":responses["/v1/sandboxes"]["items"],
+                                            "desktops":responses["/v1/workspaces"]["items"]}
+            if path in ("/v1/sandboxes","/v1/workspaces"):
+                flags.setdefault("history_reads",set()).add(path)
+                if path=="/v1/sandboxes":
+                    responses[path]["items"].append(dict(box,id=saved_id,state="terminated",cleanup="complete",
+                                                         metadata={"display_name":"已结束的会话"}))
         if path not in responses:
             issues.append(path)
             return route.fulfill(status=404)
@@ -451,7 +474,7 @@ def workbench_flows(browser, assets, origin, token):
         panel.locator('[data-preset="desktop"]').click()
         assert panel.get_by_label("开启图形桌面",exact=False).is_checked()
         panel.locator('[data-preset="develop"]').click()
-        env=panel.get_by_label("开发环境",exact=True)
+        env=panel.get_by_label("环境模板",exact=True)
         env.select_option(vm_ref)
         expect(panel.get_by_label("开启图形桌面",exact=False)).to_be_checked()
         expect(panel.get_by_label("联网方式",exact=True)).to_be_disabled()
@@ -695,8 +718,8 @@ def workbench_flows(browser, assets, origin, token):
         panel.get_by_label("CPU 核数",exact=True).fill("1")
         expect(ram).to_have_value("3")
         expect(panel).to_contain_text("本次规格与镜像默认值不同")
-        panel.get_by_label("开发环境",exact=True).select_option("python")
-        panel.get_by_label("开发环境",exact=True).select_option(vm_ref)
+        panel.get_by_label("环境模板",exact=True).select_option("python")
+        panel.get_by_label("环境模板",exact=True).select_option(vm_ref)
         expect(net).to_have_value("allowlist")
         retention=panel.get_by_label("停止时",exact=True)
         expect(retention).to_have_value("temporary")
@@ -793,7 +816,7 @@ def workbench_flows(browser, assets, origin, token):
         expect(tile).to_contain_text("仅离线")
         tile.get_by_text("使用模板").click()
         expect(panel.get_by_label("联网方式",exact=True)).to_be_disabled()
-        expect(panel.get_by_label("开发环境",exact=True)).to_have_value(vm_ref)
+        expect(panel.get_by_label("环境模板",exact=True)).to_have_value(vm_ref)
         expect(panel.get_by_label("停止时",exact=True)).to_have_value("temporary")
         page.locator("#close").click()
         flags["show_vm"]=True
@@ -867,13 +890,23 @@ def workbench_flows(browser, assets, origin, token):
         fits()
         page.locator("#workflowScope").select_option(principal)
         expect(page.locator(".flow-results")).not_to_contain_text("sample.txt")
+        page.get_by_label("搜索项目文件",exact=True).fill("only-this-project")
         page.locator("#workflowScope").select_option(instance)
+        expect(page.get_by_label("搜索项目文件",exact=True)).to_have_value("")
         btn("发送到沙箱").click()
         panel.get_by_text("图形测试",exact=True).click()
         btn("开始分发").click()
         expect(page.locator("#content")).to_contain_text("已送达")
         btn("创建测试任务").click()
         panel.get_by_text("sample.txt",exact=True).click()
+        search=panel.get_by_label("筛选环境",exact=True)
+        search.fill("Python")
+        panel.get_by_role("button",name="全选筛选结果").click()
+        search.fill("Rust")
+        expect(panel.locator(".flow-picked")).to_contain_text("Python")
+        panel.get_by_role("button",name="移除 Python").click()
+        expect(panel.locator(".flow-picked")).to_be_hidden()
+        search.fill("")
         panel.get_by_role("button",name="全选筛选结果").click()
         fits()
         btn("提交计划").click()
@@ -886,6 +919,67 @@ def workbench_flows(browser, assets, origin, token):
         expect(main.get_by_role("button",name="创建快照")).to_be_visible()
         expect(main).to_contain_text("休眠与系统恢复点")
         fits()
+        flags.update(quick=True,flow_runs=flags["flow_runs"]+[dict(id=pairid,name="等待桌面验收",counts={"manual":1,"passed":2},
+                     mode="manual",created_at=1797920000000,mine=True,total=3,terminal=False)])
+        page.evaluate("location.hash='test-runs'")
+        expect(main.locator(".task-results tbody tr").first).to_contain_text("等待桌面验收")
+        main.locator('[data-filter="review"]').click()
+        expect(main.locator(".run-progress")).to_contain_text("2 / 3")
+        expect(main.locator("progress[data-tone=waiting]")).to_have_count(1)
+        page.evaluate("location.hash='sandboxes'")
+        expect(main.locator(".wb-list")).to_be_visible()
+        assert flags.get("current_reads") and not flags.get("history_reads")
+        page.set_viewport_size({"width":1024,"height":780})
+        actions=main.locator(".wb-list .wb-quick").first
+        assert actions.evaluate("e=>new Set([...e.children].map(b=>b.offsetTop)).size===1")
+        page.set_viewport_size({"width":390,"height":820})
+        compact=main.get_by_role("combobox",name="沙箱筛选")
+        compact.select_option("history")
+        expect(main.locator(".wb-list")).to_contain_text("已结束的会话")
+        assert flags["history_reads"]=={"/v1/sandboxes","/v1/workspaces"}
+        compact.select_option("current")
+        expect(main.locator(".wb-list")).not_to_contain_text("已结束的会话")
+        page.locator("#workflowScope").select_option(principal)
+        expect(main.get_by_text("快速开始")).to_be_visible()
+        expect(main.locator(".template-shortcut").first).to_be_visible()
+        expect(main.locator(".wb-list")).to_have_count(0)
+        expect(main.locator(".template-entry")).to_have_count(0)
+        before=len(uploads)
+        main.get_by_role("combobox",name="模板类型").select_option("windows")
+        main.get_by_role("combobox",name="Windows 系统").select_option("Windows 7 x86")
+        main.get_by_label("搜索模板",exact=True).fill("Win7 32位 2013")
+        tile=main.locator(".template-shortcut")
+        expect(tile).to_have_count(1)
+        expect(tile).to_contain_text("v4.0.1")
+        tile.click()
+        env=panel.get_by_label("环境模板",exact=True)
+        expect(env).to_have_value(vm_ref)
+        panel.get_by_role("combobox",name="Windows 系统").select_option("Windows 10 x64")
+        expect(env).to_have_value("qemu-"+other_vm.replace("-",""))
+        expect(panel.locator(".preview-plan")).to_contain_text("v5.4.3")
+        panel.get_by_text("搜索其他模板",exact=True).click()
+        search=panel.get_by_label("筛选环境模板",exact=True)
+        search.fill("Win10 64位 2016")
+        search.press("Enter")
+        expect(panel).to_be_visible()
+        expect(env).to_have_value("qemu-"+other_vm.replace("-",""))
+        fits()
+        page.locator("#close").click()
+        page.evaluate("location.hash='templates'")
+        main.locator('[data-filter="windows"]').click()
+        main.get_by_label("搜索模板",exact=True).fill("v5.4.3")
+        flags["retired"]=True
+        main.locator(".template-entry").get_by_text("使用模板").click()
+        expect(page.locator(".activity")).to_contain_text("所选模板已下线")
+        assert len(uploads)==before
+        # A remembered project is a hint, never authority to keep using it.
+        scope_key="goldenhoop.console.project."+instance+"."+instance
+        assert page.evaluate("k=>sessionStorage.getItem(k)",scope_key)==principal
+        flags["revoked"]=True
+        page.evaluate("location.hash='sandboxes'")
+        expect(main.locator(".wb-list")).to_be_visible()
+        expect(page.locator("#workflowScope")).to_have_value("")
+        assert not page.evaluate("k=>sessionStorage.getItem(k)",scope_key)
         assert token not in page.evaluate("JSON.stringify(history.state)+JSON.stringify(localStorage)+JSON.stringify(sessionStorage)")
         assert not issues, issues
     finally:

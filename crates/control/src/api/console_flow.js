@@ -40,6 +40,22 @@ export function projectFlow(ctx){
   const {button,form,request,check,panels,openPanel,notice,login,uuid}=ctx;
   const chooser=document.getElementById("workflowScope");
   let home,selected="",lastPage="",epoch=0;
+  // Keep filters within a single login and project. Files and receipts
+  // are always fetched again, never persisted in the browser.
+  const views=new Map();
+  function rememberScope(id){
+    if(!home?.actor||!ctx.health?.installation_id)return;
+    const key="goldenhoop.console.project."+ctx.health.installation_id+"."+home.actor;
+    try{
+      if(id===undefined)return sessionStorage.getItem(key);
+      if(id)sessionStorage.setItem(key,id);else sessionStorage.removeItem(key);
+    }catch{/* A disabled tab store must not block the project selector. */}
+  }
+  function viewState(page){
+    const scope=space()+"-"+page;
+    if(!views.has(scope))views.set(scope,{tab:"all",query:""});
+    return views.get(scope);
+  }
   const get=id=>home?.spaces.find(p=>p.id===id);
   const space=()=>selected||home.personal;
   const title=id=>get(id)?.personal?"我的文件":get(id)?.name||"未关联";
@@ -54,18 +70,33 @@ export function projectFlow(ctx){
     const meta=await request("v1/workflow");
     if(login.aborted||seq!==epoch)return;
     check(Array.isArray(meta.spaces)&&meta.spaces.some(s=>s.id===meta.personal)&&meta.chunk_bytes>0,"项目清单不完整。");
+    const first=!home;
     home=meta;
-    if(selected&&!get(selected))selected="";
-    const all=["sandboxes","templates","snapshots","archives","sandbox","workspaces"].includes(page);
-    chooser.parentElement.hidden=!all&&!["files","test-runs","jobs"].includes(page);
-    chooser.disabled=page==="sandbox";
+    if(first)selected=rememberScope()||"";
+    if(selected&&!get(selected)){selected="";rememberScope("");lastPage="";views.clear()}
+    const all=["sandboxes","templates","snapshots","archives","workspaces"].includes(page);
+    chooser.parentElement.hidden=!all&&!["files","test-runs"].includes(page)&&!(page==="jobs"&&ctx.access?.personal);
+    chooser.disabled=false;
     const choices=home.spaces.map(p=>[p.id,title(p.id)]);
     if(all)choices.unshift(["","全部项目"]);
-    chooser.replaceChildren(...choices.map(([id,text])=>new Option(text,id)));
+    const canCreate=home.write&&!home.bound;
+    if(canCreate)choices.push(["new-project","＋ 新建项目"]);
+    if(chooser.options.length!==choices.length||choices.some(([id,text],i)=>chooser.options[i].value!==id||chooser.options[i].text!==text))
+      chooser.replaceChildren(...choices.map(([id,text])=>new Option(text,id)));
     chooser.value=all?selected:space();
     chooser.onchange=async()=>{
       if(login.aborted)return;
+      if(canCreate&&chooser.value==="new-project"){
+        chooser.value=all?selected:space();
+        const current=panels.guard();
+        try{
+          const {createProject}=await import("./storage.js");
+          if(current()&&!login.aborted&&seq===epoch)createProject(ctx,api);
+        }catch{if(!login.aborted)notice("无法打开新建项目，请重试。",true)}
+        return;
+      }
       selected=chooser.value;lastPage="";
+      rememberScope(selected);
       if(page==="templates"&&selected)notice("新建沙箱将默认关联「"+title(selected)+"」。");
       await ctx.refresh();
     };
@@ -89,7 +120,8 @@ export function projectFlow(ctx){
   }
   async function finish(text,id=space(),page){
     login.throwIfAborted();
-    selected=id;lastPage="";
+    selected=id;lastPage="";rememberScope(id);
+    if(page)views.delete(id+"-"+(page==="files"?"files":"runs"));
     if(panels.current())await panels.close();
     if(page&&location.hash!=="#"+page)location.hash=page;
     else await ctx.refresh();
@@ -383,7 +415,7 @@ export function projectFlow(ctx){
     check(blob.size===file.size&&await fileHash(await blob.arrayBuffer())===file.sha256,"下载校验失败。");
     downloadBlob(blob,leaf(file.path));notice("校验通过，已开始下载。");
   }
-  const api={sync,space,title,name,linkFor,filter,route,allowed,writable,call,list,finish,saveFrom,filesFor,choose,storage,tests,launchFiles,upload,download,
+  const api={sync,space,title,name,linkFor,filter,route,allowed,writable,call,list,finish,saveFrom,filesFor,choose,storage,tests,launchFiles,upload,download,viewState,
      get home(){return home},get filtered(){return !!selected},get project(){return get(space())},get folder(){return lastPage},set folder(path){lastPage=path}};
   return api;
 }

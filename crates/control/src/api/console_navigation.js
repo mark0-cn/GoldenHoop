@@ -3,6 +3,11 @@
 import {element,group} from "./ui.js";
 
 const strokes={
+  search:"M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0zM15 15l6 6",
+  windows:"M3 5l8-1v7H3z M13 3.8l8-1v8.2h-8z M3 13h8v7l-8-1z M13 13h8v8.2l-8-1z",
+  next:"M5 12h14 M13 6l6 6-6 6",
+  test:"M9 3h6 M10 3v7l-6 9q-1 2 1.5 2h13q2.5 0 1.5-2l-6-9V3M8 14h8",
+  check:"M5 12l4 4 10-10",
   box:"M3 7l9-5 9 5v10l-9 5-9-5z M3 7l9 5 9-5 M12 12v10 M7.5 4.5l9 5",
   tasks:"M3 6l2 2 4-4 M12 6h9 M3 13l2 2 4-4 M12 13h9 M4 20h2 M12 20h9",
   folder:"M3 5a2 2 0 0 1 2-2h5l3 4h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z M3 10h19",
@@ -61,8 +66,9 @@ export function navigation(route,capabilities,health,emailLogin=false) {
   const sections=document.getElementById("sections");
   const menu=document.getElementById("navigation");
   menu.querySelector("#adminNav").hidden=!isAdmin;
-  for(const item of menu.querySelectorAll("a[href='#jobs'],a[href='#skill'],.nav-group:nth-of-type(2)")) item.hidden=!!capabilities?.personal;
-  if(health.workflow)menu.querySelector("a[href='#jobs']").hidden=false;
+  menu.querySelector("a[href='#jobs']").hidden=!!capabilities?.personal&&!health.workflow;
+  menu.querySelector("a[href='#skill']").hidden=!!capabilities?.personal;
+  menu.querySelector("#toolsLabel").hidden=!!capabilities?.personal;
   for(const link of menu.querySelectorAll("a")) {
     if(link.hash==="#"+side)link.setAttribute("aria-current","page");
     else link.removeAttribute("aria-current");
@@ -83,13 +89,21 @@ export function navigation(route,capabilities,health,emailLogin=false) {
     return true;
   });
   sections.hidden=sectionsList.length<2||side==="sandboxes"||(side==="overview"&&!isAdmin);
-  sections.replaceChildren();
-  if(!sections.hidden)for(const k of sectionsList){
-    const text=({jobs:health.workflow?"沙箱任务":"全部任务","test-runs":"分发与测试",files:"文件与制品",snapshots:health.workflow?"快照管理":"恢复点",skill:"接入指南",overview:"监控与配额"})[k]||titles[k];
-    const a=element("a",text);
-    a.href="#"+k;
-    if(k===name)a.setAttribute("aria-current","page");
-    sections.append(a);
+  // Keep the same links and keyboard focus during background refreshes.
+  const fingerprint=JSON.stringify([sections.hidden,sectionsList,!!health.workflow]);
+  if(sections.dataset.links!==fingerprint){
+    sections.dataset.links=fingerprint;
+    sections.replaceChildren();
+    if(!sections.hidden)for(const k of sectionsList){
+      const text=({jobs:health.workflow?"沙箱任务":"全部任务","test-runs":"分发与测试",files:"文件与制品",snapshots:health.workflow?"快照管理":"恢复点",skill:"接入指南",overview:"监控与配额"})[k]||titles[k];
+      const a=element("a",text);
+      a.href="#"+k;
+      sections.append(a);
+    }
+  }
+  for(const link of sections.children){
+    if(link.hash==="#"+name)link.setAttribute("aria-current","page");
+    else link.removeAttribute("aria-current");
   }
   const blocked=(name==="users"&&(!emailLogin||!isAdmin))||
     (capabilities?.administrator===false&&!isAdmin&&(admin.includes(name)||name==="keys"))||

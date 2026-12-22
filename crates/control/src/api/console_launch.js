@@ -1,8 +1,8 @@
-// One configuration form drives the four presets. Inputs are always literal.
+// One configuration form drives the available presets. Inputs are always literal.
 import {element,group,field,select,bytes} from "./ui.js";
 import {connectionFields} from "./configs.js";
 import {icon} from "./navigation.js";
-import {catalog as recipes} from "./choices.js";
+import {catalog as recipes,finder,matchesEnvironment,windowsGroups} from "./choices.js";
 import {imageCaption} from "./versions.js";
 
 export const presets=[
@@ -73,9 +73,9 @@ export function fold(title,...children){
   details.append(element("summary",title),group("wb-stack",...children));
   return details;
 }
-export function cards(ctx,current=null,onPick){
+export function cards(ctx,current=null,onPick,items=presets){
   const list=group("launch-presets");
-  for(const [id,mark,title,description] of presets){
+  for(const [id,mark,title,description] of items){
     const btn=ctx.button("",()=>onPick(id),"launch-preset");
     btn.append(group("preset-icon",icon(mark)),group("wb-stack",element("strong",title),element("small",description)));
     if(current)btn.setAttribute("aria-pressed",String(id===current));
@@ -167,11 +167,6 @@ function repository(raw){
     throw new Error("请使用不含用户名、密码和令牌的 HTTPS 仓库地址。");
   return u;
 }
-function groupFields(name,...items){
-  const f=element("fieldset",null,"wb-fields");
-  f.append(element("legend",name),...items);
-  return f;
-}
 function checkBox(label,hint){
   const f=field("","","checkbox",{required:false,checked:false,name:label});
   f.label.className="wb-switch";f.input.setAttribute("aria-label",label);
@@ -239,13 +234,66 @@ export async function launchForm(ctx,preset="develop",initial={}){
   if(!current())return;
   check(catalog.can_create,"此令牌没有创建沙箱的权限。");
   const options=catalog.environments;
+  const isWindows=v=>v?.qemu&&v.os==="windows";
+  const windows=options.filter(opt=>isWindows(opt)&&opt.ready);
+  if(initial.environment&&!options.some(o=>o.name===initial.environment))
+    throw new Error("所选模板已下线或授权已变化。请刷新模板库后重新选择。");
+  if(preset==="windows"&&!windows.length)throw new Error("没有可用的 Windows 桌面。请刷新模板库后重试。");
+  if(options.some(o=>o.name===initial.environment&&isWindows(o)))preset="windows";
   const entries=options.map(v=>[v.name,v.qemu?imageCaption(v):environmentNames[v.name]||v.name]);
   check(entries.length,"没有已登记的开发环境。请在系统管理中检查镜像。");
   const form=element("form",null,"launch-form");
   form.method="post";
   form.setAttribute("aria-label","新建沙箱");
   const name=field("名称",initial.name||"","text",{maxLength:60,required:false,placeholder:"留空自动命名"});
-  const env=select("开发环境",entries);
+  const env=select("环境模板",entries);
+  const families=windowsGroups(windows);
+  const family=select("Windows 系统",families.choices);
+  family.input.required=false;
+  function showGroup(){
+    for(const [i,opt] of options.entries()){
+      env.input.options[i].hidden=selected==="windows"&&(!isWindows(opt)||!families.match(opt,family.input.value));
+    }
+  }
+  family.input.onchange=()=>{
+    const target=windows.find(o=>families.match(o,family.input.value));
+    if(!target)return;
+    showGroup();
+    if(!families.match(picked(),family.input.value)){
+      env.input.value=target.name;
+      env.input.dispatchEvent(new Event("change",{bubbles:true}));
+    }
+    if(browse.open)find();
+  };
+  const search=finder("筛选环境模板","输入系统、软件或版本，如 Win7 2013");
+  const results=group("environment-options");
+  const browse=fold("搜索其他模板",search.label,results);
+  browse.hidden=entries.length<8;
+  const find=()=>{
+    const matches=options.filter((o,i)=>!env.input.options[i].hidden&&
+      matchesEnvironment(search.input.value,entries[i][1],o.name,o.version_id,o.image_version));
+    results.replaceChildren(...matches.map(o=>{
+      const b=button(o.qemu?imageCaption(o):environmentNames[o.name]||o.name,()=>{
+        env.input.value=o.name;
+        env.input.dispatchEvent(new Event("change",{bubbles:true}));
+        browse.open=false;
+        env.input.focus();
+      },"environment-option");
+      b.disabled=!o.ready;
+      if(!o.ready)b.append(element("small","暂不可用"));
+      else if(o.name===env.input.value)b.append(icon("check"));
+      return b;
+    }));
+    if(!matches.length)results.append(element("small","没有找到对应的模板。请调整关键词。"));
+  };
+  search.input.addEventListener("input",find);
+  search.input.addEventListener("keydown",event=>{
+    if(event.key!=="Enter")return;
+    event.preventDefault();
+    const matches=results.querySelectorAll("button:not(:disabled)");
+    if(!event.isComposing&&matches.length===1)matches[0].click();
+  });
+  browse.addEventListener("toggle",()=>{if(browse.open){search.input.value="";find();search.input.focus()}});
   const persistence=storageChoices();
   const retain=new Option("保留整机磁盘（不保留内存）","machine");
   const canKeep=o=>o?.disk_tasks&&o?.can_snapshot;
@@ -270,6 +318,7 @@ export async function launchForm(ctx,preset="develop",initial={}){
   const desktop=checkBox("开启图形桌面","终端和文件仍然可用。");
   const size=select("屏幕分辨率",[["1280x720","1280 × 720"],["1600x900","1600 × 900"],["1024x768","1024 × 768"]]);
   const displayHelp=element("small");
+  displayHelp.className="display-help";
   const variable=variableFields(ctx,initial.variables);
   const services=await connectionFields(ctx,initial.connections,catalog.service_connections===true);
   if(!current())return;
@@ -295,6 +344,13 @@ export async function launchForm(ctx,preset="develop",initial={}){
     if(options.length)target.value=String(options.includes(previous)?previous:options.at(-1));
   }
   const ttl=select("单次有效期",[["1200","20 分钟"],["3600","1 小时"],["14400","4 小时"],["28800","8 小时"],["86400","24 小时"]]);
+  function setLifetime(seconds){
+    // A shorter maximum on the previous template can remove this option.
+    // Restore it before clamping to the newly chosen template's own limits.
+    if(!Array.from(ttl.input.options).some(o=>o.value===String(seconds)))
+      ttl.input.add(new Option(seconds+" 秒",String(seconds)));
+    ttl.input.value=String(seconds);
+  }
   const replicas=field("创建数量", "1", "number",{min:1,max:16,step:1});
   const warm=checkBox("优先使用预热实例","仅领取相同配置的实例。沿用原到期时间，可能早于所选有效期。没有匹配项时按当前规格新建。");
   warm.input.checked=initial.prefer_warm===true;
@@ -323,10 +379,11 @@ export async function launchForm(ctx,preset="develop",initial={}){
     element("pre",inherited.map(([k,v])=>k+"="+v).join("\n"))):null,variable.node,envHelp,
     element("small",services.node?"联网后可以引用 HTTPS 服务凭据。请勿把令牌粘贴到普通变量。":"普通变量在配置和任务记录中可见。请勿填写令牌或密码。"),services.node);
   const advanced=fold("启动与标签",cwd.label,startup.label,element("small","仅填写你信任的命令。每次全新启动执行一次，唤醒不会重复执行。"),metadata.node);
-  const details=group("wb-stack launch-options",source,
-    groupFields("环境",name.label,env.label),environmentNote,
-    group("display-option",desktop.label,size.label),displayHelp,
-    groupFields("保存与网络",persistence.label,network.label),netTip,domainsText.label,projectSize.label,variables,compute,advanced);
+  const displayOption=group("display-option",desktop.label,size.label);
+  const details=group("wb-stack launch-options",
+    group("wb-fields launch-environment",family.label,env.label,name.label),group("environment-line",environmentNote,browse),source,
+    displayOption,displayHelp,
+    group("wb-fields",persistence.label,network.label),netTip,domainsText.label,projectSize.label,compute,variables,advanced);
   const attachment=ctx.flow?.launchFiles();
   if(attachment)details.insertBefore(attachment.node,advanced);
   const summary=group("wb-stack preview-plan");
@@ -344,7 +401,20 @@ export async function launchForm(ctx,preset="develop",initial={}){
   }
   let previousMemory=false;
   let selected=preset;
-  const shortcuts=cards(ctx,preset,choose);
+  const available=presets.filter(([id])=>id!=="desktop"||options.some(o=>!o.qemu&&o.name==="base"&&o.hibernate));
+  if(windows.length){
+    const desktop=available.findIndex(([id])=>id==="desktop");
+    if(desktop>=0)available[desktop]=["desktop","desktop","Linux 桌面","XFCE · 可休眠"];
+    available.splice(1,0,["windows","windows","Windows 桌面","选择系统和版本"]);
+  }
+  const shortcuts=cards(ctx,preset,choose,available);
+  function highlight(choice){
+    selected=choice;
+    family.label.hidden=family.input.disabled=choice!=="windows"||!families.choices.length;
+    family.input.value="";
+    showGroup();
+    for(const b of shortcuts.querySelectorAll("button"))b.setAttribute("aria-pressed",String(b.dataset.preset===choice));
+  }
   const chart=group("launch-body",details,group("launch-summary",summary));
   form.append(shortcuts,chart,error,actions);
   function matchDefaults(){
@@ -362,27 +432,28 @@ export async function launchForm(ctx,preset="develop",initial={}){
     memory.input.value=String(fit("memory_mib",Number(memory.input.value)*1024,256,native?512:256)/1024);
   }
   function choose(choice) {
-    selected=choice;
     const native=choice==="desktop",temporary=choice==="temporary";
-    if(native&&!options.some(x=>x.hibernate&&!x.qemu)){
-      selected="develop";notice("当前服务没有可休眠的桌面。请先核对 KVM 节点状态。",true);return;
-    }
-    for(const b of shortcuts.querySelectorAll("button"))b.setAttribute("aria-pressed",String(b.dataset.preset===choice));
+    if(!available.some(([id])=>id===choice))throw new Error("当前环境不可用，请在模板库重新选择。");
+    highlight(choice);browse.open=false;
+    const win=choice==="windows";
     const preferred=native||temporary?"base":"python";
-    env.input.value=entries.some(([n])=>n===preferred)?preferred:entries[0][0];
-    desktop.input.checked=native;
-    persistence.input.value=native?"memory":temporary?"temporary":"files";
-    ttl.input.value=temporary||native?"1200":"28800";
+    env.input.value=win?windows[0].name:entries.some(([n])=>n===preferred)?preferred:entries[0][0];
+    desktop.input.checked=native||win;
+    persistence.input.value=native?"memory":temporary||win?"temporary":"files";
+    setLifetime(temporary||native?1200:28800);
     cpu.input.value=temporary||native?"1":"2";
     memory.input.value=native?"0.5":temporary?"1":"2";
     network.input.value="offline";
     project.kind.value=choice==="import"?"folder":"empty";
     project.update();
     source.open=choice==="import";
-    update();matchDefaults();update();
+    update();
+    if(win)applyVmDefaults();
+    matchDefaults();update();
   }
   function update(){
     const item=picked(),vm=!!item?.qemu,viewer=vm&&!item.managed;
+    displayOption.hidden=viewer||!item?.desktop&&persistence.input.value!=="memory";
     retain.disabled=retain.hidden=!item?.machine&&!canKeep(item);
     retain.textContent=canKeep(item)?(item.admin_only?"配置草稿 · 可保存为新版本":"保留工作盘 · 可打快照"):"保留整机磁盘（不保留内存）";
     filesChoice.disabled=viewer&&!item.project_disk;
@@ -400,7 +471,7 @@ export async function launchForm(ctx,preset="develop",initial={}){
     if(previousMemory!==native){
       cpu.input.value=native?"1":"2";
       memory.input.value=native?"0.5":"2";
-      ttl.input.value=native?"1200":"28800";
+      setLifetime(native?1200:28800);
       cwd.input.value=native?"/workspace":"/workspace/project";
       previousMemory=native;
     }
@@ -413,10 +484,10 @@ export async function launchForm(ctx,preset="develop",initial={}){
     publicWeb.hidden=publicWeb.disabled=catalog.can_public===false;
     if(network.input.disabled||(publicWeb.disabled&&network.input.value==="public"))network.input.value="offline";
     size.label.hidden=vm||!desktop.input.checked;
-    displayHelp.textContent=viewer?"Windows 通过图形桌面操作。系统启动后可以拖入文件或从项目中选择。":vm?"客体服务响应后才可使用终端。桌面分辨率由虚拟机管理。":native?"可以休眠并恢复已打开的程序。":item?.desktop?
+    displayHelp.textContent=viewer?(isWindows(item)?"Windows 通过图形桌面操作。系统启动后可以拖入文件或从项目中选择。":"通过图形桌面操作，分辨率由虚拟机管理。"):vm?"客体服务响应后才可使用终端。桌面分辨率由虚拟机管理。":native?"可以休眠并恢复已打开的程序。":item?.desktop?
       "桌面在当前环境中运行，共用相同的文件和资源。":"该环境尚无配套桌面镜像。需要桌面时请选择支持的环境或图形桌面预设。";
     const tools=recipes.find(([k])=>k===item?.name)?.[1]||"Shell · 常用命令";
-    environmentNote.textContent=vm?[item.os==="windows"?"Windows":"Linux","QEMU",item.admin_only?"仅管理员":item.assigned?(item.can_snapshot?"已授权使用和快照":"已授权临时使用"):viewer?"仅桌面":"支持 Guest Agent"].join(" · "):native?"Linux · XFCE":tools;
+    environmentNote.textContent=vm?[item.os==="windows"?"Windows":"Linux",item.admin_only?"仅管理员":item.assigned?(item.can_snapshot?"已授权使用和快照":"已授权使用"):viewer?"仅桌面":"支持 Guest Agent"].join(" · "):native?"Linux · XFCE":tools;
     if(vm&&item.boot_defaults){
       const boot=item.boot_defaults;
       environmentNote.textContent+=" · 镜像默认 "+boot.cpu_millis/1000+" 核、"+boot.memory_mib/1024+" GiB";
@@ -484,14 +555,15 @@ export async function launchForm(ctx,preset="develop",initial={}){
       !copying&&!pool&&quantity>maximum?"受"+bounds[0][1]+"限制，请减少数量或调整规格。":
       !native&&!item?.ready?"此开发环境暂时不可用。":native&&!item?.hibernate?"此环境不支持内存休眠。":"";
     const plan=group("wb-stack",
-      element("h3","本次申请"),element("strong",(item.qemu?imageCaption(item):item.title||environmentNames[item.name]||item.name)+(desktop.input.checked?" · 桌面":"")),
+      element("h3","本次申请"),element("strong",item.title||environmentNames[item.name]||item.name),
+      item.qemu?element("span",[item.image_version||"版本未标注","ID "+(item.version_id||item.name.slice(5)).slice(0,8)].join(" · "),"launch-version"):null,
       quantity>1?element("strong",quantity+" 个沙箱 · 共 "+Number(cpu.input.value)*quantity+" 核 · "+Number(memory.input.value)*quantity+" GiB"):null,
       element("span",(quantity>1?"每个 ":"")+cpu.input.value+" 核 · "+memory.input.value+" GiB · "+(pool?"最长 ":"")+(ttl.input.selectedOptions[0]?.textContent||"当前禁止启动")),
       pool?element("small","匹配到预热实例时，以该实例的剩余时间为准。"):null,
       element("span",persistence.input.selectedOptions[0].textContent),
       element("span",network.input.selectedOptions[0].textContent),element("small",message),
       Number.isFinite(maximum)?element("small",copying?"可再准备 "+maximum+" 块工作盘 · 每块预留 "+bytes(item.disk_capacity.unit_mib*1048576):"按本次规格估计还能启动 "+maximum+" 台 · 主要限制为"+bounds[0][1]):null,
-      mode==="files"&&offer?element("small","最多保留 "+(bound.versions??catalog.history)+" 版 · 单版压缩后上限 "+bytes(bound.revision_mib!=null?bound.revision_mib*1048576:catalog.max_archive_bytes)):null,
+      mode==="files"&&!viewer&&offer?element("small","最多保留 "+(bound.versions??catalog.history)+" 版 · 单版压缩后上限 "+bytes(bound.revision_mib!=null?bound.revision_mib*1048576:catalog.max_archive_bytes)):null,
       warning?element("p",warning,"error"):null);
     summary.replaceChildren(plan);
     attachment?.update(picked(),persistence.input.value);
@@ -508,10 +580,7 @@ export async function launchForm(ctx,preset="develop",initial={}){
     if(initial.persistence&&initial.persistence!=="memory")persistence.input.value=initial.persistence;
     if(initial.memory_mib)memory.input.value=String(initial.memory_mib/1024);
     if(initial.cpu_millis)cpu.input.value=String(initial.cpu_millis/1000);
-    if(initial.ttl_seconds){
-      if(![...ttl.input.options].some(o=>o.value===String(initial.ttl_seconds)))ttl.input.add(new Option(initial.ttl_seconds+" 秒",String(initial.ttl_seconds)));
-      ttl.input.value=String(initial.ttl_seconds);
-    }
+    if(initial.ttl_seconds)setLifetime(initial.ttl_seconds);
     if(initial.network&&catalog.can_network)network.input.value=initial.network;
     if(initial.resolution)size.input.value=initial.resolution;
     if(initial.working_directory)cwd.input.value=initial.working_directory;
@@ -536,6 +605,8 @@ export async function launchForm(ctx,preset="develop",initial={}){
     update();
   }
   env.input.addEventListener("change",()=>{
+    if(isWindows(picked())&&selected!=="windows")highlight("windows");
+    else if(!isWindows(picked())&&(selected==="windows"||selected==="desktop"&&!picked()?.hibernate))highlight("develop");
     if(!picked()?.hibernate&&persistence.input.value==="memory")persistence.input.value="files";
     if(picked()?.qemu){
       if(!picked().managed)persistence.input.value="temporary";

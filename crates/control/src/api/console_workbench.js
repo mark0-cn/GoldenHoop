@@ -3,9 +3,9 @@ import {element,group,badge,short,bytes,date,table,field,select,labels} from "./
 import {icon,tabControl} from "./navigation.js";
 import {savedTemplates,publishPreset,connectionPage,connectionFields,networkPage} from "./configs.js";
 import {agentConnect,agentStatus,agentInstaller} from "./agent.js";
-import {cards,fold,variableFields} from "./launch.js";
+import {fold,variableFields} from "./launch.js";
 import {explorer} from "./explorer.js";
-import {catalog as recipes} from "./choices.js";
+import {catalog as recipes,finder,filters,matchesEnvironment,windowsGroups} from "./choices.js";
 import {imageCaption,versionText} from "./versions.js";
 import {sandboxDesk,vmSignals} from "./desk.js";
 import {loadTasks,pendingCopy,capture as saveDisk,taskList,inspectDisk} from "./disks.js";
@@ -17,7 +17,7 @@ const retired=new Set(["discarded","collected","terminated"]);
 const cleanState=w=>w.phase==="active"?"running":w.phase;
 function links(title,hash,style="wb-link"){const a=element("a",title,style);a.href="#"+hash;return a}
 function labelFor(env){
-  const glyph={base:"terminal",python:"code",nodejs:"code",browser:"globe",office:"file",desktop:"desktop",rust:"box",vscode:"code","ai-coding":"code","data-analysis":"layers"};
+  const glyph={base:"terminal",python:"code",nodejs:"code",browser:"globe",office:"file",desktop:"desktop",windows:"windows",rust:"box",vscode:"code","ai-coding":"code","data-analysis":"layers"};
   return group("app-mark env-"+(Object.hasOwn(glyph,env)?env:"base"),icon(glyph[env]||"box"));
 }
 const optional=handler=>handler.catch(e=>{if([403,404,422].includes(e.status))return null;throw e});
@@ -25,6 +25,8 @@ export function workspaceUI(source){
   const ctx=Object.create(source);
   const {request,button,post,notice,panels,openPanel,login,check,confirmAction,until,operations,environmentNames,uuid}=ctx;
   let active=null,requested=null,filter="current",query="",generation=0;
+  const templateFilter={query:"",kind:"all",family:""},starterFilter={query:"",kind:"dev",family:""};
+  let lastCatalog=null,catalogAt=0;
   const can=(permission)=>ctx.access?.administrator || ctx.access?.permissions?.includes(permission);
   const admin=()=>ctx.access?.administrator===true;
   const grant=()=>ctx.access?.personal||ctx.access?.global_access!==false;
@@ -59,15 +61,18 @@ export function workspaceUI(source){
     }
     return "base";
   }
-  async function inventory(){
+  async function inventory({history=false}={}){
     const personal=ctx.access?.personal;
     const global=grant()&&!personal;
-    const [logical,boxes,desktops,quota,projects,diskTasks]=await Promise.all([
-      ctx.health.shared_control?request("v1/sandbox-inventory"):null,
-      global?optional(ctx.collection("v1/sandboxes")):[],global?optional(ctx.collection("v1/workspaces")):[],
+    const current=ctx.health.shared_control&&ctx.health.current_inventory===1&&global&&admin()&&!history;
+    const [logical,allBoxes,allDesktops,quota,projects,diskTasks]=await Promise.all([
+      ctx.health.shared_control?request("v1/sandbox-inventory"+(current?"?view=current":"")):null,
+      global&&!current?optional(ctx.collection("v1/sandboxes")):[],global&&!current?optional(ctx.collection("v1/workspaces")):[],
       global?optional(request("v1/quota")):null,
       global&&ctx.profiles.some(p=>p.capabilities?.includes("managed_volumes"))?optional(ctx.collection("v1/projects")):null,loadTasks(ctx)
     ]);
+    if(current)check(Array.isArray(logical?.current?.sandboxes)&&Array.isArray(logical.current.desktops),"当前实例列表不完整，请刷新。");
+    const boxes=current?logical.current.sandboxes:allBoxes,desktops=current?logical.current.desktops:allDesktops;
     if(personal){
       const mine=logical?.items||[];
       for(let i=0;i<mine.length;i+=6){
@@ -142,12 +147,12 @@ export function workspaceUI(source){
     }
     const order=r=>r.state==="running"?0:retired.has(r.state)?3:transient.has(r.state)?1:2;
     rows.sort((a,b)=>order(a)-order(b)||(Date.parse(b.box?.created_at||b.work?.saved_at)||0)-(Date.parse(a.box?.created_at||a.work?.saved_at)||0));
-    return {rows,quota,diskTasks,limited:!boxes||!grant(),used:logical?.archive_bytes,archiveLimit:logical?.archive_limit_bytes,archiveRemaining:logical?.archive_remaining_bytes,archiveMax:logical?.max_archive_bytes,history:logical?.history};
+    return {rows,quota,diskTasks,current,limited:!boxes||!grant(),used:logical?.archive_bytes,archiveLimit:logical?.archive_limit_bytes,archiveRemaining:logical?.archive_remaining_bytes,archiveMax:logical?.max_archive_bytes,history:logical?.history};
   }
   // Recovery points belong to the same sandbox as its terminal and desktop.
   // Only native memory sessions can hibernate, even when other rows have a viewer.
   async function recovery(){
-    const {rows:all,diskTasks}=await inventory();
+    const {rows:all,diskTasks}=await inventory({history:true});
     const rows=ctx.flow?ctx.flow.filter(all):all;
     const targets=new Map(rows.filter(r=>r.mode==="memory"&&r.desktop&&!r.vm).map(r=>[r.desktop.workspace_id,r]));
     const workspaces=[...targets.values()].map(r=>({...r.desktop,name:r.name,logical:r.id}));
@@ -297,7 +302,12 @@ export function workspaceUI(source){
   }
   function quick(r) {
     const actions=group("actions wb-quick");
-    const add=(label,fn,kind)=>actions.append(button(label,fn,kind));
+    const add=(label,fn,kind)=>{
+      const b=button(label,fn,kind);
+      const shape=({"终端":"terminal","桌面":"desktop","文件":"folder"})[label];
+      if(shape)b.prepend(icon(shape));
+      actions.append(b);
+    };
     if(r.job||r.unassigned||r.brokenDisk){
       actions.append(element("small",r.job?r.job.phase==="attention"?"磁盘任务需要处理":"正在处理磁盘":r.brokenDisk?"可在任务页重试":"已停止授权"));
     }else if(r.state==="running"){
@@ -326,86 +336,175 @@ export function workspaceUI(source){
       return config(r);
     },"wb-link sandbox-name");
     name.title=r.name;
-    const identity=group("wb-identity",labelFor(r.environment),group("wb-title",name,element("small",
-      (environmentNames[r.environment]||r.environment)+(r.graphical?" · 含桌面":"")+(r.work?.warm_pool?" · 预热":""))));
+    const vm=r.work?.vm;
+    const subtitle=vm?.title?[vm.title,vm.image_version||"版本未标注"].join(" · "):
+      (environmentNames[r.environment]||r.environment)+(r.graphical?" · 含桌面":"")+(r.work?.warm_pool?" · 预热":"");
+    const sub=element("small",subtitle);
+    sub.title=[environmentNames[r.environment]||r.environment,r.id].join(" · ");
+    const identity=group("wb-identity",labelFor(vm?.os==="windows"?"windows":r.viewer?"desktop":r.environment),
+      group("wb-title",name,sub));
     const state=r.job?group("wb-title",r.job.phase==="attention"?element("span","需要处理","badge bad"):element("span","磁盘处理中","badge waiting in-progress")):r.brokenDisk?group("wb-title",element("span","准备失败","badge bad")):vmSignals(r,true)||group("wb-title",badge(r.state));
     if(r.box?.reason&&!retired.has(r.state))state.append(element("small",r.box.reason,"error"));
     if(ctx.flow){
       const scope=ctx.flow.linkFor(r);
-      if(scope)identity.lastElementChild.append(element("small","项目 · "+ctx.flow.title(scope.space)));
+      if(scope&&!ctx.flow.filtered&&scope.space!==ctx.flow.home.personal)identity.lastElementChild.append(element("small","项目 · "+ctx.flow.title(scope.space)));
       if(r.work?.vm?.native_count)state.append(links("快照管理 · "+r.work.vm.native_count,"snapshots"));
     }
     const alive=r.box&&r.box.cleanup!=="complete";
     const allocation=alive&&r.resources?r.resources.cpu_millis/1000+" 核 · "+bytes(r.resources.memory_bytes):
       r.state==="hibernated"?"已保存运行状态":r.work?.version?"项目版本 "+r.work.version:"未占用计算资源";
-    return [identity,group("wb-title",element("span",r.work?.vm?.project_mib?"项目盘 "+bytes(r.work.vm.project_mib*2**20):storageNames[r.mode]),element("small",allocation)),state,
-      group("wb-title",element("span",r.network?netNames[r.network]:"按环境策略"),element("small",alive?"到期 "+date(r.expires):r.work?.saved_at?date(r.work.saved_at):"—")),quick(r)];
+    const time=element("small",alive&&r.expires?"到期 "+date(r.expires):r.work?.saved_at?"保存于 "+date(r.work.saved_at):"—");
+    const left=Date.parse(r.expires)-Date.now();
+    if(alive&&left>0&&left<=30*60*1000){
+      time.className="expires-soon";time.title="到期 "+date(r.expires);
+      time.textContent="即将到期 · "+new Date(r.expires).toLocaleTimeString("zh-CN",{hour:"2-digit",minute:"2-digit",hour12:false});
+    }
+    return [identity,state,group("wb-title",element("span",vm?.project_mib?"项目盘 "+bytes(vm.project_mib*2**20):storageNames[r.mode]),element("small",allocation)),
+      group("wb-title",element("span",r.network?netNames[r.network]:"按环境策略"),time),quick(r)];
   }
 
+  function commonActions(catalog,starter){
+    const actions=group(starter?"quick-start":"quick-links");
+    const windows=catalog?.environments?.some(e=>e.qemu&&e.os==="windows"&&e.ready);
+    const brief=(label,hint,shape,fn)=>{
+      const control=button("",fn,"quick-entry");
+      control.append(group("app-mark",icon(shape)),group("wb-title",element("strong",label),starter?element("small",hint):null));
+      if(starter)control.append(icon("next"));
+      control.dataset.choice=shape;
+      actions.append(control);
+    };
+    if(starter)brief("开发环境","选择语言和工具链","code",()=>launch("develop"));
+    if(windows)brief("Windows 桌面","选择系统和软件版本","windows",()=>launch("windows"));
+    brief("导入项目","从本地文件夹或 Git 开始","import",()=>launch("import"));
+    if(ctx.flow&&ctx.flow.allowed(ctx.flow.space())&&ctx.flow.home.execute){
+      brief("分发与测试","选择文件并验证多个环境","test",()=>{location.hash=ctx.flow.route()});
+    }else if(starter)brief("临时任务","仅在运行期间保留文件","terminal",()=>launch("temporary"));
+    return actions;
+  }
+  async function readCatalog(){
+    const data=await request("v1/sandboxes/catalog");
+    login.throwIfAborted();
+    if(!Array.isArray(data.environments))throw new Error("模板列表暂不可用，请重新加载。");
+    lastCatalog=data;catalogAt=Date.now();return data;
+  }
+  function usage(quota){
+    const summary=group("wb-usage usage-strip",group("usage-title",icon("activity"),element("strong","共享配额")));
+    const quantities=[
+      ["实例",quota.used.sandboxes,quota.limits.max_sandboxes,""],
+      ["CPU",quota.used.cpu_millis/1000,quota.limits.cpu_cores," 核"],
+      ["内存",quota.used.memory_bytes/2**30,quota.limits.memory_gib," GiB"]
+    ];
+    for(const [text,used,max,unit] of quantities){
+      if(!Number.isFinite(max)||!Number.isFinite(used))continue;
+      const fmt=v=>Number(v.toFixed(2)).toLocaleString("zh-CN");
+      const item=group("usage-item",group("usage-label",element("span",text),element("strong",fmt(used)+" / "+fmt(max)+unit)));
+      if(max>0){
+        const meter=element("meter");meter.min=0;meter.max=max;meter.value=used;
+        meter.setAttribute("aria-label","已用"+text);
+        meter.setAttribute("aria-valuetext",fmt(used)+" / "+fmt(max)+unit);
+        item.append(meter);
+      }
+      summary.append(item);
+    }
+    if(admin())summary.append(links("查看用量","overview"));
+    return summary;
+  }
   async function list(scope){
     if(!ctx.health.shared_control)return ctx.legacySandboxes();
-    const {rows:all,quota,limited,diskTasks}=await inventory();
+    if(scope)filter=scope;
+    const {rows:all,quota,limited,diskTasks,current}=await inventory({history:filter==="history"});
     const rows=ctx.flow?ctx.flow.filter(all):all;
     login.throwIfAborted();
-    if(scope)filter=scope;
     const interim=rows.filter(r=>!retired.has(r.state));
+    // A slow image registry must not delay terminal or desktop access.
+    // A listing hint never grants access. The dialog rechecks the catalog.
+    const showStarter=!interim.length&&eligible()&&filter==="current"&&!query;
+    let catalog=lastCatalog;
+    const pending=eligible()&&(showStarter||Date.now()-catalogAt>60000)?readCatalog().catch(()=>null):null;
     const controls=group("sandbox-toolbar");
-    const render=group("wb-stack");
+    const render=group("wb-stack sandbox-results");
     const tabs=[
       ["current","当前",r=>!retired.has(r.state)],["running","运行中",r=>r.state==="running"],
       ["asleep","已停止 / 休眠",r=>["hibernated","stopped","paused"].includes(r.state)],
       ["desktop","含桌面",r=>r.graphical&&!retired.has(r.state)],["history","已回收",r=>retired.has(r.state)]
     ];
-    const input=field("查找沙箱",query,"search",{placeholder:"名称、环境或 ID",required:false});
-    input.input.setAttribute("aria-label","查找沙箱");
-    input.label.firstChild?.remove();
-    const choices=group("filter-strip");
+    const input=finder("查找沙箱","名称、环境或 ID",query);
+    const choose=value=>{
+      const needHistory=current&&value==="history";
+      const returning=filter==="history"&&value!=="history";
+      filter=value;
+      if(needHistory||returning||(!interim.length&&filter==="current"&&!query))return ctx.refresh();
+      display();
+    };
+    const choices=filters(ctx,"沙箱筛选",tabs.map(([id,label,match])=>[id,label,id==="history"&&current?null:rows.filter(match).length]),filter,choose);
     const display=()=>{
-      const select=tabs.find(t=>t[0]===filter)||tabs[0];
-      for(const control of choices.children)control.setAttribute("aria-pressed",String(control.dataset.filter===filter));
-      const found=rows.filter(r=>select[2](r)&&[r.name,r.id,r.binding?.sandbox_id,r.environment,environmentNames[r.environment],r.work?.vm?.title,
-        ...Object.entries(r.work?.settings?.labels||{}).flat()].join(" ").toLowerCase().includes(query.toLowerCase()));
+      const selected=tabs.find(t=>t[0]===filter)||tabs[0];
+      choices.apply(filter);
+      const found=rows.filter(r=>selected[2](r)&&matchesEnvironment(query,r.name,r.id,r.binding?.sandbox_id,r.environment,environmentNames[r.environment],r.work?.vm?.title,
+        r.work?.vm?.image_version,...Object.entries(r.work?.settings?.labels||{}).flat()));
       let result;
       if(found.length){
-        result=table(["沙箱 / 环境","保存方式 / 资源","状态","网络 / 到期时间","快捷操作"],found.map(sandboxRow));
+        result=table(["沙箱 / 环境","运行状态","保存方式 / 资源","网络 / 时间","快捷操作"],found.map(sandboxRow));
         result.classList.add("wb-list");
+        result.querySelector("table").setAttribute("aria-label","沙箱列表");
       }else{
         const first=!interim.length&&!query&&filter==="current";
-        result=group("box wb-empty",icon(first?"box":"folder"),element("h2",first?(rows.length?"开始新的工作":"开始第一个沙箱"):"没有匹配的沙箱"),
-          element("p",first?"导入已有项目，或从开发环境和图形桌面开始。":"试试其他状态或清空搜索内容。"));
-        if(first&&ctx.access?.personal&&!eligible()){
-          result.replaceChildren(icon("box"),element("h2","当前账号为只读"),
+        if(first&&eligible()){
+          const title=group("section-title",element("h2","快速开始"),element("small","选择环境，核对配置后再启动。"));
+          if(current||rows.length)title.append(button("查看已回收",()=>choose("history"),"wb-link"));
+          result=group("start-area",title,commonActions(catalog,true));
+          if(catalog?.environments?.length)result.append(templatePicker(catalog,{starter:true}));
+          else if(pending){
+            const wait=element("progress");wait.setAttribute("aria-label","正在加载模板");
+            result.append(group("catalog-loading",wait,element("small","正在加载可用模板…")));
+          }else result.append(links("浏览模板库","templates"));
+        }else if(first&&ctx.access?.personal){
+          result=group("box wb-empty",icon("box"),element("h2","当前账号为只读"),
             element("p","这里只显示属于你的项目。需要创建沙箱或运行代码，请联系管理员授予开发权限。"));
+        }else if(first){
+          result=group("box wb-empty",icon("box"),element("h2","暂无可查看的沙箱"),element("p","请检查项目筛选和当前访问权限。"));
+        }else{
+          result=group("box wb-empty",icon("search"),element("h2","没有匹配的沙箱"),
+            button("查看全部",()=>{query=input.input.value="";return choose("current")}));
         }
-        if(eligible()&&first)result.append(cards(ctx,null,id=>launch(id)));
-        else if(!first)result.append(button("查看全部",()=>{filter="current";query=input.input.value="";display()}));
       }
       render.replaceChildren(result);
       render.dataset.pending=String(rows.some(r=>transient.has(r.state)));
       render.dataset.live=String(!!interim.length);
     };
-    for(const [id,title,test] of tabs){
-      const b=button(title,()=>{filter=id;display()},"filter-item");
-      b.append(element("span",String(rows.filter(test).length)));
-      b.dataset.filter=id;choices.append(b);
-    }
     input.input.oninput=()=>{query=input.input.value.trim();display()};
-    controls.append(choices,input.label);
+    controls.append(choices.node,input.label);
     const out=[];
-    if(eligible()&&(interim.length||filter!=="current"||query))out.push(cards(ctx,null,id=>launch(id)));
     if(limited)out.push(element("p",can("write")?"仅显示此次授权的运行实例。实例更换后需重新授权。":"仅显示已授权的运行实例，文件按只读方式打开。","inline-note"));
     const disks=taskList(ctx,diskTasks,"list",rows);
     if(disks)out.push(disks);
-    if(interim.length||rows.length||query)out.push(controls);
-    display();out.push(render);
-    if(quota) {
-      const summary=group("wb-usage",icon("activity"),element("strong","共享配额"),
-        element("span",quota.used.sandboxes+" / "+quota.limits.max_sandboxes+" 个实例"),
-        element("span",quota.used.cpu_millis/1000+" / "+quota.limits.cpu_cores+" 核"),
-        element("span",bytes(quota.used.memory_bytes)+" / "+quota.limits.memory_gib+" GiB"),
-        admin()?links("查看用量","#overview".slice(1)):null);
-      out.push(summary);
-    }
+    display();
+    if(!showStarter&&(interim.length||rows.length||current||query||filter!=="current")){
+      if(eligible()&&interim.length&&filter!=="history"){
+        const quick=commonActions(catalog,false);
+        out.push(quick);
+        pending?.then(latest=>{
+          if(latest&&!login.aborted&&!quick.contains(document.activeElement))
+            quick.replaceChildren(...commonActions(latest,false).childNodes);
+        });
+      }
+      out.push(group("sandbox-board",controls,render));
+    }else out.push(render);
+    if(quota)out.push(usage(quota));
+    if(showStarter&&pending)pending.then(latest=>{
+      if(login.aborted||!isHome()||filter!=="current"||query)return;
+      const area=render.querySelector(".start-area");
+      if(!area)return;
+      if(!latest){
+        area.querySelector(".catalog-loading")?.replaceWith(button("重新加载模板",()=>ctx.refresh()));
+        return;
+      }
+      catalog=latest;
+      const quick=area.querySelector(".quick-start");
+      if(!quick.contains(document.activeElement))quick.replaceChildren(...commonActions(latest,true).childNodes);
+      const prior=area.querySelector(".catalog-loading,.template-browser");
+      if(prior&&!prior.contains(document.activeElement))prior.replaceWith(templatePicker(latest,{starter:true}));
+    });
     return out;
   }
   async function versions(w){
@@ -502,34 +601,130 @@ export function workspaceUI(source){
         group("actions",button("打开文件",()=>go(r.id,"editor")),button("跨沙箱复制",()=>ctx.files(r.box,r.work&&r.mode!=="memory"?"project":".")))]),
         "打开沙箱后可浏览、复制和下载文件。")];
   }
+  function templatePicker(catalog,{starter=false}={}){
+    const holder=group(starter?"template-browser template-preview":"template-browser");
+    const order=["base","python","nodejs","rust","vscode","ai-coding","browser","data-analysis","office"];
+    const categories=[
+      ["dev","开发环境"],["windows","Windows 桌面"],["desktop","Linux 桌面"],["other","其他环境"]
+    ];
+    const entries=catalog.environments.map(opt=>{
+      const kind=opt.qemu?opt.os==="windows"?"windows":"other":"dev";
+      const title=opt.title||environmentNames[opt.name]||opt.name;
+      return {opt,kind,title,priority:order.indexOf(opt.name)};
+    });
+    const linux=catalog.environments.find(opt=>!opt.qemu&&opt.name==="base"&&opt.hibernate);
+    if(linux)entries.push({opt:linux,kind:"desktop",title:"Linux 图形桌面",priority:-1});
+    const filter=starter?starterFilter:templateFilter;
+    const search=finder("搜索模板","搜索名称、系统、版本或 ID",filter.query);
+    const families=windowsGroups(catalog.environments);
+    const family=select("Windows 系统",families.choices);
+    family.label.className="family-select";
+    family.input.required=false;
+    if(!families.choices.some(([v])=>v===filter.family))filter.family="";
+    family.input.value=filter.family;
+    family.input.onchange=()=>{filter.family=family.input.value;render()};
+    const tabs=[["all","全部"],...categories.filter(([id])=>entries.some(e=>e.kind===id))];
+    if(!tabs.some(([id])=>filter.kind===id))filter.kind=tabs[1]?.[0]||"all";
+    const content=group("catalog-results");
+    const result=element("small");result.setAttribute("role","status");
+    const choices=filters(ctx,"模板类型",tabs.map(([k,label])=>[k,label,k==="all"?null:entries.filter(t=>t.kind===k).length]),
+      filter.kind,value=>{filter.kind=value;render()});
+    const toolbar=group("catalog-toolbar",choices.node,family.label,search.label);
+    const heading=group("section-title",element("h2",starter?"按模板新建":"环境模板"),result);
+    if(starter)heading.append(links("打开模板库","templates"));
+    else if(admin())heading.append(links("管理系统镜像","images"));
+    holder.append(heading,toolbar,content);
+    function tile({opt,kind,title}){
+      const native=kind==="desktop";
+      const use=button("使用模板",()=>native?launch("desktop"):
+        launch(kind==="windows"?"windows":"develop",{environment:opt.name,desktop:!!opt.qemu}),"template-use");
+      use.disabled=!catalog.can_create||!opt.ready;
+      const info=group("wb-title",element("h3",title));
+      const identity=group("wb-identity",labelFor(kind==="windows"?"windows":native||opt.qemu?"desktop":opt.name),info);
+      const meta=group("template-meta");
+      if(opt.qemu){
+        const version=element("span",versionText(opt),"template-version");
+        const id=opt.version_id||opt.name.slice(5);
+        version.title=id;
+        meta.append(version,element("small","ID "+short(id)));
+        info.append(meta);
+      }else{
+        info.append(element("small",native?"XFCE · 可休眠":recipes.find(([key])=>key===opt.name)?.[1]||"Shell · 常用命令"));
+      }
+      const capabilities=[];
+      if(!opt.ready)capabilities.push("暂不可用");
+      else if(!catalog.can_create)capabilities.push("仅可查看");
+      else if(native)capabilities.push("图形桌面");
+      else if(opt.qemu){
+        capabilities.push(opt.managed?"终端 · 桌面":"仅桌面");
+        if(!opt.managed&&(!opt.desktop_web||!catalog.can_network))capabilities.push("仅离线");
+        if(opt.hibernate)capabilities.push("可休眠");
+        if(opt.project_disk)capabilities.push("项目盘");
+        if(opt.assigned&&opt.can_snapshot)capabilities.push("可打快照");
+      }else capabilities.push(opt.desktop?"终端 · 桌面":"终端");
+      if(use.disabled)use.title=opt.ready?"当前账号无创建权限":"当前模板不可用";
+      if(starter){
+        use.replaceChildren(identity,icon("next"));
+        use.className="template-shortcut";
+        use.dataset.kind=kind;
+        if(use.disabled)info.append(element("small",capabilities[0]));
+        return use;
+      }
+      const entry=group("box wb-template template-entry",identity,group("row",element("small",capabilities.join(" · ")),use));
+      entry.dataset.kind=kind;
+      use.setAttribute("aria-description",title+(opt.qemu?" · "+versionText(opt):""));
+      if(!use.disabled)entry.classList.add("selectable");
+      return entry;
+    }
+    function render(){
+      family.label.hidden=filter.kind!=="windows"||!families.choices.length;
+      const found=entries.filter(({opt,title,kind})=>(filter.kind==="all"||filter.kind===kind)&&
+        (family.label.hidden||families.match(opt,filter.family))&&matchesEnvironment(filter.query,
+        title,opt.name,opt.image_version,opt.version_id,kind==="windows"?"Windows 桌面":kind==="desktop"?"Linux XFCE 桌面":"",
+        opt.project_disk?"项目盘":"",opt.hibernate?"休眠":"",recipes.find(([k])=>k===opt.name)?.[1]));
+      choices.apply(filter.kind);
+      result.textContent=filter.query?"找到 "+found.length+" 个模板":"";
+      content.replaceChildren();
+      if(!found.length){
+        content.append(group("box catalog-empty",icon("search"),element("strong",entries.length?"没有匹配的模板":"暂无授权模板"),
+          entries.length?button("清除筛选",()=>{filter.query=search.input.value=filter.family=family.input.value="";filter.kind="all";render();search.input.focus()}):element("small","请联系管理员确认模板授权。")));
+        return;
+      }
+      for(const [kind,label] of categories){
+        const items=found.filter(t=>t.kind===kind).sort((a,b)=>
+          Number(b.opt.ready)-Number(a.opt.ready)||a.priority-b.priority||
+          a.title.localeCompare(b.title,"zh-CN",{numeric:true})||String(b.opt.image_version||"").localeCompare(String(a.opt.image_version||""),"zh-CN",{numeric:true}));
+        if(!items.length)continue;
+        const grid=group("template-catalog");
+        if(filter.kind==="all")content.append(group("catalog-subtitle",element("h3",label),element("small",String(items.length))));
+        for(const entry of items)grid.append(tile(entry));
+        content.append(grid);
+      }
+    }
+    search.input.oninput=()=>{
+      if(starter&&!filter.query&&filter.kind==="dev"&&search.input.value)filter.kind="all";
+      filter.query=search.input.value;
+      render();
+    };
+    render();
+    return holder;
+  }
   async function templates(){
     if(!ctx.health.shared_control)return ctx.legacyTemplates();
     if(!grant())return [group("box wb-stack",element("h2","此密钥只允许访问指定实例"),links("打开已授权的沙箱","sandboxes"))];
-    const catalog=await request("v1/sandboxes/catalog");
-    const gallery=group("template-catalog");
-    const order=["base","python","nodejs","rust","vscode","ai-coding","browser","data-analysis","office"];
-    for(const opt of [...catalog.environments].sort((a,b)=>order.indexOf(a.name)-order.indexOf(b.name))){
-      const title=opt.title||environmentNames[opt.name]||opt.name;
-      const use=button("使用模板",()=>launch("develop",{environment:opt.name,desktop:!!opt.qemu}),"primary");
-      use.disabled=!catalog.can_create||!opt.ready;
-      const web=opt.qemu&&!opt.managed;
-      const audience=opt.admin_only?"仅管理员":opt.assigned?(opt.can_snapshot&&opt.disk_tasks?"已授权 · 可打快照":"已授权"):"仅桌面";
-      const net=opt.network_default==="public"?"预选公网":opt.network_default==="allowlist"?"预选白名单":"联网可选";
-      const access=!opt.ready?"运行环境暂不可用":web?audience+(opt.desktop_web&&catalog.can_network?" · "+net:" · 仅离线"):
-        opt.desktop?"终端 · 桌面":"终端";
-      gallery.append(group("box wb-template",
-        group("wb-identity",labelFor(opt.name),element("h3",title)),
-        opt.qemu?group("image-meta",element("strong",versionText(opt)),element("small",(opt.os==="windows"?"Windows":"Linux")+" · QEMU · ID "+short(opt.version_id||opt.name.slice(5)))):element("p",recipes.find(([key])=>key===opt.name)?.[1]||"Shell · 常用命令"),
-        group("row",element("small",access),use)));
-    }
-    if(catalog.environments.some(opt=>opt.hibernate&&!opt.qemu)){
-      const use=button("使用模板",()=>launch("desktop"),"primary");
-      use.disabled=!catalog.can_create;
-      gallery.append(group("box wb-template",group("wb-identity",labelFor("desktop"),element("h3","图形桌面")),
-        element("p","Linux · XFCE"),group("row",element("small","桌面 · 可休眠"),use)));
-    }
-    return [group("section-title",element("h2","环境模板"),admin()?links("管理系统镜像","images"):element("small","选择一个模板，再按需调整显示、存储和联网方式。")),gallery,
-      ...await savedTemplates(ctx,catalog)];
+    const catalog=await readCatalog();
+    const saved=await optional(savedTemplates(ctx,catalog));
+    login.throwIfAborted();
+    const picker=templatePicker(catalog);
+    if(!saved?.length)return [picker];
+    const custom=group("saved-template-groups",...saved);
+    custom.id="saved-templates";
+    const jump=button("我的与团队模板",()=>{
+      custom.querySelector("h2")?.focus();custom.scrollIntoView({block:"start"});
+    },"wb-link");
+    for(const title of custom.querySelectorAll("h2"))title.tabIndex=-1;
+    picker.firstChild.append(jump);
+    return [picker,custom];
   }
   async function images(){
     const records=ctx.health.instances.flatMap(m=>[...Object.entries(m.images||{}),...Object.entries(m.catalog||{})]);

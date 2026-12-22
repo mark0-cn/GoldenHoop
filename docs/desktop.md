@@ -10,7 +10,7 @@ The desktop runs on a Linux server. From Windows, you can edit a document, run p
 
 ## Connect from Windows
 
-Open the [private HTTPS console](interactive-installation.md#lan-access) in your browser. On a shared installation choose **Sandboxes → New sandbox → Graphical desktop**. Choose resolution and idle hibernation, then open the desktop. To keep the terminal and graphical tools in a single development environment, select a [compatible image and enable its display](agent-workspaces.md#project-work). A file-backed project saves its files. Only a memory desktop preserves running windows. For a standalone desktop service, use its desktop creation screen. New desktops open without an editor window. Resuming a desktop brings back the windows you left open.
+Open the [private HTTPS console](interactive-installation.md#lan-access) in your browser. On a shared installation choose **Sandboxes → New sandbox → Graphical desktop**. If Windows is also available, select **Linux desktop**. Choose resolution and idle hibernation, then open the desktop. To keep the terminal and graphical tools in a single development environment, select a [compatible image and enable its display](agent-workspaces.md#project-work). A file-backed project saves its files. Only a memory desktop preserves running windows. For a standalone desktop service, use its desktop creation screen. New desktops open without an editor window. Resuming a desktop brings back the windows you left open.
 
 The default policy allows up to two local VMs, shared with Firecracker command sandboxes and prebooted VMs. Check the status and expiry of other sandboxes on this page if capacity is occupied. Each running desktop supports up to four viewers. In one browser profile, the newest tab takes input and the others become view-only. Close all viewers before hibernating.
 
@@ -54,7 +54,7 @@ Each desktop snapshot supports a single wake. The **Used snapshots** section lis
 2. Next time, reconnect SSH and open the desktop page. Enter your token and saved workspace ID. Choose **Check status**, then **Resume** if hibernated.
 3. Wait for **Ready to connect** and select **Connect desktop** again. Check the editor and the text you left in it. The workspace ID stays the same. Each resume gives you a new sandbox ID and viewer link.
 
-The default lifetime is 20 minutes per run. For automatic hibernation, choose an idle interval under **Sandboxes → New sandbox → Graphical desktop**. SDKs accept 30 to 1080 seconds, reserving 60 seconds each for startup and snapshot creation. A connected viewer, active foreground work or new input can interrupt the idle countdown. Hibernate manually as the deadline approaches.
+The default lifetime is 20 minutes per run. For automatic hibernation, choose an idle interval under **Resources and lifetime** when creating a Linux desktop. SDKs accept 30 to 1080 seconds, reserving 60 seconds each for startup and snapshot creation. A connected viewer, active foreground work or new input can interrupt the idle countdown. Hibernate manually as the deadline approaches.
 
 Hibernation snapshots are kept by default. A configured retention deadline permanently deletes the saved desktop when it expires. To remove it yourself, find the resumable snapshot under **Storage → Recovery points** and select **Delete**. Save any files you need first.
 

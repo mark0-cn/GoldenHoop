@@ -73,6 +73,7 @@ function setMenu(open) {
   navToggle.textContent = open ? "收起" : "菜单";
 }
 navToggle.onclick = () => setMenu(navToggle.getAttribute("aria-expanded") !== "true");
+document.querySelector("#shell .brand").addEventListener("click",()=>setMenu(false));
 byId("navigation").addEventListener("click", event => {
   if (event.target.closest("a")) setMenu(false);
 });
@@ -2240,7 +2241,11 @@ async function refresh(quiet=false) {
     const placement = health.instances ? "统一控制台" : profiles.some(p => p.placement === "kubernetes") ? "集群实例" :
       profile("local-firecracker")?.capabilities.includes("memory_snapshot") ? "桌面实例" : "当前实例";
     const partial=health.instances?.some(i=>i.online===false || i.worker_ready===false);
-    byId("identity").textContent = placement + " · " + location.host + " · " + (health.worker_ready ? (partial?"部分服务不可用":"已连接") : "等待执行服务");
+    const connection=health.worker_ready?(partial?"部分服务不可用":"已连接"):"等待执行服务";
+    const status=byId("identity");
+    status.title=placement+" · "+location.host+" · "+connection;
+    status.replaceChildren(element("strong",connection),element("span",location.host));
+    byId("shell").classList.toggle("degraded",!health.worker_ready||!!partial);
     byId("identity").classList.toggle("online", health.worker_ready && !partial);
     if(health.workflow&&workbench?.context){
       const ctx=workbench.context;

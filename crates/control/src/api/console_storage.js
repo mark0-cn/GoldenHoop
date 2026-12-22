@@ -1,6 +1,8 @@
 // Project files are immutable versions. A live sandbox directory is not a
 // project folder and stopping a sandbox never deletes a published version.
 import {element,group,field,select,table,short,date} from "./ui.js";
+import {finder,filters} from "./choices.js";
+import {icon} from "./navigation.js";
 import {formatSize,checkField,help,leaf,link} from "./flow.js";
 
 const kinds={file:"文件",folder:"文件夹",build:"构建制品",result:"测试结果"};
@@ -11,7 +13,7 @@ const verbs={project_create:"新建项目",project_share:"调整权限",membersh
   queued:"排队",starting:"启动",transferring:"传输",manual:"人工测试",executing:"测试中",collecting:"回收结果",held:"保留现场",releasing:"释放资源",cancelled:"取消"};
 const status={accepted:"已受理",requested:"已请求",rejected:"未完成",opened:"已打开",editor:"可编辑",reader:"只读",removed:"已移除"};
 function join(dir,name){return dir?dir+"/"+name:name}
-function createProject(ctx,api){
+export function createProject(ctx,api){
   const name=field("项目名称","","text",{placeholder:"例如，客户端兼容性",maxLength:96});
   ctx.openPanel("新建项目空间",element("p","文件、构建版本和测试记录独立保存。只有你主动邀请的成员能访问。"),
     ctx.form([name],"创建项目",async()=>{
@@ -58,32 +60,41 @@ export async function storageView(ctx,api){
   const [data,inventory]=await Promise.all([api.list(id),ctx.inventory()]);
   const active=api.filter(inventory.rows).filter(r=>r.box&&r.state==="running"&&!r.unassigned&&(!r.viewer||r.work?.vm?.desktop_tools));
   const actions=group("actions");
-  const head=group("section-title flow-head",group("wb-title",element("h2",api.title(id)),element("small",
-    data.items.filter(f=>f.kind!=="folder").length+" 个文件版本 · 原始大小 "+formatSize(data.logical_bytes)+" · 去重后 "+formatSize(data.stored_bytes)+
+  const head=group("section-title flow-head",group("wb-title",element("h2","项目文件"),element("small",
+    data.items.filter(f=>f.kind!=="folder").length+" 个版本 · 去重后占用 "+formatSize(data.stored_bytes)+
     (api.project.quota_mib==null?"":" · 空间上限 "+formatSize(api.project.quota_mib*1048576)))),actions);
   const add=button("新建文件夹",()=>{
     const name=field("文件夹名称","","text",{maxLength:96});
     openPanel("新建文件夹",form([name],"新建",async()=>{
       const s=name.input.value.trim();check(s&&!s.includes("/"),"请填写单个文件夹名称。");
-      await api.call(id,"folder_create",{path:join(api.folder,s)});await ctx.refresh();notice("已创建 "+s);
+      await api.call(id,"folder_create",{path:join(api.folder,s)});resetFilter();await panels.close();await ctx.refresh();notice("已创建 "+s);
     }));
   });
   const input=element("input");input.type="file";input.multiple=true;input.hidden=true;
   const browse=button("上传文件",()=>{input.value="";input.click()},"primary");
+  browse.prepend(icon("import"));
+  const project=button("项目管理",()=>{
+    const choices=group("project-actions");
+    if(!api.home.bound&&api.home.write)choices.append(button("新建项目",()=>createProject(ctx,api)));
+    if(mine&&!api.home.bound&&writable)choices.append(button(api.project.personal?"存储策略":"项目成员与策略",()=>manage(ctx,api,data)));
+    choices.append(button("使用记录",()=>history(ctx,api,id)));
+    openPanel("项目管理 · "+api.title(id),element("p","文件原始大小 "+formatSize(data.logical_bytes)+"，去重后占用 "+formatSize(data.stored_bytes)+"。"),choices);
+  });
   if(writable)actions.append(browse,add);
-  if(!api.home.bound&&api.home.write)actions.append(button("新建项目",()=>createProject(ctx,api)));
-  if(mine&&!api.home.bound&&writable)actions.append(button(api.project.personal?"存储策略":"项目成员与策略",()=>manage(ctx,api,data)));
-  actions.append(button("使用记录",()=>history(ctx,api,id)));
+  actions.append(project);
   const box=group("flow-storage",input);
-  const strip=group("filter-strip"),search=field("搜索项目文件","","search",{placeholder:"文件名、版本、提交号",required:false});
-  search.input.setAttribute("aria-label","搜索项目文件");search.label.firstChild?.remove();
+  const view=api.viewState("files");
+  const search=finder("搜索项目文件","文件名、版本、提交号",view.query);
+  const strip=filters(ctx,"文件分类",[["all","全部文件"],["build","构建制品"],["result","测试结果"]],view.tab,
+    value=>{view.tab=value;api.folder="";render()});
+  function resetFilter(){view.tab="all";view.query=search.input.value="";strip.apply("all")}
   const crumbs=group("flow-path");
   const area=group("flow-results");
   const batch=group("flow-batch");batch.hidden=true;
   const info=group("flow-progress");info.hidden=true;info.setAttribute("role","status");
-  const drop=group("flow-drop",element("span","拖入文件上传到当前目录"),element("small","单文件上限 "+formatSize(api.home.max_file_bytes)+" · 重选相同文件可复用已传分片"));
+  const drop=group("flow-drop",icon("import"),element("span","拖入文件即可上传"),element("small","单文件上限 "+formatSize(api.home.max_file_bytes)+" · 支持断点续传"));
   const pathFor=name=>join(api.folder,name);
-  let uploading=false,tab="all";
+  let uploading=false;
   const selected=new Map();
   async function upload(files){
     if(uploading||!files.length)return;
@@ -101,7 +112,7 @@ export async function storageView(ctx,api){
           if(value===null||max===0)progress.removeAttribute("value");else{progress.max=max;progress.value=value}
         });
       }
-      if(!ctx.login.aborted&&info.isConnected){await ctx.refresh();notice("已上传并校验 "+index+" 个文件。")}
+      if(!ctx.login.aborted&&info.isConnected){resetFilter();api.folder=folder;await ctx.refresh();notice("已上传并校验 "+index+" 个文件。")}
     }catch(e){
       if(!ctx.login.aborted){
         progress.remove();note.textContent="已完成 "+(index-1)+" 个。"+ctx.userMessage(e);
@@ -181,21 +192,18 @@ export async function storageView(ctx,api){
             key:keys.get(f.id),signal:AbortSignal.timeout(480000)}):api.call(id,"file_move",{file:f.id,path},keys.get(f.id));
       })));
   }
-  function enter(folder){api.folder=folder;search.input.value="";tab="all";render()}
+  function enter(folder){api.folder=folder;resetFilter();render()}
   function render(){
-    strip.replaceChildren();
-    for(const [key,title] of [["all","全部文件"],["build","构建制品"],["result","测试结果"]]){
-      const b=button(title,()=>{tab=key;api.folder="";render()},"filter-item");
-      b.setAttribute("aria-pressed",String(tab===key));strip.append(b);
-    }
-    crumbs.hidden=tab!=="all";
+    const tab=view.tab;
+    crumbs.hidden=tab!=="all"||!api.folder;
     crumbs.replaceChildren(button(api.title(id),()=>enter(""),"wb-link"));
     let path="";
     for(const name of api.folder.split("/").filter(Boolean)){
       path=join(path,name);const folder=path;
       crumbs.append(element("span","/"),button(name,()=>enter(folder),"wb-link"));
     }
-    const text=search.input.value.trim().toLowerCase();
+    view.query=search.input.value;
+    const text=view.query.trim().toLowerCase();
     const files=[],dirs=new Map();
     for(const f of data.items){
       if(text&&!([f.path,f.version,f.commit].join(" ").toLowerCase().includes(text)))continue;
@@ -214,15 +222,21 @@ export async function storageView(ctx,api){
       checkBox.input.setAttribute("aria-label","选择 "+f.path);
       checkBox.label.lastElementChild.remove();
       checkBox.input.onchange=()=>{if(checkBox.input.checked)selected.set(f.id,f);else selected.delete(f.id);selectedFiles()};
-      const label=button((folder?"▸ ":"")+(tab==="all"&&!text?leaf(f.path):f.path),()=>folder?enter(f.path):detail(f),"wb-link");
+      const label=button(tab==="all"&&!text?leaf(f.path):f.path,()=>folder?enter(f.path):detail(f),"wb-link");
       label.title=f.path;
       const caption=group("wb-title",label,element("small",[kinds[f.kind],f.kind==="build"?f.version:null,f.commit, f.run?"任务 "+short(f.run):null].filter(Boolean).join(" · ")));
       if(!folder){
-        if(writable&&api.home.execute)tools.append(button("发送到沙箱",()=>api.choose(id,[f])),button("测试",()=>api.choose(id,[f],true)));
+        if(writable&&api.home.execute)tools.append(button("发送到沙箱",()=>api.choose(id,[f]),"wb-link"),button("测试",()=>api.choose(id,[f],true),"wb-link"));
         tools.append(button("下载",()=>api.download(f)));
       }
-      if(f.id)tools.append(button(folder?"管理":"详情",()=>detail(f)));
-      return [group("flow-file",(!folder&&writable&&api.home.execute)?checkBox.label:null,caption),folder?"—":formatSize(f.size),
+      if(f.id){
+        const more=button("",()=>detail(f),"file-details");
+        more.title=folder?"管理文件夹":"详情";
+        more.setAttribute("aria-label",more.title+" · "+f.path);more.append(icon("more"));tools.append(more);
+      }
+      const mark=group("flow-file-icon",icon(folder?"folder":f.kind==="build"?"box":f.kind==="result"?"tasks":"file"));
+      mark.dataset.kind=f.kind;
+      return [group("flow-file",(!folder&&writable&&api.home.execute)?checkBox.label:null,mark,caption),folder?"—":formatSize(f.size),
         folder?"—":f.source?short(f.source):"上传",date(f.created_at),tools];
     });
     const rendered=table(["名称 / 版本","大小","来源","保存时间","操作"],rows,text?"没有匹配的文件。":tab==="build"?"在文件详情中发布构建版本。":tab==="result"?"测试完成后可在这里查看输出和日志。":"还没有文件。可从沙箱保存结果，或将文件拖到这里。");
@@ -231,7 +245,7 @@ export async function storageView(ctx,api){
     area.replaceChildren(rendered);selectedFiles();
   }
   search.input.oninput=render;
-  box.append(group("sandbox-toolbar",strip,search.label),crumbs);
+  box.append(group("sandbox-toolbar",strip.node,search.label),crumbs);
   if(writable)box.append(drop);
   box.append(info,batch,area);render();
   const out=[head,box];

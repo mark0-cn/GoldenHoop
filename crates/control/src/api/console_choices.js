@@ -2,6 +2,66 @@
 // belonging to another profile, and never interpret a historical tag as a live registry.
 import { element, field, group, select, short } from "./ui.js";
 import {imageCaption} from "./versions.js";
+import {icon} from "./navigation.js";
+
+// Keep display aliases for search only. The launch and test paths always
+// use the exact authorized catalog entry, even for identical display names.
+function searchText(value) {
+  return String(value).normalize("NFKC").toLowerCase()
+    .replace(/windows/g,"win")
+    .replace(/(32|64)\s*位/g,(_,n)=>n==="32"?"x86":"x64")
+    .replace(/[\s·._\-/()（）]+/g,"");
+}
+export function matchesEnvironment(query,...values) {
+  const text=values.filter(v=>v!=null).map(searchText).join(" ");
+  return query.trim().replace(/(32|64)\s+位/g,"$1位").split(/\s+/u).every(word=>text.includes(searchText(word)));
+}
+// A system label is just a display filter. Never derive an image ID,
+// operating system or permission from the administrator's display name.
+export function windowsGroups(options) {
+  const names=new Map();
+  for(const o of options){
+    if(!o.qemu||o.os!=="windows")continue;
+    const title=o.title||"";
+    const label=title.includes("·")?title.split("·",1)[0].trim():"";
+    if(label)names.set(o.name,label);
+  }
+  const labels=[...new Set(names.values())].sort((a,b)=>a.localeCompare(b,"zh-CN",{numeric:true}));
+  const choices=labels.length>1?[["","全部系统"],...labels.map(label=>[label,label])]:[];
+  return {choices,match:(o,value)=>!value||names.get(o.name)===value};
+}
+export function finder(label,placeholder,value="") {
+  const view=field("",value,"search",{placeholder,required:false,spellcheck:false});
+  view.input.setAttribute("aria-label",label);
+  view.label.classList.add("quick-find");
+  view.label.prepend(icon("search"));
+  return view;
+}
+
+// Reuse the same options and counts when the toolbar fits only a select.
+// Each layout exposes exactly one control for a given filter.
+export function filters(ctx,label,tabs,initial,onSelect){
+  const root=group("filter-strip");
+  root.setAttribute("role","group");root.setAttribute("aria-label",label);
+  const compact=select(label,[]);
+  compact.label.className="compact-filter";
+  compact.label.firstChild.remove();
+  const apply=value=>{
+    compact.input.value=value;
+    for(const b of root.children)b.setAttribute("aria-pressed",String(b.dataset.filter===value));
+  };
+  const choose=value=>{apply(value);onSelect(value)};
+  for(const [id,title,count] of tabs){
+    const b=ctx.button(title,()=>choose(id),"filter-item");
+    b.dataset.filter=id;
+    if(count!=null)b.append(element("span",String(count)));
+    root.append(b);
+    compact.input.add(new Option(count==null?title:title+" ("+count+")",id));
+  }
+  compact.input.onchange=()=>choose(compact.input.value);
+  apply(initial);
+  return {node:group("filter-switch",root,compact.label),apply};
+}
 
 export const catalog = [
   ["python","Python · pip · uv"],["nodejs","Node.js · npm · pnpm"],["rust","Rust · Cargo"],

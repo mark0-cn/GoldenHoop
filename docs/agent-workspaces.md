@@ -88,7 +88,9 @@ For automation, read `GET /v1/resource-policy`, update its complete `policy` obj
 
 Use a matching CLI or SDK with the unified HTTPS endpoint. Run `goldenhoop capabilities`. When the service advertises `sandbox_launch`, use **Sandboxes** for commands, graphical sessions and saved projects. One PostgreSQL control store tracks identities, history, quota and grants. Kubernetes schedules workloads. The gateway serves HTTPS and interactive previews.
 
-1. Choose **Sandboxes → New sandbox**. Start with development, project import, a graphical desktop or a temporary task. Review the files before uploading a folder. The console detects Cargo, Node.js, Python and declarative development container hints. Common secrets, dependencies and build directories are skipped. Git import uses an HTTPS URL without credentials and requires AI coding or VS Code. It does not run repository setup hooks.
+Open **Sandboxes** and choose a project next to the page title. Use **Terminal**, **Desktop**, **Files** or **Resume** directly from an existing row. Select **Reclaimed** to find past runs. On small screens, use the status menu above the list.
+
+1. If no sandbox is active, choose a **Quick start** action or a template. You can also choose **New sandbox** for development, project import, an available desktop or a temporary task. Review the files before uploading a folder. The console detects Cargo, Node.js, Python and declarative development container hints. Common secrets, dependencies and build directories are skipped. Git import uses an HTTPS URL without credentials and requires AI coding or VS Code. It does not run repository setup hooks.
 2. Choose what to keep. Temporary runs are disposable. Saving files preserves the project and dependency caches after releasing compute. Hibernation requires an approved offline base desktop and also restores programs and windows. A development image can offer a desktop with file retention. Compatible running sandboxes can enable a desktop without replacing the run.
 3. Choose offline, default allowlist or public access. The proxy supports HTTPS on public IPv4 port 443. Public access also supports HTTP GET and HEAD on port 80. Private addresses, host and metadata destinations remain blocked. Review blocked domains under **Network management**. Add or remove exact hostnames with permission.
    On shared installations, administrators can review the default software sources under **System management → Network policy**. Changes affect existing allowlist connections and new requests. Removing a default does not remove a separate project exception. The service checks the revision before applying and recording a change.
@@ -209,6 +211,8 @@ For common creation, command, file and cleanup calls, use `from goldenhoop.compa
 <a name="qemu-disks"></a>
 
 ## Use a QEMU disk as a sandbox
+
+Select **New sandbox → Windows desktop** to choose an environment and check its image version. When multiple system groups are available, filter by **Windows system** first. You can also search the **Template library** by system, software, version or ID. **Use template** opens the configuration form. Resources are allocated only after confirmation.
 
 GoldenHoop includes no operating system disk. Administrators import versions under **System management → Images**. Users launch the approved versions under **Templates** or **Sandboxes → New sandbox**.
 

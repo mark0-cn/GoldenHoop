@@ -472,6 +472,10 @@ def console_states(browser, assets, server_url, token):
         expect(page.locator("#dialogTitle")).to_contain_text("沙箱操作")
         page.locator("#close").click()
         expect(page.locator("#panel")).to_be_hidden()
+        # At 320 px the account controls live inside the collapsed menu.
+        expect(page.locator("#logout")).to_be_hidden()
+        page.locator("#navToggle").click()
+        expect(page.locator("#logout")).to_be_visible()
         page.locator("#logout").click()
         panel_navigation(page,server_url,token)
         inventory_flows(page,server_url,token)

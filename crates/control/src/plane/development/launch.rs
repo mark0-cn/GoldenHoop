@@ -718,6 +718,17 @@ impl Unified {
     ) -> Result<Response, Fault> {
         let hub = config.dev.as_ref().ok_or_else(missing)?;
         let owner = self.dev_actor();
+        let current_only = req.method() == Method::GET
+            && parts == ["v1", "sandbox-inventory"]
+            && req.uri().query() == Some("view=current");
+        // The physical inventory includes other principals' runs. Browser
+        // accounts and scoped keys keep the original owner-scoped paths.
+        if current_only && (self.caller.is_some() || self.principal.is_some() || owner != self.id) {
+            return Err(Fault(
+                FORBIDDEN,
+                "Current installation inventory requires an administrator",
+            ));
+        }
         if req.method() == Method::GET
             && parts == ["v1", "sandbox-inventory"]
             && self.principal.is_none()
@@ -811,10 +822,15 @@ impl Unified {
                 .map_err(|_| internal())?;
                 let left = projects.left(&b, owner, "");
                 let legacy = goldenhoop_store::WORKSPACE_ARCHIVE_BUDGET as u64;
-                Ok(Json(json!({"items":items,"archive_bytes":used,"max_archive_bytes":MAX_ARCHIVE,"history":limit(&c,Metric::Versions,3),
+                let mut view = json!({"items":items,"archive_bytes":used,"max_archive_bytes":MAX_ARCHIVE,"history":limit(&c,Metric::Versions,3),
                     "archive_remaining_bytes":left.get(&Metric::ArchiveMib).map(|v|v*MIB),
-                    "archive_limit_bytes":limit(&c,Metric::ArchiveMib,legacy/MIB)*MIB}))
-                .into_response())
+                    "archive_limit_bytes":limit(&c,Metric::ArchiveMib,legacy/MIB)*MIB});
+                if current_only {
+                    let (boxes, desktops) =
+                        store.current_workbench().await.map_err(|_| internal())?;
+                    view["current"] = json!({"sandboxes":boxes,"desktops":desktops});
+                }
+                Ok(Json(view).into_response())
             }
             (&Method::GET, ["v1", "sandboxes", id, "binding"]) => {
                 let w = hub

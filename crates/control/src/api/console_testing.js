@@ -1,6 +1,7 @@
 // Multi-environment plans keep human decisions, byte verification and program
 // results distinct. The server owns every job, including browser disconnects.
 import {element,group,table,field,select,date,short} from "./ui.js";
+import {finder,filters,matchesEnvironment} from "./choices.js";
 import {checkField,downloadBlob,formatSize,help,link,many,picker} from "./flow.js";
 
 const modes={deliver:"文件分发",manual:"人工测试",verify:"文件校验",command:"自动测试",handoff:"失败后人工接管"};
@@ -43,7 +44,7 @@ export async function planDialog(ctx,api,id,files=[],test=false,chosen=null,skip
     const option=checkField(api.name(row),row.id===chosen?.id);
     option.label.append(element("small",short(row.box.id)+" · "+(row.viewer?"仅桌面":"支持命令")));
     live.append(option.label);
-    targets.push({option,viewer:row.viewer,snapshot:row.viewer&&row.mode==="temporary"&&row.work?.vm?.can_snapshot,
+    targets.push({option,viewer:row.viewer,keywords:[row.work?.vm?.title,row.work?.vm?.image_version,row.box.id],snapshot:row.viewer&&row.mode==="temporary"&&row.work?.vm?.can_snapshot,
       target:{kind:"sandbox",sandbox_id:ctx.uuid(row.box.id)}});
   }
   for(const env of catalog.environments.filter(e=>e.ready&&catalog.can_create&&!api.home.bound)){
@@ -51,14 +52,16 @@ export async function planDialog(ctx,api,id,files=[],test=false,chosen=null,skip
     const option=checkField(names(ctx,env));
     option.label.append(element("small",viewer?"仅桌面":"支持命令"));
     templates.append(option.label);
-    targets.push({option,viewer,snapshot:viewer&&env.can_snapshot,web:env.desktop_web,
+    targets.push({option,viewer,keywords:[env.title,env.name,env.version_id,env.os],snapshot:viewer&&env.can_snapshot,web:env.desktop_web,
       target:{kind:"template",environment:env.name,desktop:!!env.qemu}});
   }
   const title=field("任务名称",test?"兼容性测试":"分发文件","text",{maxLength:96});
   const pick=select("目标来源",[...(live.children.length?[["sandbox","已有沙箱"]]:[]),...(templates.children.length?[["template","从模板新建"]]:[])]);
   if(test&&templates.children.length&&!chosen)pick.input.value="template";
   const search=field("筛选环境","","search",{required:false,placeholder:"Windows 7、Office 或名称"});
-  const groupBox=group("flow-stack",group("flow-pair",pick.label,search.label),live,templates);
+  const matchCount=element("small");matchCount.setAttribute("role","status");
+  const groupBox=group("flow-stack",group("flow-pair",pick.label,search.label),live,templates,matchCount);
+  const picked=group("flow-picked");
   const selected=()=>targets.filter(t=>t.option.input.checked);
   const selectAll=button("全选筛选结果",()=>toggle(true)),clear=button("清空选择",()=>toggle(false));
   function toggle(value){
@@ -87,7 +90,7 @@ export async function planDialog(ctx,api,id,files=[],test=false,chosen=null,skip
   const advanced=element("details",null,"flow-attachments");
   advanced.append(element("summary","更多分发设置"),group("flow-stack",title.label,destination.label,count.label));
   const fields=[section("输入文件 · "+api.title(id),dataNode),
-    section("目标环境",groupBox,group("actions",selectAll,clear)),
+    section("目标环境",groupBox,group("actions",selectAll,clear),picked),
     group("flow-pair",network.label,ttl.label),snapshot.label,advanced];
   if(test){fields.unshift(title);advanced.querySelector(".flow-stack").prepend(destination.label)}
   if(test)fields.push(section("测试与回收",mode.label,modeHelp,command,outputs.label,frame.label,release.label,hold.label,submitAction.label));
@@ -119,7 +122,19 @@ export async function planDialog(ctx,api,id,files=[],test=false,chosen=null,skip
   });
   function update(){
     const rows=selected(),win=rows.some(t=>t.viewer),newVm=rows.some(t=>t.target.kind==="template");
-    for(const t of targets)t.option.label.hidden=!t.option.label.textContent.toLowerCase().includes(search.input.value.trim().toLowerCase());
+    for(const t of targets)t.option.label.hidden=!matchesEnvironment(search.input.value,t.option.label.textContent,...t.keywords);
+    const shown=targets.filter(t=>t.target.kind===pick.input.value&&!t.option.label.hidden);
+    matchCount.textContent=shown.length?"可选 "+shown.length+" 个环境":"没有符合条件的环境，请调整筛选或目标来源。";
+    clear.hidden=!rows.length;
+    selectAll.hidden=!shown.length;
+    const hidden=rows.filter(t=>!shown.includes(t));
+    picked.hidden=!hidden.length;
+    picked.replaceChildren(element("small","其他已选目标"),...hidden.map(t=>{
+      const title=t.option.label.querySelector("span").textContent;
+      const remove=button(title+" ×",()=>{t.option.input.checked=false;update();search.input.focus()},"flow-chip");
+      remove.setAttribute("aria-label","移除 "+title);
+      return remove;
+    }));
     live.hidden=pick.input.value!=="sandbox";templates.hidden=!live.hidden;
     network.label.hidden=ttl.label.hidden=release.label.hidden=!newVm;
     destination.label.hidden=win;
@@ -127,7 +142,7 @@ export async function planDialog(ctx,api,id,files=[],test=false,chosen=null,skip
     count.label.hidden=rows.length<2;
     if(count.label.hidden)count.input.value="";
     advanced.hidden=test&&win&&count.label.hidden;
-    content.querySelector(".form-actions .primary").disabled=!rows.length||(!test&&!fileList().length);
+    content.querySelector(".form-actions .primary").disabled=!rows.length||(!fileList().length&&(!test||mode.input.value==="verify"));
     snapshot.input.disabled=!rows.length||rows.some(t=>!t.snapshot);
     snapshot.label.hidden=snapshot.input.disabled;
     frame.label.hidden=!rows.length||mode.input.value!=="manual"||rows.some(t=>!t.viewer);
@@ -140,7 +155,13 @@ export async function planDialog(ctx,api,id,files=[],test=false,chosen=null,skip
     summaryRow.textContent="已选 "+fileList().length+" 个文件 · "+rows.length+" 个环境"+(newVm?" · 新环境将占用配额":"")+
       (rows.some(t=>t.target.kind==="sandbox")?" · 已有沙箱不自动回收":"");
   }
-  content.onchange=update;search.input.oninput=update;update();
+  // A text field fires change on blur, before the click on a removable
+  // target. Replacing that button here would swallow the first click.
+  content.onchange=e=>{if(e.target.matches("select,input[type=checkbox]"))update()};
+  search.input.oninput=update;update();
+  content.classList.add("plan-form");
+  search.input.addEventListener("keydown",event=>{if(event.key==="Enter")event.preventDefault()});
+  content.addEventListener("invalid",e=>{const detail=e.target.closest("details");if(detail)detail.open=true},true);
   openPanel(test?"创建测试任务":"发送到沙箱",content);
 }
 
@@ -233,22 +254,52 @@ async function reportDialog(ctx,api,id,run,all){
 export async function runIndex(ctx,api){
   const id=api.space(),d=await api.list(id),can=api.allowed(id)&&api.home.execute;
   const {button,openPanel}=ctx;
-  const jobs=group("flow-stack");
-  const live=d.runs.filter(r=>!r.terminal);
-  if(live.length)jobs.dataset.pending="true";
+  const jobs=group("flow-runs");
   const controls=group("actions",link("管理文件","files"));
   if(can)controls.append(button("发送到沙箱",()=>api.choose(id,[])),button("创建测试任务",()=>api.choose(id,[],true),"primary"));
-  const summaryBox=group("section-title flow-head",group("wb-title",element("h2",api.title(id)),element("small",live.length+" 项进行中 · "+d.runs.length+" 次提交")),controls);
-  const rows=d.runs.map(r=>{
+  const review=r=>r.mine&&!!(r.counts.manual||r.counts.held);
+  const running=r=>!r.terminal&&!review(r);
+  const info=d.runs.length?d.runs.filter(review).length+" 项待处理 · "+d.runs.filter(running).length+" 项进行中":"选择项目中的文件，分发到已有沙箱或新建的测试环境。";
+  const summaryBox=group("section-title flow-head",group("wb-title",element("h2","任务记录"),element("small",info)),controls);
+  const view=api.viewState("runs");
+  const search=finder("搜索分发与测试","任务名称、类型或 ID",view.query);
+  const options=[["all","全部",()=>true],["review","待处理",review],["active","进行中",running],
+    ["failed","有失败",r=>!!r.counts.failed],["done","已完成",r=>r.terminal]];
+  const tabs=filters(ctx,"按任务状态筛选",options.map(([id,label,test])=>[id,label,id==="all"?null:d.runs.filter(test).length]),
+    view.tab,tab=>{view.tab=tab;draw()});
+  const body=group("task-results");
+  if(d.runs.some(r=>!r.terminal))jobs.dataset.pending="true";
+  function task(r){
     const progress=element("progress");progress.max=r.total;
     progress.value=Object.entries(r.counts).filter(([s])=>terminal(s)).reduce((n,[,c])=>n+c,0);
     progress.setAttribute("aria-label",r.name+" 完成进度");
-    const view=()=>reportDialog(ctx,api,id,r.id,d);
-    return [group("wb-title",button(r.name,view,"wb-link"),element("small",modes[r.mode]+" · "+short(r.id))),
-      group("wb-title",progress,element("small",summary(r.counts))),date(r.created_at),
-      button(r.counts.manual||r.counts.held?"处理任务":"查看报告",view,r.counts.manual?"terminal-action":"")];
-  });
-  jobs.append(table(["任务","进度","提交时间","操作"],rows,"还没有分发或测试记录。选择一个构建版本，或直接创建测试计划。"));
+    const detail=()=>reportDialog(ctx,api,id,r.id,d);
+    const pending=review(r);
+    const [label,tone]=pending?[r.counts.manual?"待确认":"保留现场","waiting"]:!r.terminal?["进行中","working"]:
+      r.counts.failed?["有失败","bad"]:r.counts.cancelled?["已取消",""]:r.counts.delivered?["已送达","good"]:["已通过","good"];
+    progress.dataset.tone=tone;
+    const action=pending&&can?"处理任务":"查看报告";
+    return [group("wb-title",button(r.name,detail,"wb-link"),element("small",modes[r.mode]+" · "+short(r.id))),
+      element("span",label,"badge "+tone),
+      group("wb-title",group("run-progress",progress,element("span",progress.value+" / "+r.total)),element("small",summary(r.counts))),
+      date(r.created_at),button(action,detail,pending&&can?"terminal-action":"")];
+  }
+  function draw(){
+    const test=options.find(row=>row[0]===view.tab)?.[2]||options[0][2];
+    const visible=d.runs.filter(r=>test(r)&&matchesEnvironment(view.query,r.name,modes[r.mode],r.id));
+    // Surface human decisions first, preserving the server's chronological order within each group.
+    const priority=r=>review(r)?0:r.terminal?2:1;
+    visible.sort((a,b)=>priority(a)-priority(b));
+    const tableNode=table(["任务","状态","目标进度","提交时间","操作"],visible.map(task),
+      d.runs.length?"没有符合条件的任务。":"还没有分发或测试记录。");
+    if(!visible.length&&d.runs.length)tableNode.append(button("清除筛选",()=>{
+      search.input.value=view.query="";tabs.apply("all");view.tab="all";draw();
+    },"wb-link"));
+    body.replaceChildren(tableNode);
+  }
+  search.input.oninput=()=>{view.query=search.input.value;draw()};
+  if(d.runs.length||view.query||view.tab!=="all")jobs.append(group("sandbox-toolbar",tabs.node,search.label));
+  jobs.append(body);draw();
   const plans=group("flow-stack",element("h2","我的测试计划"));
   const ci=plan=>{
     const name=field("流水线名称","","text",{placeholder:"例如，每日构建"});
