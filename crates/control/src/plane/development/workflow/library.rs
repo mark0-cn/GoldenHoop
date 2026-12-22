@@ -277,8 +277,18 @@ impl Context<'_> {
             return Err(busy());
         }
         tx.commit().await?;
+        // A CI trigger is not a project reader. Do not reveal which chunks
+        // other members possess or allow a digest to stand in for their data.
+        let received = self.ci_parts(id).await?;
         let mut missing = Vec::new();
         for (index, sha) in spec.chunks.iter().enumerate() {
+            if received
+                .as_ref()
+                .is_some_and(|v| !v.contains(&(index as i64)))
+            {
+                missing.push(index);
+                continue;
+            }
             let found=sqlx::query("UPDATE flow_chunks SET used_at=$1 WHERE space=$2 AND sha=$3 AND size_bytes=$4 AND state='ready'")
               .bind(now()).bind(self.space.to_string()).bind(sha).bind(length(&spec,index)? as i64).execute(self.db()).await?;
             if found.rows_affected() != 1 {
@@ -286,6 +296,22 @@ impl Context<'_> {
             }
         }
         Ok(json!({"upload":id,"missing":missing,"chunk_bytes":CHUNK_BYTES}))
+    }
+    async fn ci_parts(&self, id: Uuid) -> R<Option<BTreeSet<i64>>> {
+        let ci: Option<String> = sqlx::query_scalar(
+            "SELECT integration FROM flow_integration_receipts WHERE request=$1 AND kind='upload'",
+        )
+        .bind(id.to_string())
+        .fetch_optional(self.db())
+        .await?;
+        if ci.is_none() {
+            return Ok(None);
+        }
+        let slots: Vec<i64> = sqlx::query_scalar("SELECT slot FROM flow_ci_parts WHERE upload=$1")
+            .bind(id.to_string())
+            .fetch_all(self.db())
+            .await?;
+        Ok(Some(slots.into_iter().collect()))
     }
     pub(super) async fn chunk(&self, id: Uuid, n: usize, body: Body) -> R<()> {
         let spec = self.staged(id).await?;
@@ -298,6 +324,9 @@ impl Context<'_> {
         }
         self.write(self.role().await?)?;
         self.new_part(&bytes).await?;
+        sqlx::query("INSERT INTO flow_ci_parts(upload,slot) SELECT request,$2 FROM flow_integration_receipts
+            WHERE request=$1 AND kind='upload' ON CONFLICT DO NOTHING")
+          .bind(id.to_string()).bind(n as i64).execute(self.db()).await?;
         Ok(())
     }
     pub(super) async fn finish_upload(&self, id: Uuid) -> R<Value> {
@@ -311,6 +340,13 @@ impl Context<'_> {
             .try_acquire()
             .map_err(|_| busy())?;
         let s = self.staged(id).await?;
+        if self
+            .ci_parts(id)
+            .await?
+            .is_some_and(|slots| slots.len() != s.chunks.len())
+        {
+            return Err(Fault::conflict("Missing upload chunk"));
+        }
         let mut parts = vec![];
         let mut hash = Sha256::new();
         for (n, sha) in s.chunks.iter().enumerate() {

@@ -148,6 +148,21 @@ async fn project_storage_check(api: &Router, admin: &str, reader: &str, store: &
     )
     .await;
     let trigger = issued["token"].as_str().unwrap();
+    let isolated_upload=ok(api,trigger,path,json!({"action":"upload_start","spec":{"path":"input.txt","size":6,"sha256":sha,"chunks":[sha]}})).await;
+    assert_eq!(isolated_upload["missing"], json!([0]));
+    let input = isolated_upload["upload"].as_str().unwrap();
+    let ci_end = json!({"action":"upload_finish","upload":input});
+    assert_eq!(
+        call(api, trigger, Method::POST, path, ci_end.clone())
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        chunk(api, trigger, &format!("{path}/uploads/{input}/0"), "sample").await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(ok(api, trigger, path, ci_end).await["sha256"], sha);
     let (code, summary) = call(api, trigger, Method::GET, "/v1/workflow", Value::Null).await;
     assert_eq!(code, StatusCode::OK);
     assert_eq!(summary["plan_id"], plan_id["plan_id"]);

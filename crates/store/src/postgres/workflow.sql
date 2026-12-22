@@ -35,6 +35,10 @@ CREATE TABLE IF NOT EXISTS flow_uploads (
     expires BIGINT NOT NULL, size_bytes BIGINT NOT NULL, spec TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS flow_upload_expiry ON flow_uploads(expires);
+CREATE TABLE IF NOT EXISTS flow_ci_parts (
+    upload TEXT REFERENCES flow_uploads(id) ON DELETE CASCADE,
+    slot BIGINT NOT NULL, PRIMARY KEY(upload,slot)
+);
 CREATE TABLE IF NOT EXISTS flow_plans (
     id TEXT PRIMARY KEY, space TEXT NOT NULL REFERENCES flow_spaces(id), owner TEXT NOT NULL,
     title TEXT NOT NULL, created BIGINT NOT NULL, spec TEXT NOT NULL

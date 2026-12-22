@@ -272,6 +272,7 @@ impl Context<'_> {
                 sha256: f.sha256.clone(),
                 bytes: f.size,
             });
+            s.reason.clear();
             self.event("delivered", Some(f.id), &sid.to_string())
                 .await?;
         }
@@ -335,6 +336,7 @@ impl Context<'_> {
             s.snapshot = Some(j.target);
             if operation == Operation::Restore {
                 s.snapshot_op = None;
+                s.outputs.clear();
                 s.attempt += 1;
                 s.release_at = None;
                 s.execution = None;
@@ -504,7 +506,9 @@ impl Context<'_> {
             index -= 1;
         }
         if let Some(path) = p.outputs.get(index) {
-            let f = self.collect_output(sid, path, s.run, s.id).await?;
+            let f = self
+                .collect_output(sid, path, s.run, s.id, s.attempt)
+                .await?;
             s.outputs.push(f.id);
             self.event("result", Some(f.id), &s.run.to_string()).await?;
             return Ok(());

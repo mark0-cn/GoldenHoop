@@ -18,6 +18,7 @@ pub(super) fn file_url(sandbox: Uuid, path: &str) -> R<String> {
 }
 fn status(s: StatusCode) -> Fault {
     match s {
+        StatusCode::TOO_MANY_REQUESTS => quota(),
         StatusCode::NOT_FOUND => Fault(s, "Source file or sandbox not found"),
         StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY => {
             bad("Check file path, size and runtime support")
@@ -26,6 +27,27 @@ fn status(s: StatusCode) -> Fault {
         CONFLICT => busy(),
         _ => Fault(UNAVAILABLE, "Sandbox transfer unavailable"),
     }
+}
+// A legacy agent reports an oversized stream as HTTP 429, just like a
+// capacity denial. Choose chunk staging only for a verified regular file.
+fn needs_parts(files: &[goldenhoop_protocol::FileInfo], path: &str) -> bool {
+    files.iter().any(|f| {
+        f.path == path
+            && f.kind == goldenhoop_protocol::FileKind::File
+            && f.size > WORKSPACE_FILE_LIMIT
+    })
+}
+async fn large_source(m: &Member, sid: Uuid, path: &str) -> R<bool> {
+    let parent = path.rsplit_once('/').map_or(".", |(p, _)| p);
+    let query = reqwest::Url::parse_with_params("https://local.invalid/", [("path", parent)])
+        .map_err(|_| invalid())?;
+    let url = format!(
+        "/v1/sandboxes/{sid}/directories?{}",
+        query.query().ok_or_else(invalid)?
+    );
+    let items: Vec<goldenhoop_protocol::FileInfo> =
+        m.exchange(Method::GET, &url, None).await.map_err(status)?;
+    Ok(needs_parts(&items, path))
 }
 impl Context<'_> {
     pub(super) async fn runtime(&self, sid: Uuid) -> R<(Option<Workspace>, String)> {
@@ -73,17 +95,11 @@ impl Context<'_> {
             (body, None)
         } else {
             let m = self.root.dev_member()?;
-            let req = m.request(Method::GET, &file_url(sid, path)?)?;
-            let response = m.direct_request(req).await.map_err(status)?;
-            if matches!(
-                response.status(),
-                StatusCode::BAD_REQUEST
-                    | StatusCode::PAYLOAD_TOO_LARGE
-                    | StatusCode::UNPROCESSABLE_ENTITY
-            ) && self.can_stage_linux(&profile, ws.as_ref())
-            {
+            if self.can_stage_linux(&profile, ws.as_ref()) && large_source(m, sid, path).await? {
                 return self.import_large(sid, path, origin).await;
             }
+            let req = m.request(Method::GET, &file_url(sid, path)?)?;
+            let response = m.direct_request(req).await.map_err(status)?;
             if !response.status().is_success() {
                 return Err(status(response.status()));
             }
@@ -174,9 +190,10 @@ impl Context<'_> {
         path: &str,
         run: Uuid,
         step: Uuid,
+        attempt: u32,
     ) -> R<Entry> {
         let origin = Origin {
-            id: fingerprint_id("output", step, path),
+            id: fingerprint_id("output", step, &format!("{attempt}/{path}")),
             path: format!("results/{run}/{step}/{path}"),
             kind: FileKind::Result,
             source: Some(sid),
@@ -341,4 +358,24 @@ pub(in crate::plane::development) async fn before_close(
             .await?;
     }
     Ok(())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use goldenhoop_protocol::{FileInfo, FileKind as Kind};
+    #[test]
+    fn only_stage_a_large_regular_file_on_the_exact_path() {
+        let path = "project/big.zip";
+        let mut f = FileInfo {
+            path: path.into(),
+            kind: Kind::File,
+            size: WORKSPACE_FILE_LIMIT,
+        };
+        assert!(!needs_parts(std::slice::from_ref(&f), path));
+        f.size += 1;
+        assert!(needs_parts(std::slice::from_ref(&f), path));
+        assert!(!needs_parts(std::slice::from_ref(&f), "other/big.zip"));
+        f.kind = Kind::Symlink;
+        assert!(!needs_parts(&[f], path));
+    }
 }

@@ -176,6 +176,11 @@ async function reportDialog(ctx,api,id,run,all){
     const name=env?names(ctx,env):t.name;
     const elapsed=t.started_at?Math.max(0,Math.floor(((t.finished_at||Date.now())-t.started_at)/1000))+" 秒":"—";
     const why=[reason(t.reason),t.note,t.exit_code!=null?"退出码 "+t.exit_code:null,t.release_at&&!terminal(t.state)?"保留至 "+date(t.release_at):null,t.reclaimed?"已核实回收":null].filter(Boolean).join(" · ");
+    if(t.delivered.length){
+      controls.append(button("收件清单",()=>openPanel("实际送达文件",element("p",name),
+        ...t.delivered.map(file=>group("box wb-title",element("strong",file.name),element("small",formatSize(file.bytes)),
+          ctx.copyButton("复制实际文件名",leaf(file.name)),ctx.copyButton("复制 SHA-256",file.sha256))))));
+    }
     return [group("wb-title",element("strong",name),element("small",t.sandbox_id?short(t.sandbox_id):"待分配")),
       group("wb-title",stateLabel(t.state),element("small",why)),elapsed,controls];
   });

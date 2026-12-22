@@ -135,7 +135,8 @@ export function projectFlow(ctx){
     };
     const buttons=group("flow-choices",
       button("从存储发送文件",async()=>choose(pick.input.value,[],false,r)),
-      button("保存到平台存储",()=>saveFrom(r)));
+      button("保存到平台存储",()=>saveFrom(r)),
+      button("查看收件记录",async()=>{await finish("可在「查看报告 → 收件清单」复制实际文件名。",pick.input.value,route())}));
     if(!r.viewer)buttons.append(button("打开沙箱文件",async()=>{await panels.close();ctx.go(r.id,"editor")}));
     if(r.work?.vm?.can_snapshot)buttons.append(button("管理快照",async()=>{await panels.close();location.hash="snapshots"}));
     const identity=element("small",r.viewer?"收发位置为 Windows 公共桌面。无需虚拟机联网。":"项目空间独立于沙箱磁盘。文件按版本保存。");

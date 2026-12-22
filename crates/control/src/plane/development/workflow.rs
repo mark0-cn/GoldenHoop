@@ -418,7 +418,7 @@ pub(in crate::plane) async fn handle(
             c.write(role)?;
             let key = key.ok_or_else(invalid)?;
             let scoped_key = if let Some(t) = &integration {
-                format!("ci:{}:{key}", t.id)
+                format!("\u{0001}ci:{}:{key}", t.id)
             } else {
                 key
             };
