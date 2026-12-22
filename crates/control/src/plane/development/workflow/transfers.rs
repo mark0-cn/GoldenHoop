@@ -201,6 +201,29 @@ impl Context<'_> {
             commit: String::new(),
             version: String::new(),
         };
+        if path == "@screen.png" {
+            let (ws, profile) = self.runtime(sid).await?;
+            if profile != qemu::CONSOLE || self.bound() {
+                return Err(denied());
+            }
+            let a = self
+                .user
+                .desktop_access(self.hub, ws.as_ref().ok_or_else(gone)?, sid)
+                .await?;
+            if !a.windows {
+                return Err(denied());
+            }
+            let stored = self.root.store()?.sandbox(sid).await.map_err(vm::fault)?;
+            let bytes = a
+                .registry
+                .workflow_frame(a.target, stored.handle.as_ref().ok_or_else(gone)?)
+                .await
+                .map_err(|_| bad("Cannot collect the approved desktop screenshot"))?;
+            let expected = digest(&bytes);
+            return self
+                .write_body(origin, Body::from(bytes), Some(expected))
+                .await;
+        }
         self.transfer_in(sid, path, origin).await
     }
     pub(super) async fn send_file(&self, sid: Uuid, entry: &Entry, destination: &str) -> R<String> {

@@ -77,6 +77,11 @@ impl Context<'_> {
                 (console, Some(w))
             }
         };
+        if p.outputs.iter().any(|v| v == "@screen.png") && (!console || p.mode != Mode::Manual) {
+            return Err(bad(
+                "A desktop screenshot requires an explicit manual Windows test",
+            ));
+        }
         if console {
             if matches!(p.mode, Mode::Command | Mode::Handoff) {
                 return Err(bad("Automatic commands require a managed image"));
@@ -178,7 +183,7 @@ impl Context<'_> {
                         .check(&b, self.actor, &settings.environment, metric, need)
                         .is_err()
                     {
-                        s.reason = format!("Waiting for {metric:?} capacity");
+                        s.waiting = format!("Waiting for {metric:?} capacity");
                         return Ok(());
                     }
                 }

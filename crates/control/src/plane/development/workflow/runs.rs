@@ -73,6 +73,8 @@ pub(super) struct Step {
     pub snapshot_op: Option<Uuid>,
     pub verdict: Option<bool>,
     pub reason: String,
+    #[serde(default)]
+    pub waiting: String,
     pub note: String,
     pub release_at: Option<i64>,
     pub reclaimed: bool,
@@ -112,6 +114,7 @@ impl Step {
             snapshot_op: None,
             verdict: None,
             reason: String::new(),
+            waiting: String::new(),
             note: String::new(),
             release_at: None,
             reclaimed: false,
@@ -127,6 +130,7 @@ impl Step {
         self.sandbox_id.ok_or_else(gone)
     }
     pub(super) fn to(&mut self, next: Stage) {
+        self.waiting.clear();
         if self.state != next {
             self.changed_at = now()
         }
@@ -291,7 +295,7 @@ impl Context<'_> {
         }
         let def = self.validate_plan(&plan).await?;
         let caps = self.root.store()?.budget().await.map_err(vm::fault)?;
-        let mut tx = self.db().begin().await?;
+        let mut tx = writer(self.db()).await?;
         self.lock_space(&mut tx).await?;
         let active: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM flow_steps c JOIN flow_runs r ON r.id=c.run
@@ -374,7 +378,7 @@ impl Context<'_> {
         {
             return Err(invalid());
         }
-        let mut tx = self.db().begin().await?;
+        let mut tx = writer(self.db()).await?;
         let current: Vec<String> = sqlx::query_scalar(
             "SELECT record FROM flow_steps WHERE run=$1 ORDER BY ordinal FOR UPDATE",
         )
@@ -441,7 +445,7 @@ impl Context<'_> {
         let count = |phase: Stage| rows.iter().filter(|s| s.state == phase).count();
         Ok(
             json!({"run":id,"name":def.plan.name,"mode":def.plan.mode,"owner":owner,"mine":owner==self.actor,
-            "plan_id":plan,"inputs":def.files,"steps":rows,"terminal":terminal,"diff":diff,
+            "plan_id":plan,"inputs":def.files,"output_paths":def.plan.outputs,"steps":rows,"terminal":terminal,"diff":diff,
             "passed":count(Stage::Passed),"failed":count(Stage::Failed),"cancelled":count(Stage::Cancelled),
             "delivered":count(Stage::Delivered),"held":count(Stage::Held),"manual":count(Stage::Manual),
             "queued":count(Stage::Queued),"total":rows.len()}),

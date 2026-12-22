@@ -22,6 +22,10 @@ Create a project under **Storage** and select it in the project picker. Open the
 
 ### Access and retention
 
+Select several versions to move, download, delete or copy them to another project. A cross-project copy requires edit access on both ends. It has an independent ID, retention policy and chunk storage. The original stays in place. Open a run's delivery receipt to copy the actual name if Windows added a prefix.
+
+Manual tests on display-only Windows desktops can opt in to a screenshot when the operator submits a verdict. This is off by default. Hide sensitive information first. The project can read the captured image. The controller reports a collection failure if the KubeVirt screenshot API is unavailable. Tests can also declare screenshot and report files in their output lists.
+
 Project owners can grant read or edit access to activated accounts. Only the administrator can share with an API key ID. Project members can see build data, logs and test outputs. Keep secrets out of files, arguments and output. Sharing never delegates a desktop or a private image grant. New operations and queued steps recheck authorization after revocation.
 
 The storage view shows logical and deduplicated sizes. Matching 4 MiB chunks are reused within a project. Resume with the identical request key and file within 24 hours. Retention settings apply to new versions. Running inputs are pinned. Quotas charge logical versions, and background collection removes unreferenced chunks after a grace period. The Windows public desktop is visible to other Windows accounts on the same VM. Linux development sandboxes normally receive files under `/workspace/project`. Large file staging requires a compatible Linux development image and sufficient writable space. Other runtimes retain their agent-specific size limits.

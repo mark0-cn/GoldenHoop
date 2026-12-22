@@ -240,4 +240,41 @@ async fn project_storage_check(api: &Router, admin: &str, reader: &str, store: &
     );
     let history = ok(api, admin, path, json!({"action":"history"})).await;
     assert!(history["items"].as_array().unwrap().len() > 5);
+    let copy_path = format!("{path}/copies");
+    let copy =
+        json!({"file":build["id"],"target_space":store.installation_id(),"path":"copied.txt"});
+    let (code, result) = call(api, admin, Method::POST, &copy_path, copy.clone()).await;
+    assert_eq!(code, StatusCode::OK, "{result}");
+    assert_eq!(result["sha256"], sha);
+    assert_ne!(result["id"], build["id"]);
+    assert_eq!(
+        call(api, reader, Method::POST, &copy_path, copy).await.0,
+        StatusCode::NOT_FOUND
+    );
+    let start = |name: &str| json!({"action":"upload_start","spec":{"path":name,"size":5,"chunks":[format!("{:x}",Sha256::digest(b"equal"))]}});
+    let left = ok(api, admin, path, start("parallel-a")).await;
+    let right = ok(api, admin, path, start("parallel-b")).await;
+    let a = format!("{path}/uploads/{}/0", left["upload"].as_str().unwrap());
+    let b = format!("{path}/uploads/{}/0", right["upload"].as_str().unwrap());
+    let both = tokio::join!(
+        chunk(api, admin, &a, "equal"),
+        chunk(api, admin, &b, "equal")
+    );
+    assert_eq!(both, (StatusCode::NO_CONTENT, StatusCode::NO_CONTENT));
+    let (a, b) = tokio::join!(
+        ok(
+            api,
+            admin,
+            path,
+            json!({"action":"upload_finish","upload":left["upload"]})
+        ),
+        ok(
+            api,
+            admin,
+            path,
+            json!({"action":"upload_finish","upload":right["upload"]})
+        )
+    );
+    assert_ne!(a["id"], b["id"]);
+    assert_eq!(a["sha256"], b["sha256"]);
 }

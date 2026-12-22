@@ -28,6 +28,14 @@ mod scheduler;
 
 type Tx<'a> = Transaction<'a, Any>;
 type R<T> = Result<T, Fault>;
+// The shared metadata pool defaults to repeatable read. Like the scheduler,
+// workflow writers take row locks under READ COMMITTED. After waiting for a
+// competing writer, re-read admission totals and conditional insert results.
+async fn writer(db: &AnyPool) -> R<Tx<'static>> {
+    Ok(db
+        .begin_with("BEGIN ISOLATION LEVEL READ COMMITTED")
+        .await?)
+}
 fn now() -> i64 {
     Utc::now().timestamp_millis()
 }
@@ -250,12 +258,14 @@ impl<'a> Context<'a> {
          .execute(self.db()).await?;
         Ok(())
     }
-    async fn claim(&self, key: &str, cmd: &Cmd) -> R<Uuid> {
+    async fn claim(&self, key: &str, cmd: &impl Serialize) -> R<Uuid> {
         let fp = goldenhoop_store::fingerprint(cmd).map_err(|_| invalid())?;
+        let mut tx = writer(self.db()).await?;
         let id = Uuid::new_v4();
         sqlx::query("INSERT INTO flow_actions(actor,space,request_key,fingerprint,target,created) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING")
           .bind(self.actor.to_string()).bind(self.space.to_string()).bind(key).bind(&fp).bind(id.to_string()).bind(now())
-          .execute(self.db()).await?;
+          .execute(&mut *tx).await?;
+        tx.commit().await?;
         let (digest,target):(String,String)=sqlx::query_as("SELECT fingerprint,target FROM flow_actions WHERE actor=$1 AND space=$2 AND request_key=$3")
           .bind(self.actor.to_string()).bind(self.space.to_string()).bind(key).fetch_one(self.db()).await?;
         if digest != fp {
@@ -375,6 +385,11 @@ pub(in crate::plane) async fn handle(
     }
     let role = c.role().await?;
     match (req.method(), path) {
+        (&Method::POST, ["copies"]) if integration.is_none() => {
+            c.write(role)?;
+            let _slot = engine.inbound.try_acquire().map_err(|_| busy())?;
+            Ok(Json(c.copy_version(req).await?).into_response())
+        }
         (&Method::GET, ["files", raw]) => {
             let file = canonical(raw)?;
             if let Some(t) = integration {

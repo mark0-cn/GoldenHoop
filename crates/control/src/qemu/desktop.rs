@@ -216,6 +216,42 @@ fn node_error() -> ApiError {
     unavailable("Desktop node did not confirm the operation")
 }
 impl Registry {
+    /// Collect a single PNG from KubeVirt after explicit owner opt-in. Check
+    /// the launcher and VMI again after reading, before publishing any bytes.
+    pub async fn workflow_frame(&self, target: Target, h: &RuntimeHandle) -> Result<Vec<u8>> {
+        if target.sandbox != h.sandbox_id || self.desktop_target(h).await? != target {
+            return Err(missing());
+        }
+        let ns = &self.cluster.config.namespace;
+        let route = format!(
+            "/apis/subresources.kubevirt.io/v1/namespaces/{ns}/virtualmachineinstances/gh-run-{}/vnc/screenshot",
+            target.sandbox
+        );
+        let mut response = self
+            .cluster
+            .request(reqwest::Method::GET, &route)?
+            .timeout(Duration::from_secs(30))
+            .send()
+            .await
+            .map_err(|_| node_error())?;
+        if response.status() != reqwest::StatusCode::OK {
+            return Err(unavailable("Desktop screenshot unavailable"));
+        }
+        let mut data = Vec::new();
+        while let Some(part) = response.chunk().await.map_err(|_| node_error())? {
+            if data.len().saturating_add(part.len()) > 16 * 1024 * 1024 {
+                return Err(unavailable("Desktop frame too large"));
+            }
+            data.extend_from_slice(&part);
+        }
+        if !data.starts_with(b"\x89PNG\r\n\x1a\n")
+            || !data.ends_with(b"IEND\xaeB\x60\x82")
+            || self.desktop_target(h).await? != target
+        {
+            return Err(unavailable("Desktop frame identity changed"));
+        }
+        Ok(data)
+    }
     /// Per-file maximum in bytes. Zero disables all guest transfers.
     pub fn upload_limit(&self) -> u64 {
         self.cluster.config.desktop.as_ref().map_or(0, |n| n.upload)

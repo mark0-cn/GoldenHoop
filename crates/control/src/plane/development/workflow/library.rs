@@ -71,6 +71,50 @@ impl Origin {
 }
 
 impl Context<'_> {
+    /// Copy one immutable version into another independently authorized space.
+    /// Keep distinct chunk identities across membership and retention domains.
+    pub(super) async fn copy_version(&self, req: Request<Body>) -> R<Value> {
+        #[derive(Serialize, Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Copy {
+            file: Uuid,
+            target_space: Uuid,
+            path: String,
+        }
+        let key = goldenhoop_control::http::idempotency_key(req.headers())
+            .map_err(|_| invalid())?
+            .to_owned();
+        let copy: Copy = presets::json_body(req, 4096).await?;
+        if self.bound() || copy.target_space == self.space || !valid_path(&copy.path) {
+            return Err(invalid());
+        }
+        let target = Context::new(self.user, self.root, self.hub, copy.target_space);
+        target.write(target.role().await?)?;
+        let f = self.entry(copy.file).await?;
+        if f.kind == FileKind::Folder {
+            return Err(invalid());
+        }
+        let id = self.claim(&key, &copy).await?;
+        let _lock = self
+            .hub
+            .workspace_lock(id)?
+            .try_lock_owned()
+            .map_err(|_| busy())?;
+        let mut source = Origin::file(id, copy.path, f.version, f.commit, Some(f.id));
+        source.kind = if f.kind == FileKind::Build {
+            FileKind::Build
+        } else {
+            FileKind::File
+        };
+        let data = self.file_body(&self.entry(copy.file).await?).await?;
+        self.event("copy_out", Some(copy.file), &copy.target_space.to_string())
+            .await?;
+        let entry = target.write_body(source, data, Some(f.sha256)).await?;
+        target
+            .event("copy_in", Some(entry.id), &self.space.to_string())
+            .await?;
+        Ok(json!(entry))
+    }
     pub(super) async fn lock_space(&self, tx: &mut Tx<'_>) -> R<Uuid> {
         let owner: String =
             sqlx::query_scalar("SELECT owner FROM flow_spaces WHERE id=$1 FOR UPDATE")
@@ -210,11 +254,13 @@ impl Context<'_> {
     async fn new_part(&self, data: &[u8]) -> R<BlobRef> {
         let sha = digest(data);
         let id = Uuid::new_v4();
+        let mut tx = writer(self.db()).await?;
         let row=sqlx::query("INSERT INTO flow_chunks(space,sha,blob,size_bytes,used_at,state) VALUES($1,$2,$3,$4,$5,'pending')
             ON CONFLICT(space,sha) DO UPDATE SET used_at=excluded.used_at WHERE flow_chunks.state<>'deleting'
             RETURNING blob,size_bytes,state")
             .bind(self.space.to_string()).bind(&sha).bind(id.to_string()).bind(data.len() as i64).bind(now())
-            .fetch_optional(self.db()).await?.ok_or_else(busy)?;
+            .fetch_optional(&mut *tx).await?.ok_or_else(busy)?;
+        tx.commit().await?;
         let id = uuid(row.try_get("blob")?)?;
         if row.try_get::<i64, _>("size_bytes")? != data.len() as i64 {
             return Err(mismatch());
@@ -237,13 +283,15 @@ impl Context<'_> {
         if saved != reference {
             return Err(mismatch());
         }
+        let mut tx = writer(self.db()).await?;
         let changed = sqlx::query(
             "UPDATE flow_chunks SET state='ready',used_at=$1 WHERE blob=$2 AND state<>'deleting'",
         )
         .bind(now())
         .bind(id.to_string())
-        .execute(self.db())
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
         if changed.rows_affected() != 1 {
             return Err(busy());
         }
@@ -267,7 +315,7 @@ impl Context<'_> {
             return Ok(json!({"upload":id,"missing":[],"file":saved}));
         }
         let policy = self.root.store()?.budget().await.map_err(vm::fault)?;
-        let mut tx = self.db().begin().await?;
+        let mut tx = writer(self.db()).await?;
         self.reserve(&mut tx, id, spec.size, &policy).await?;
         let count=sqlx::query("INSERT INTO flow_uploads(id,space,actor,expires,size_bytes,spec) VALUES($1,$2,$3,$4,$5,$6)
             ON CONFLICT(id) DO UPDATE SET expires=excluded.expires WHERE flow_uploads.actor=excluded.actor AND flow_uploads.spec=excluded.spec")
@@ -280,6 +328,19 @@ impl Context<'_> {
         // A CI trigger is not a project reader. Do not reveal which chunks
         // other members possess or allow a digest to stand in for their data.
         let received = self.ci_parts(id).await?;
+        // The live upload manifest protects these chunks from collection.
+        // A single read also avoids racing a different upload of the same
+        // content with a redundant last-used write per part.
+        let ready: BTreeMap<String, i64> = sqlx::query_as::<_, (String, i64)>(
+            "SELECT sha,size_bytes FROM flow_chunks WHERE space=$1 AND state='ready'
+              AND sha IN (SELECT jsonb_array_elements_text(CAST($2 AS jsonb)))",
+        )
+        .bind(self.space.to_string())
+        .bind(encode(&spec.chunks)?)
+        .fetch_all(self.db())
+        .await?
+        .into_iter()
+        .collect();
         let mut missing = Vec::new();
         for (index, sha) in spec.chunks.iter().enumerate() {
             if received
@@ -289,9 +350,7 @@ impl Context<'_> {
                 missing.push(index);
                 continue;
             }
-            let found=sqlx::query("UPDATE flow_chunks SET used_at=$1 WHERE space=$2 AND sha=$3 AND size_bytes=$4 AND state='ready'")
-              .bind(now()).bind(self.space.to_string()).bind(sha).bind(length(&spec,index)? as i64).execute(self.db()).await?;
-            if found.rows_affected() != 1 {
+            if ready.get(sha).copied() != Some(length(&spec, index)? as i64) {
                 missing.push(index)
             }
         }
@@ -402,7 +461,7 @@ impl Context<'_> {
             return Ok(f);
         }
         let budget = self.root.store()?.budget().await.map_err(vm::fault)?;
-        let mut tx = self.db().begin().await?;
+        let mut tx = writer(self.db()).await?;
         let expiry = self.reserve(&mut tx, id, size, &budget).await?;
         let expires_at = if kind == FileKind::Folder {
             None
@@ -559,7 +618,7 @@ impl Context<'_> {
         Ok(json!(self.commit_file(o, &parts, file.sha256).await?))
     }
     pub(super) async fn delete_file(&self, file: Uuid) -> R<Value> {
-        let mut tx = self.db().begin().await?;
+        let mut tx = writer(self.db()).await?;
         self.lock_space(&mut tx).await?;
         let item: Option<String> =
             sqlx::query_scalar("SELECT record FROM flow_files WHERE space=$1 AND id=$2 FOR UPDATE")
@@ -589,7 +648,7 @@ impl Context<'_> {
         if !valid_path(&path) {
             return Err(invalid());
         }
-        let mut tx = self.db().begin().await?;
+        let mut tx = writer(self.db()).await?;
         self.lock_space(&mut tx).await?;
         let src: Option<String> =
             sqlx::query_scalar("SELECT record FROM flow_files WHERE id=$1 AND space=$2")

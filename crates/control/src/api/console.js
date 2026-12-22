@@ -148,6 +148,9 @@ function userMessage(error) {
   if (error.name==="TimeoutError") return "服务响应超时。请刷新查看进度，已提交的操作可能仍在执行。";
   if (error instanceof TypeError && /fetch/i.test(error.message)) return "连接中断。请检查网络，刷新核对操作结果。";
   const known=[
+    [/CI requires an offline/i,"流水线需要使用新建的离线环境，并在成功后自动释放。"],
+    [/desktop screenshot/i,"请检查桌面截屏权限和当前实例状态。"],
+    [/workflow trigger/i,"流水线授权已过期或已被撤销。"],
     [/project permission/i,"当前账号在这个项目空间没有所需权限。"],
     [/project, file or test not found/i,"项目、文件或测试已移除，或访问权已变更。"],
     [/project name already used/i,"已有同名项目，请换一个名称。"],

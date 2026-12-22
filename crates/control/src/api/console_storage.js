@@ -146,8 +146,40 @@ export async function storageView(ctx,api){
 
   function selectedFiles(){
     batch.hidden=!selected.size;
+    const targets=api.writable().filter(([space])=>space!==id);
     batch.replaceChildren(element("strong","已选 "+selected.size+" 个文件"),button("发送到沙箱",()=>api.choose(id,[...selected.values()])),
-      button("创建测试任务",()=>api.choose(id,[...selected.values()],true),"primary"),button("清空选择",()=>{selected.clear();render()}));
+      button("创建测试任务",()=>api.choose(id,[...selected.values()],true),"primary"),
+      button("移动",()=>place(null)),button("复制到项目",()=>place(targets)),button("下载",async()=>{for(const f of selected.values())await api.download(f)}),
+      button("删除",async()=>{
+        if(!await confirmAction("将删除已选择的 "+selected.size+" 个文件版本。已送达沙箱的副本不受影响。","删除所选"))return;
+        await batchAction(async f=>api.call(id,"file_delete",{file:f.id}));
+      },"danger"),button("清空选择",()=>{selected.clear();render()}));
+  }
+  async function batchAction(fn){
+    const count=selected.size;
+    let done=0;
+    for(const item of [...selected.values()]){
+      try{await fn(item);done++;selected.delete(item.id)}
+      catch(e){
+        if(done){await panels.close();await ctx.refresh()}
+        throw new Error("已完成 "+done+"/"+count+"。"+ctx.userMessage(e))
+      }
+    }
+    if(panels.current())await panels.close();
+    await ctx.refresh();notice("已处理 "+done+" 个文件版本。");
+  }
+  function place(targets){
+    if(targets&&!targets.length)return ctx.openPanel("复制到项目",element("p","请先新建团队项目，或取得其他项目的编辑权限。"),
+      !api.home.bound?button("新建项目",()=>createProject(ctx,api)):null);
+    const target=targets?select("目标项目",targets):null;
+    const folder=help(field("目标文件夹","","text",{required:false,placeholder:"留空表示根目录"}),"可填多级文件夹。同版本同路径的文件不会覆盖。");
+    const keys=new Map([...selected.keys()].map(k=>[k,ctx.key()]));
+    ctx.openPanel(target?"复制到项目":"移动所选文件",element("p",target?"目标项目中的成员将能查看这些副本。":"仅调整当前项目中的文件路径。"),
+      form([...(target?[target]:[]),folder],target?"确认复制":"确认移动",()=>batchAction(f=>{
+        const path=join(folder.input.value.trim(),leaf(f.path));
+        return target?ctx.request("v1/workflow/"+ctx.uuid(id)+"/copies",{method:"POST",body:{file:f.id,target_space:target.input.value,path},
+            key:keys.get(f.id),signal:AbortSignal.timeout(480000)}):api.call(id,"file_move",{file:f.id,path},keys.get(f.id));
+      })));
   }
   function enter(folder){api.folder=folder;search.input.value="";tab="all";render()}
   function render(){

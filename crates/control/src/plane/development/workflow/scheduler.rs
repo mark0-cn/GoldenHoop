@@ -69,7 +69,7 @@ struct Work {
 }
 
 async fn claim(db: &AnyPool, id: &str) -> R<Option<Work>> {
-    let mut tx = db.begin().await?;
+    let mut tx = writer(db).await?;
     // Lock the run while granting a slot, so two consumers cannot both take
     // the last slot of a plan with an explicit concurrency limit.
     let Some(row)=sqlx::query("SELECT r.auth,r.spec,r.space,s.record,s.revision FROM flow_steps s JOIN flow_runs r ON s.run=r.id
@@ -130,6 +130,8 @@ async fn tick(config: &Config, root: &Unified, limit: Arc<Semaphore>, id: &str) 
     };
     let prev = item.step.state;
     let previous_reason = item.step.reason.clone();
+    let previous_wait = item.step.waiting.clone();
+    item.step.waiting.clear();
     let ticket = item.ticket.to_string();
     let outcome = {
         let future = item.advance(config, root, limit, hub);
@@ -148,7 +150,7 @@ async fn tick(config: &Config, root: &Unified, limit: Arc<Semaphore>, id: &str) 
         Ok(delay) => delay,
         Err(e) => item.failed(e),
     };
-    let mut tx = db.begin().await?;
+    let mut tx = writer(db).await?;
     let s = &item.step;
     let locked = sqlx::query("SELECT id FROM flow_runs WHERE id=$1 FOR UPDATE")
         .bind(s.run.to_string())
@@ -177,10 +179,10 @@ async fn tick(config: &Config, root: &Unified, limit: Arc<Semaphore>, id: &str) 
             SELECT 1 FROM flow_steps WHERE run=$1 AND state NOT IN ('passed','failed','cancelled','delivered'))")
             .bind(s.run.to_string()).execute(&mut *tx).await?;
     }
-    if s.state != prev || previous_reason != s.reason {
+    if s.state != prev || previous_reason != s.reason || previous_wait != s.waiting {
         sqlx::query("INSERT INTO flow_events(id,space,actor,at_ms,action,target,detail) VALUES($1,$2,$3,$4,$5,$6,$7)")
           .bind(Uuid::new_v4().to_string()).bind(item.space.to_string()).bind(item.identity.actor.to_string())
-          .bind(now()).bind(s.state.key()?).bind(id).bind(&s.reason).execute(&mut *tx).await?;
+          .bind(now()).bind(s.state.key()?).bind(id).bind(if s.waiting.is_empty(){&s.reason}else{&s.waiting}).execute(&mut *tx).await?;
     }
     tx.commit().await?;
     Ok(())
@@ -191,7 +193,7 @@ impl Work {
         let plan = &self.definition.plan;
         let elapsed = now().saturating_sub(s.changed_at);
         if s.state == Stage::Releasing {
-            s.reason = "Awaiting verified resource cleanup".into();
+            s.waiting = "Awaiting verified resource cleanup".into();
             return 5000;
         }
         let revoked = error.0 == FORBIDDEN
@@ -212,7 +214,7 @@ impl Work {
                     _ => 12_000,
                 }
         {
-            s.reason = error.1.to_owned();
+            s.waiting = error.1.to_owned();
             return 3000;
         }
         s.reason = error.1.to_owned();

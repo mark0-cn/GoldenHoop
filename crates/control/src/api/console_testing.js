@@ -17,6 +17,7 @@ function reason(s){
   const patterns=[
     [/Waiting for (.+) capacity/,"资源不足，正在等待可用配额。"],[/Waiting for Windows/,"等待 Windows 文件服务就绪。"],
     [/Destination exists/,"目标存在同名文件，内容不同。请改名后重试。"],[/file name, guest agent/,"请检查公共桌面的文件名和文件服务。"],
+    [/approved desktop screenshot/,"截图收集失败，请检查桌面状态和 KubeVirt 截图支持。"],[/Workspace store unavailable/,"存储正在重试，稍后再查看。"],
     [/Source file/,"找不到要收集的文件，请核对路径。"],[/project permission|Project permission/i,"项目权限已变更。"],
     [/quota|capacity/i,"请核对当前剩余配额。"],[/Awaiting verified/,"正在确认实例与写入层已回收。"],
     [/Sandbox stopped/,"测试完成前实例已停止。"],[/digest/,"文件回读校验未通过。"],
@@ -68,6 +69,7 @@ export async function planDialog(ctx,api,id,files=[],test=false,chosen=null,skip
   const ttl=field("新环境有效时间（分钟）","60","number",{min:2,max:1440});
   const count=field("并行数量","","number",{min:1,required:false,placeholder:"自动 · 按实时资源排队"});
   const snapshot=checkField("分发后保存原生快照");
+  const frame=checkField("提交人工结论时保存桌面截图到项目（成员可见）");
   const mode=select("运行方式",Object.entries(modes).filter(([m])=>m!=="deliver"));
   const modeHelp=element("small");
   const executable=help(field("程序","","text",{required:false,placeholder:"例如 python3"}),"只在支持命令的环境运行。不要在参数中填写凭据。");
@@ -83,7 +85,7 @@ export async function planDialog(ctx,api,id,files=[],test=false,chosen=null,skip
   const fields=[title,section("输入文件 · "+api.title(id),dataNode),
     section("目标环境",groupBox,group("actions",selectAll,clear)),
     section("分发设置",destination.label,group("flow-pair",network.label,ttl.label),count.label,snapshot.label)];
-  if(test)fields.push(section("测试与回收",mode.label,modeHelp,command,outputs.label,release.label,hold.label,submitAction.label));
+  if(test)fields.push(section("测试与回收",mode.label,modeHelp,command,outputs.label,frame.label,release.label,hold.label,submitAction.label));
   fields.push(summaryRow);
   const keys=new Map();
   const stable=k=>{if(!keys.has(k))keys.set(k,ctx.key());return keys.get(k)};
@@ -100,6 +102,8 @@ export async function planDialog(ctx,api,id,files=[],test=false,chosen=null,skip
       snapshot:!snapshot.input.disabled&&snapshot.input.checked,ttl_seconds:Number(ttl.input.value)*60,
       parallelism:count.input.value?Number(count.input.value):null,release_success:test&&release.input.checked,
       hold_failure_seconds:test?Number(hold.input.value)*60:0};
+    if(plan.outputs.includes("@screen.png"))throw new Error("保存画面请勾选专门的截图选项。");
+    if(test&&frame.input.checked&&!frame.label.hidden)plan.outputs.push("@screen.png");
     const fingerprint=JSON.stringify(plan);
     if(test){
       const saved=await api.call(id,"test_plan_create",{plan},stable(fingerprint));
@@ -115,6 +119,8 @@ export async function planDialog(ctx,api,id,files=[],test=false,chosen=null,skip
     network.label.hidden=ttl.label.hidden=release.label.hidden=!newVm;
     snapshot.input.disabled=!rows.length||rows.some(t=>!t.snapshot);
     snapshot.label.hidden=snapshot.input.disabled;
+    frame.label.hidden=!rows.length||mode.input.value!=="manual"||rows.some(t=>!t.viewer);
+    if(frame.label.hidden)frame.input.checked=false;
     for(const o of mode.input.options)if(["command","handoff"].includes(o.value))o.disabled=win;
     command.hidden=!["command","handoff"].includes(mode.input.value);
     executable.input.required=!command.hidden&&test;
@@ -147,6 +153,7 @@ async function reportDialog(ctx,api,id,run,all){
     const result=select("测试结论",[["pass","通过"],["fail","失败"]]);
     const note=field("备注","","text",{required:false,maxLength:600});
     openPanel("提交人工测试结果",element("p",t.name+" · "+short(t.sandbox_id)),
+      report.output_paths?.includes("@screen.png")?element("p","提交时将截取当前画面，项目成员可见。请先隐藏敏感信息。","flow-info"):null,
       form([result,note],"确认提交",()=>decide(t,result.input.value,note.input.value)));
   }
   const rows=tasks.map(t=>{
@@ -175,7 +182,7 @@ async function reportDialog(ctx,api,id,run,all){
     const env=index.get(t.environment||t.target.environment);
     const name=env?names(ctx,env):t.name;
     const elapsed=t.started_at?Math.max(0,Math.floor(((t.finished_at||Date.now())-t.started_at)/1000))+" 秒":"—";
-    const why=[reason(t.reason),t.note,t.exit_code!=null?"退出码 "+t.exit_code:null,t.release_at&&!terminal(t.state)?"保留至 "+date(t.release_at):null,t.reclaimed?"已核实回收":null].filter(Boolean).join(" · ");
+    const why=[t.waiting?reason(t.waiting):null,reason(t.reason),t.note,t.exit_code!=null?"退出码 "+t.exit_code:null,t.release_at&&!terminal(t.state)?"保留至 "+date(t.release_at):null,t.reclaimed?"已核实回收":null].filter(Boolean).join(" · ");
     if(t.delivered.length){
       controls.append(button("收件清单",()=>openPanel("实际送达文件",element("p",name),
         ...t.delivered.map(file=>group("box wb-title",element("strong",file.name),element("small",formatSize(file.bytes)),

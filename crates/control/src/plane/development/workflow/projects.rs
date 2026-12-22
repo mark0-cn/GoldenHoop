@@ -4,8 +4,10 @@ use super::*;
 
 impl Context<'_> {
     pub(super) async fn ensure_private(&self) -> R<()> {
+        let mut tx = writer(self.db()).await?;
         sqlx::query("INSERT INTO flow_spaces(id,owner,title,created) VALUES($1,$1,'',$2) ON CONFLICT DO NOTHING")
-          .bind(self.actor.to_string()).bind(now()).execute(self.db()).await?;
+          .bind(self.actor.to_string()).bind(now()).execute(&mut *tx).await?;
+        tx.commit().await?;
         Ok(())
     }
     pub(super) async fn role(&self) -> R<Role> {
@@ -77,7 +79,7 @@ impl Context<'_> {
         if !required_name(name) {
             return Err(bad("Invalid project name"));
         }
-        let mut tx = self.db().begin().await?;
+        let mut tx = writer(self.db()).await?;
         let _ = self.lock_space(&mut tx).await?;
         let count: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM flow_spaces WHERE owner=$1 AND id<>$2 AND id<>owner",
@@ -184,7 +186,7 @@ impl Context<'_> {
             return Err(invalid());
         }
         let b = store.budget().await.map_err(vm::fault)?;
-        let mut tx = self.db().begin().await?;
+        let mut tx = writer(self.db()).await?;
         self.lock_space(&mut tx).await?;
         if let Some(r) = role {
             let others: i64 = sqlx::query_scalar(
