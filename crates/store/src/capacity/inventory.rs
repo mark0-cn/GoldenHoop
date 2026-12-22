@@ -129,18 +129,17 @@ pub(crate) async fn check_preset(
 ) -> Result<i64, ApiError> {
     let b = budget(tx).await?;
     let uid = if preset.team { Uuid::nil() } else { owner };
-    let env = if preset.definition.persistence == SandboxPersistence::Memory {
-        "desktop"
-    } else {
-        &preset.definition.environment
-    };
+    let env = super::template_scope(
+        &preset.definition.environment,
+        preset.definition.persistence == SandboxPersistence::Memory,
+    );
     let max = limit(&b.effective(uid, env), Metric::Versions, 10);
     if max == 0 {
         return Err(exceeded("effective", Metric::Versions, 0, 1, 0));
     }
     b.require_fresh()?;
     let (count,mine,similar,old):(i64,i64,i64,i64)=sqlx::query_as(
-       "WITH templates AS (SELECT id,owner,CASE WHEN payload::jsonb->'definition'->>'persistence'='memory' THEN 'desktop' ELSE payload::jsonb->'definition'->>'environment' END AS env FROM sandbox_presets)
+       "WITH templates AS (SELECT id,owner,CASE WHEN payload::jsonb->'definition'->>'persistence'='memory' AND payload::jsonb->'definition'->>'environment'='base' THEN 'desktop' ELSE payload::jsonb->'definition'->>'environment' END AS env FROM sandbox_presets)
         SELECT COUNT(*),COUNT(*) FILTER (WHERE owner=$1),COUNT(*) FILTER (WHERE env=$2),COUNT(*) FILTER (WHERE env=$2 AND id=$3) FROM templates")
         .bind(namespace).bind(env).bind(preset.id.to_string()).fetch_one(&mut **tx).await.map_err(db)?;
     if preset.version == 1 {

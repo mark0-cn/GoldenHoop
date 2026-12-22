@@ -149,8 +149,9 @@ impl Client {
             )
             .await?;
         if response.status().as_u16() == 204 {
-            return if matches!(change.action.as_str(), "delete" | "terminate" | "abandon")
-                && change.discard_unsaved
+            return if change.discard_unsaved
+                && (matches!(change.action.as_str(), "delete" | "terminate" | "abandon")
+                    || change.action == "discard" && change.sandbox_id.is_none())
             {
                 Ok(None)
             } else {

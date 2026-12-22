@@ -228,10 +228,20 @@ pub(crate) async fn router(
         let (group, api, config, limit) =
             (group.clone(), api.clone(), config.clone(), limit.clone());
         async move {
-            let mut res = group
-                .handle_shared(api, &config, req, limit)
-                .await
-                .unwrap_or_else(IntoResponse::into_response);
+            // Finish an accepted lifecycle transition even if the caller
+            // reloads mid-save. An incomplete request body still fails before
+            // execution. Authentication, generation and workspace locks stay
+            // inside the original handler.
+            let transition = req.method() == Method::POST
+                && req.uri().path().starts_with("/v1/sandboxes/")
+                && req.uri().path().ends_with("/lifecycle");
+            let dispatch = async move { group.handle_shared(api, &config, req, limit).await };
+            let mut res = if transition {
+                tokio::spawn(dispatch).await.unwrap_or(Err(UNAVAILABLE))
+            } else {
+                dispatch.await
+            }
+            .unwrap_or_else(IntoResponse::into_response);
             res.headers_mut().insert(
                 INSTALLATION,
                 HeaderValue::from_str(&id.to_string()).expect("UUID header"),

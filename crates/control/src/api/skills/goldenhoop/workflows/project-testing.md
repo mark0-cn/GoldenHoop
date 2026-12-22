@@ -1,7 +1,7 @@
 # 项目文件、分发和测试
 
 1. 先按主指南确认固定项目和运行实例。检查 MCP 的实际工具列表，或者 SDK 的 `project_spaces` 和 `capabilities`。没有项目授权时不要换用管理员令牌。只读请求可以使用 `storage_list`，`spec` 首次传空对象，之后按 `next` 传 `after`。
-2. 在已授权的开发环境编译。调用 `storage_import` 将输出保存到用户选定的项目。已配对模式的 `path` 相对项目目录，普通模式还要传明确的 `sandbox_id` 和相对工作区的路径。Windows 仅桌面环境只接受公共桌面的文件名。提供 `save_as`，需要构建版本时指定 `version` 和 `commit`。核对文件 ID、SHA-256 和大小。项目文件发布使用 `build_publish`，对应 SDK 的 `artifact_publish`。旧 MCP 的 `artifact_publish` 保存沙箱自身的制品。
+2. 在已授权的开发环境编译。调用 `storage_import` 将输出保存到用户选定的项目。已配对模式的 `path` 相对项目目录，普通模式还要传明确的 `sandbox_id` 和相对工作区的路径。Windows 仅桌面环境只接受公共桌面上的原文件名。分发不添加前缀，也不会覆盖同名文件。请按收件清单核对实际名称。停止前需要保留的文件应存回项目，或由用户移动到 GH-Projects 盘。提供 `save_as`，需要构建版本时指定 `version` 和 `commit`。核对文件 ID、SHA-256 和大小。项目文件发布使用 `build_publish`，对应 SDK 的 `artifact_publish`。旧 MCP 的 `artifact_publish` 保存沙箱自身的制品。
 3. 用户指定目标后，`storage_distribute` 向已有沙箱或新环境分发文件。配对模式只可送回当前实例。已存在的目标在任务结束时不会被回收。不要擅自改变网络、转授权限或创建计划外的实例。
 4. 需要自动测试时用 `test_plan_create` 保存经审核的 `spec`。示例中 `FILE_UUID` 代表第 2 步的 Python 脚本版本。确认测试计划的默认目录、命令和输出文件名，项目成员能读取结果和日志。
 

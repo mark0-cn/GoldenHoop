@@ -204,7 +204,7 @@ impl Totals {
 pub async fn projects(c: &mut sqlx::AnyConnection) -> Result<Totals, ApiError> {
     let mut total = Totals::default();
     let rows:Vec<(String,String,i64,i64)>=sqlx::query_as(
-        "SELECT w.owner,CASE WHEN w.record::jsonb->'settings'->>'memory'='true' THEN 'desktop' ELSE json_extract(w.record,'$.settings.environment') END,COUNT(DISTINCT w.id),CAST(COALESCE(SUM(length(r.archive)),0) AS BIGINT)
+        "SELECT w.owner,CASE WHEN w.record::jsonb->'settings'->>'memory'='true' AND w.record::jsonb->'settings'->>'environment'='base' THEN 'desktop' ELSE json_extract(w.record,'$.settings.environment') END,COUNT(DISTINCT w.id),CAST(COALESCE(SUM(length(r.archive)),0) AS BIGINT)
          FROM workspaces w LEFT JOIN revisions r ON r.id=w.id GROUP BY 1,2")
         .fetch_all(c).await.map_err(db)?;
     for (owner, template, n, size) in rows {
@@ -322,14 +322,36 @@ pub async fn check_project(
     Ok(())
 }
 
+/// Share a quota name only for the dedicated Firecracker base desktop.
+/// A hibernating Windows guest keeps its image-specific allocation scope.
+pub fn template_scope(environment: &str, memory: bool) -> &str {
+    if memory && environment == "base" {
+        "desktop"
+    } else {
+        environment
+    }
+}
 pub fn template_name(record: &str) -> Result<String, ApiError> {
     let r: serde_json::Value = decode(record)?;
     let s = &r["settings"];
-    Ok(if s["memory"] == true {
-        "desktop".into()
-    } else {
-        s["environment"].as_str().ok_or_else(internal)?.to_string()
-    })
+    Ok(template_scope(
+        s["environment"].as_str().ok_or_else(internal)?,
+        s["memory"] == true,
+    )
+    .into())
+}
+#[test]
+fn retained_windows_uses_the_same_scope_for_reservation_and_admission() {
+    let id = goldenhoop_protocol::qemu::environment(Uuid::new_v4());
+    for (env, memory, want) in [
+        ("base", true, "desktop"),
+        ("base", false, "base"),
+        (id.as_str(), true, id.as_str()),
+        (id.as_str(), false, id.as_str()),
+    ] {
+        let raw = serde_json::json!({"settings":{"memory":memory,"environment":env}}).to_string();
+        assert_eq!(template_name(&raw).unwrap(), want);
+    }
 }
 #[derive(Clone, Serialize, Deserialize, Debug)]
 pub struct CatalogItem {

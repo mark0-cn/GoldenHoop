@@ -392,7 +392,7 @@ export class Client {
   }
   /** Pin one published image version. The server checks current capabilities. */
   async launchQemu(versionId:Id,options:Omit<LaunchSandbox,"environment">,key:string){
-    check(!!key&&options.persistence!=="memory","QEMU needs a key and a disk policy");
+    check(!!key&&(options.persistence!=="memory"||options.desktop===true),"QEMU needs a key and hibernation requires a desktop");
     return this.launchSandbox({...options,environment:"qemu-"+id(versionId).replaceAll("-","").toLowerCase()},key);
   }
   /** An explicit wake can follow a new run only under a project grant. */
@@ -422,7 +422,8 @@ export class Client {
     check(!destructive||discardUnsaved===true,"Explicit discard confirmation required");
     const result=await this.request<SandboxBinding|undefined>("v1/sandboxes/"+b.id+"/lifecycle","POST",
       {action,generation:b.generation,sandbox_id:b.sandbox_id,discard_unsaved:discardUnsaved});
-    if(result===undefined&&destructive&&action!=="discard")return undefined;
+    if(result===undefined&&destructive&&(action!=="discard"||
+       (b.state==="hibernated"&&b.sandbox_id===null&&b.environment.startsWith("qemu-"))))return undefined;
     check(result!==undefined,"Missing sandbox transition");
     checkBinding(result,b.id);
     check(result.generation>b.generation||(result.generation===b.generation &&

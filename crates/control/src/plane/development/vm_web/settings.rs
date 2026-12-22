@@ -52,6 +52,9 @@ impl Unified {
                     "The current desktop has no active web interface",
                 ));
             }
+            if w.settings.memory {
+                w.retained_nic = true;
+            }
         } else if !w.settings.machine && w.settings.project_mib.is_none() {
             return Err(Fault::conflict(
                 "Start a new temporary desktop to select networking",

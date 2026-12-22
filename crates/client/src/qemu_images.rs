@@ -175,7 +175,7 @@ impl Client {
         if version.is_nil()
             || key.is_empty()
             || (!request.environment.is_empty() && request.environment != env)
-            || request.persistence == SandboxPersistence::Memory
+            || request.persistence == SandboxPersistence::Memory && !request.desktop
         {
             return Err(Error::Protocol("invalid QEMU target"));
         }

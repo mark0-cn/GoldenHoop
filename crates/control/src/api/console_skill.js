@@ -133,6 +133,17 @@ export async function skillView({health,profiles,request,copyButton,environmentN
   add("内存副本","管理员确认后，从同一休眠状态创建独立副本。","确认工作负载可安全重复执行后，为我的休眠桌面创建两个副本。",["memory_fork"]);
   if(actions.has("sandbox_launch")){
     add("统一沙箱","选择环境、保存方式和联网范围，以固定 ID 继续上次工作。","打开我的 Python 项目，确认上次保存的版本。",["sandbox_launch"]);
+    if(health.shared_control&&fresh.has("kubernetes-qemu-console")){
+      const catalog=await request("v1/sandboxes/catalog").catch(err=>{
+        if(err.status===401||err.name==="AbortError")throw err;
+        return null;
+      });
+      const disks=catalog?.can_create?catalog.environments?.filter(e=>e.qemu&&e.os==="windows"&&e.ready&&!e.managed)||[]:[];
+      if(disks.some(e=>e.project_disk))add("Windows 项目盘","保留独立数据盘，重开时重置系统盘。Agent 需单独获得目标版本的权限。",
+        "先检查可用的 Windows 版本和项目盘权限，告诉我能保留哪些文件。",["sandbox_launch"]);
+      if(disks.some(e=>e.hibernate))add("Windows 休眠","保存系统盘、内存和设备状态。唤醒后用固定 ID 确认新的运行实例。",
+        "检查这台 Windows 桌面能否休眠，先不要停止它。",["sandbox_launch"]);
+    }
     add("为开发环境开启桌面","在支持的开发环境中开启图形界面，与终端共用文件。","在当前沙箱开启桌面，保留正在运行的程序。",["development_desktop"]);
     add("环境变量","调整普通变量，对新命令生效。","将沙箱的 RUST_LOG 改为 warn，再用新命令验证。",["workspace_variables"]);
     add("工作目录扩容","对支持在线扩容的环境，先确认容量和可选范围。","检查这个项目可用的工作目录容量。",["workspace_resize"]);

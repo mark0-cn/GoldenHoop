@@ -201,12 +201,15 @@ class QemuBindings(IsolatedAsyncioTestCase):
         def call(req):
             self.assertEqual(req.url.path, "/tenant/v1/sandboxes/launch")
             self.assertEqual(req.headers["idempotency-key"], "vm")
-            self.assertEqual(json.loads(req.content), dict(environment=row["environment"], desktop=True, persistence="machine"))
-            return httpx.Response(201,json=row)
+            payload = json.loads(req.content)
+            self.assertIn(payload["persistence"], ("memory", "machine", "files"))
+            self.assertEqual(payload,dict(environment=row["environment"],desktop=True,persistence=payload["persistence"]))
+            return httpx.Response(201,json=dict(row,persistence=payload["persistence"]))
         with Client(URL,TOKEN) as client:
             client._http.close()
             client._http=httpx.Client(base_url=URL,transport=httpx.MockTransport(call))
             self.assertEqual(client.launch_qemu(str(version),key="vm",desktop=True,persistence="machine"),row)
+            self.assertEqual(client.launch_qemu(str(version),key="vm",desktop=True,persistence="memory")["persistence"],"memory")
             with self.assertRaises(ValueError):
                 client.launch_qemu(str(version),key="vm",persistence="memory")
         async with AsyncClient(URL,TOKEN) as client:
@@ -214,3 +217,6 @@ class QemuBindings(IsolatedAsyncioTestCase):
             client._http=httpx.AsyncClient(base_url=URL,transport=httpx.MockTransport(call))
             result=await client.launch_qemu(str(version),key="vm",desktop=True,persistence="machine")
             self.assertEqual(result,row)
+            for mode in ("memory", "files"):
+                result=await client.launch_qemu(str(version),key="vm",desktop=True,persistence=mode)
+                self.assertEqual(result["persistence"],mode)

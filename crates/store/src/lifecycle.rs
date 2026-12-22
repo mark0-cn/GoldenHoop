@@ -136,10 +136,13 @@ async fn validate_private_review(
         || record["id"].as_str() != Some(logical.as_str())
         || record["settings"]["environment"] != env
         || web.is_some()
-            != matches!(
+            != (matches!(
                 record["settings"]["network"].as_str(),
                 Some("public" | "allowlist")
-            )
+            ) || (volume.is_some()
+                && memory
+                && record["retained_nic"] == true
+                && record["generation"].as_u64().is_some_and(|n| n > 0)))
         || match request.metadata.get(qemu::DISK) {
             Some(attachment) => {
                 record["settings"]["temporary"] != false

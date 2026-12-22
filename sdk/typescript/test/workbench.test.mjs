@@ -76,14 +76,19 @@ test("QEMU launch is pinned to the requested version and disk mode", async t=>{
   const server=createServer(async(req,res)=>{
     let raw="";for await(const piece of req)raw+=piece;
     assert.equal(req.url,"/v1/sandboxes/launch");
-    assert.deepEqual(JSON.parse(raw),{environment:row.environment,persistence:"machine",desktop:true});
+    const {persistence}=JSON.parse(raw);
+    assert.ok(["machine","memory","files"].includes(persistence));
+    assert.deepEqual(JSON.parse(raw),{environment:row.environment,persistence,desktop:true});
     res.setHeader("content-type","application/json");
-    res.end(JSON.stringify(row));
+    res.end(JSON.stringify({...row,persistence}));
   });
   await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
   t.after(()=>server.close());
   const c=new Client("http://127.0.0.1:"+server.address().port+"/","workbench-test");
   assert.deepEqual(await c.launchQemu(id,{desktop:true,persistence:"machine"},"same"),row);
+  for(const persistence of ["memory","files"]){
+    assert.deepEqual(await c.launchQemu(id,{desktop:true,persistence},persistence),{...row,persistence});
+  }
   await assert.rejects(c.launchQemu(id,{persistence:"memory"},"same"),ProtocolError);
 });
 

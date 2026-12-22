@@ -176,6 +176,10 @@ struct Workspace {
     extra_hosts: std::collections::BTreeSet<String>,
     #[serde(default)]
     network_revision: u64,
+    // A suspended VMI must restore its original PCI topology even if the
+    // owner disabled web access on an already attached interface.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    retained_nic: bool,
     sandbox: Option<Uuid>,
     lease: Uuid,
     ready: bool,
@@ -194,11 +198,11 @@ impl Workspace {
         goldenhoop_store::capacity::Scope {
             owner: self.owner,
             project: self.id,
-            template: if self.settings.memory && !self.settings.vm() {
-                "desktop".into()
-            } else {
-                self.settings.environment.clone()
-            },
+            template: goldenhoop_store::capacity::template_scope(
+                &self.settings.environment,
+                self.settings.memory,
+            )
+            .to_string(),
         }
     }
     fn new(owner: Uuid, settings: Settings) -> Self {
@@ -218,6 +222,7 @@ impl Workspace {
             saved_at: None,
             extra_hosts: Default::default(),
             network_revision: 0,
+            retained_nic: false,
             sandbox: None,
             lease: Uuid::new_v4(),
             ready: false,

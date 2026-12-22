@@ -196,7 +196,10 @@ impl Unified {
                 spec.metadata
                     .insert(model::ADMIN_TRIAL.into(), w.id.to_string());
             }
-            if !image.spec.managed && w.settings.network != Network::Offline {
+            if !image.spec.managed
+                && (w.settings.network != Network::Offline
+                    || w.settings.memory && w.retained_nic && w.generation > 0)
+            {
                 spec.metadata
                     .insert(model::WEB_WORKSPACE.into(), w.id.to_string());
             }

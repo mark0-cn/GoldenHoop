@@ -139,8 +139,8 @@ class Client(CodeClientMixin, TemplateClientMixin, WorkflowMixin):
 
     def launch_qemu(self, version_id: str, *, key: str, **options) -> SandboxBinding:
         """Launch an exact published disk version, with explicit display and retention."""
-        if options.get("persistence") == "memory":
-            raise ValueError("Choose a disk retention mode for QEMU")
+        if options.get("persistence") == "memory" and options.get("desktop") is not True:
+            raise ValueError("Hibernation requires a graphical desktop")
         return self.launch_sandbox(_workbench.qemu_environment(version_id), key=key, **options)
 
     def agent_connect(self, logical_id: str, *, wake: bool = False, expected: SandboxBinding | None = None) -> dict:
