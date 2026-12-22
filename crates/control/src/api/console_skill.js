@@ -122,6 +122,11 @@ export async function skillView({health,profiles,request,copyButton,environmentN
   add("领取预热实例","查看预热池并领取已就绪的环境。","看看有没有已经启动的实例。",["pool_list","pool_claim"]);
   add("并行任务","批量启动沙箱，逐项检查结果和清理。","分别测试两个版本，比较运行结果。",["batch","sandbox_exec"]);
   add("保存制品","保留运行结果，之后可以独立取回。","把本次构建报告保存为制品。",["artifacts"]);
+  if(health.workflow){
+    add("项目存储","按授权列出项目、文件和构建版本。","查看我的项目空间，找出最近的构建版本。",["storage_list"]);
+    add("文件分发","在沙箱间传送已核对的版本，按目标逐个核实。","把我选定的构建包发送到指定的 Windows 桌面，交付后告诉我实际文件名。",["project_files","storage_distribute"]);
+    add("多环境测试","提交已审核计划，分别检查结果、日志和回收状态。","运行我的兼容性计划，对比上次结果，只重试已确认的失败项。",["test_workflows"]);
+  }
   add("任务中心","在已有沙箱中定时执行，检查结果或取消后续任务。","每隔五分钟检查一次构建结果，共检查三次。",["job_submit","job_list"]);
   add("远程开发","在沙箱中编辑、编译和测试，保存项目与依赖缓存。","用 GoldenHoop 开发这个项目，只在远程运行和安装依赖。先确认同步范围和网络权限，完成后保存版本。",["dev_workspace"]);
   add("交互预览","在独立页面操作应用，支持表单和 WebSocket。","帮我打开沙箱 8000 端口的交互预览。",["interactive_preview"]);

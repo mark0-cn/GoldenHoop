@@ -56,6 +56,15 @@ fn check_caps(
 }
 
 impl Registry {
+    /// A reservation includes an unconfirmed save. It is never proof that a
+    /// point can be restored. The caller must authorize this exact instance.
+    pub fn native_reservation(&self, sandbox: Uuid, actor: Uuid) -> Result<(usize, u64)> {
+        Ok(self
+            .charges()?
+            .get(&sandbox)
+            .filter(|c| c.actor == actor)
+            .map_or((0, 0), |c| (c.ids.len(), c.mib())))
+    }
     fn charges(&self) -> Result<Book> {
         let path = self.root().join("native-points.json");
         if path.try_exists().map_err(io)? {

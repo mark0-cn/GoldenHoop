@@ -139,12 +139,28 @@ pub(super) fn try_lock(path: &Path, budget: Duration) -> Result<File> {
     }
 }
 fn storage(config: &Config) -> Result<BlobStore> {
+    assets(config, b"goldenhoop-qemu-imports-v1", "parts")
+}
+fn assets(config: &Config, domain: &[u8], directory: &str) -> Result<BlobStore> {
+    private_assets(
+        config.installation,
+        domain,
+        config.object_storage.as_deref(),
+        Some(config.root.join(directory)),
+    )
+}
+fn private_assets(
+    installation: Uuid,
+    domain: &[u8],
+    object: Option<&Path>,
+    root: Option<PathBuf>,
+) -> Result<BlobStore> {
     let mut seed = Sha256::new();
-    seed.update(b"goldenhoop-qemu-imports-v1");
-    seed.update(config.installation.as_bytes());
+    seed.update(domain);
+    seed.update(installation.as_bytes());
     let namespace =
         Uuid::from_slice(&seed.finalize()[..16]).map_err(|_| invalid("Invalid image namespace"))?;
-    if let Some(path) = &config.object_storage {
+    if let Some(path) = object {
         let spec: BlobConfig = serde_json::from_slice(&private_file(path, true)?)
             .map_err(|_| invalid("Invalid QEMU object storage settings"))?;
         let secret = |p: &Path| {
@@ -164,10 +180,36 @@ fn storage(config: &Config) -> Result<BlobStore> {
             namespace,
         )
     } else {
-        BlobStore::local(&config.root.join("parts"), namespace)
+        BlobStore::local(&root.ok_or_else(missing)?, namespace)
     }
 }
 impl Registry {
+    /// Dedicated shared-control deployments may configure an independent
+    /// object endpoint without enabling QEMU or exposing worker secrets.
+    pub fn workflow_store(
+        installation: Uuid,
+        provider: Option<&Self>,
+    ) -> Result<Option<BlobStore>> {
+        if let Some(path) = std::env::var_os("GOLDENHOOP_WORKFLOW_STORAGE") {
+            return private_assets(
+                installation,
+                b"goldenhoop-workflow-v1",
+                Some(Path::new(&path)),
+                None,
+            )
+            .map(Some);
+        }
+        provider.map(Self::project_storage).transpose()
+    }
+    /// Use a separate object prefix for project files. QEMU image collection
+    /// cannot enumerate, overwrite or reclaim those objects.
+    pub fn project_storage(&self) -> Result<BlobStore> {
+        assets(
+            &self.cluster.config,
+            b"goldenhoop-workflow-v1",
+            "project-files",
+        )
+    }
     /// Returns None unless this installation explicitly enabled the provider.
     /// Invalid configuration fails closed, including a changed namespace UID.
     pub async fn load(installation: Uuid) -> Result<Option<Self>> {

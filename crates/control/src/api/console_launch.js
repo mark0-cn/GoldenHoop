@@ -321,6 +321,8 @@ export async function launchForm(ctx,preset="develop",initial={}){
     groupFields("环境",name.label,env.label),environmentNote,
     group("display-option",desktop.label,size.label),displayHelp,
     groupFields("保存与网络",persistence.label,network.label),netTip,domainsText.label,variables,compute,advanced);
+  const attachment=ctx.flow?.launchFiles();
+  if(attachment)details.insertBefore(attachment.node,advanced);
   const summary=group("wb-stack preview-plan");
   const submit=element("button","创建并打开","primary");submit.type="submit";
   const cancel=button("取消",()=>panels.back(),"form-cancel");
@@ -482,6 +484,8 @@ export async function launchForm(ctx,preset="develop",initial={}){
       mode==="files"&&offer?element("small","最多保留 "+(bound.versions??catalog.history)+" 版 · 单版压缩后上限 "+bytes(bound.revision_mib!=null?bound.revision_mib*1048576:catalog.max_archive_bytes)):null,
       warning?element("p",warning,"error"):null);
     summary.replaceChildren(plan);
+    attachment?.update(picked(),persistence.input.value);
+    if(attachment?.hasFiles())summary.append(element("small","启动后自动分发，进度在「任务中心 → 分发与测试」查看。"));
     submit.disabled=!!warning;
     submit.textContent=copying?(item.admin_only?"创建配置草稿":"准备独立工作盘"):quantity>1?"创建 "+quantity+" 个沙箱":selected==="import"?"导入并打开":desktop.input.checked?"创建并进入桌面":"创建并进入终端";
   }
@@ -558,6 +562,13 @@ export async function launchForm(ctx,preset="develop",initial={}){
       if(native){spec.idle_seconds=Number(idle.input.value);spec.retention_seconds=Number(retention.input.value)}
       if(!space.label.hidden&&space.input.value!=="auto")spec.workspace_mib=Number(space.input.value);
       if(warm.input.checked&&!warm.input.disabled)spec.prefer_warm=true;
+      if(attachment){
+        const storage=attachment.value(picked(),spec.persistence);
+        if(storage){
+          check(!storage.inputs.length||!spec.startup,"请在文件分发完成后再执行启动命令。");
+          spec.storage=storage;
+        }
+      }
       if(canKeep(picked())&&spec.persistence==="machine"){
         const value=JSON.stringify(spec);
         if(last&&last!==value)replay=ctx.key();

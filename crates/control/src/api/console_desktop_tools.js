@@ -116,7 +116,7 @@ function allowedName(text){return text&&text.length<=60&&new TextEncoder().encod
 function allowedFile(name){
   return name&&name.trim()===name&&name.length<=176&&new TextEncoder().encode(name).length<=440&&!/[. ]$|[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069/\\:*?"<>|]/.test(name);
 }
-export function mountTools(host,before,client,active){
+export function mountTools(host,before,client,active,storage=null){
   let info,busy=false,disposed=false,expected=null,start=0,timer,retry=0;
   let dragDepth=0;
   const life=new AbortController();
@@ -128,7 +128,7 @@ export function mountTools(host,before,client,active){
   upload.title="选择文件，也可以直接拖入桌面";
   const points=button("原生快照",openPanel);
   controls.append(upload,points,picker);
-  before.before(controls);
+  before?.before(controls);
   const notice=node("div",null,"gh-notice"),progress=node("progress");
   progress.setAttribute("aria-label","正在处理桌面操作");
   const status=node("span"),dismiss=button("关闭",()=>notice.hidden=true);
@@ -136,8 +136,8 @@ export function mountTools(host,before,client,active){
   const refresh=button("重新检查",()=>checkStatus());
   notice.append(progress,status,refresh,dismiss);
   notice.hidden=true;
-  host.before(notice);
-  const dialog=node("dialog",null,"gh-points");
+  host?.before(notice);
+  const dialog=node(storage?"section":"dialog",null,"gh-points");
   const id="gh-"+crypto.randomUUID();
   dialog.setAttribute("aria-labelledby",id);
   const head=node("div",null,"gh-point-head");
@@ -156,7 +156,11 @@ export function mountTools(host,before,client,active){
   const list=node("div",null,"gh-point-list");
   const bar=node("div",null,"gh-point-head");bar.append(node("h3","当前实例"),button("刷新",()=>checkStatus()));
   dialog.append(head,hint,form,state,bar,list);
-  host.after(dialog);
+  if(storage){
+    head.remove();hint.remove();dialog.removeAttribute("aria-labelledby");
+    dialog.setAttribute("aria-label","管理当前实例的原生快照");
+    storage.append(dialog);
+  }else host.after(dialog);
   function show(text,kind="",again=false){
     if(disposed)return;
     notice.hidden=false;notice.dataset.state=kind;status.textContent=text;
@@ -219,7 +223,7 @@ export function mountTools(host,before,client,active){
     timer=setTimeout(()=>checkStatus(true),Math.min(3500,1000+retry*500));
   }
   async function checkStatus(continuing=false){
-    if(disposed||(busy&&!continuing))return;
+    if(disposed||(storage&&continuing&&!storage.isConnected)||(busy&&!continuing))return;
     clearTimeout(timer);
     lock(true);
     if(!continuing)show("正在读取快照…","wait");
@@ -247,6 +251,7 @@ export function mountTools(host,before,client,active){
           show(labels[last.operation]+"快照未成功，请检查实例状态和可用空间。","error",true);return;
         }
         if(last.operation==="save")name.value="";
+        if(storage)storage.dispatchEvent(new CustomEvent("snapshot-change",{detail:{count:items.length}}));
         show(({save:"已创建原生快照。",restore:"已原地恢复，磁盘和运行状态已回到所选时刻。",delete:"已删除原生快照。"})[last.operation],"ok");
       }else{
         notice.hidden=true;
@@ -277,6 +282,9 @@ export function mountTools(host,before,client,active){
     await checkStatus(true);
   }
   form.onsubmit=event=>{event.preventDefault();mutate("save")};
+  if(storage){
+    return {checkStatus,dispose(){disposed=true;clearTimeout(timer);dialog.remove()}};
+  }
   async function send(files){
     if(!files.length||busy||!writable())return;
     if(files.some(file=>!allowedFile(file.name))){

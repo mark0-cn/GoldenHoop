@@ -1,0 +1,42 @@
+# Reusable example. Install in a trusted repository's .github/workflows/
+# directory. The runner must reach the service and trust its certificate.
+name: GoldenHoop approved test plan
+on:
+  workflow_call:
+    inputs:
+      project:
+        required: true
+        type: string
+      plan:
+        required: true
+        type: string
+    secrets:
+      GOLDENHOOP_ENDPOINT:
+        required: true
+      GOLDENHOOP_TRIGGER:
+        required: true
+permissions: {}
+jobs:
+  test:
+    runs-on: [self-hosted, goldenhoop]
+    timeout-minutes: 35
+    steps:
+      - name: Trigger and verify the approved plan
+        shell: bash
+        env:
+          GOLDENHOOP_ENDPOINT: ${{ secrets.GOLDENHOOP_ENDPOINT }}
+          GOLDENHOOP_API_TOKEN: ${{ secrets.GOLDENHOOP_TRIGGER }}
+          GH_PROJECT_ID: ${{ inputs.project }}
+          GH_PLAN_ID: ${{ inputs.plan }}
+        run: |
+          set +x
+          set -euo pipefail
+          umask 077
+          [[ $GOLDENHOOP_API_TOKEN == ghwf_* ]] || exit 2
+          report=$(mktemp "$RUNNER_TEMP/gh-report.XXXXXXXX")
+          trap 'rm -f -- "$report"' EXIT
+          status=0
+          goldenhoop workflow run "$GH_PROJECT_ID" "$GH_PLAN_ID" \
+            --key "ci-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" --wait-seconds 1800 >"$report" || status=$?
+          jq -c '{run,terminal,total,passed,failed,cancelled}' "$report"
+          exit "$status"

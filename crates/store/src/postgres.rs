@@ -120,7 +120,9 @@ impl PostgresControl {
         }
         sqlx::raw_sql(concat!(
             "SET LOCAL search_path TO goldenhoop_control, pg_catalog, pg_temp;\n",
-            include_str!("scheduler-indexes.sql")
+            include_str!("scheduler-indexes.sql"),
+            "\n",
+            include_str!("postgres/workflow.sql")
         ))
         .execute(&mut *tx)
         .await

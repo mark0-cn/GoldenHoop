@@ -50,7 +50,7 @@ def workbench_flows(browser, assets, origin, token):
             if name=="instances.json":
                 return route.fulfill(json={"unified":True})
             if name=="app.css":
-                return route.fulfill(content_type="text/css",body=(assets/"console.css").read_bytes()+(assets/"console_workbench.css").read_bytes())
+                return route.fulfill(content_type="text/css",body=b"\n".join((assets/f).read_bytes() for f in ("console.css","console_workbench.css","desktop_tools.css","console_flow.css")))
             file={"":"console.html","app.js":"console.js","provision.js":"desktop_provision.js",
                   "xterm.css":"vendor/xterm/xterm.css","xterm.mjs":"vendor/xterm/xterm.mjs","addon-fit.mjs":"vendor/xterm/addon-fit.mjs"}.get(name,"console_"+name)
             if file not in [str(p.relative_to(assets)).replace(os.sep,"/") for p in assets.rglob("*") if p.is_file()]:
@@ -227,6 +227,54 @@ def workbench_flows(browser, assets, origin, token):
             assert req.method=="POST" and req.post_data_json==dict(code="40ce6cad2412")
             flags["invite"]["approved_at"]=expires
             return route.fulfill(json=flags["invite"])
+        if flags.get("flow"):
+            responses["/healthz"]["workflow"]=1
+            responses["/v1/artifacts"]={"items":[]}
+            responses["/v1/snapshots"]={"items":[]}
+            responses["/v1/sandbox-inventory"]["items"][0]["vm"].update(
+                desktop_tools=True,can_snapshot=True,native_count=1,native_reserved_mib=2048)
+            responses["/v1/workflow"]=dict(actor=instance,personal=instance,spaces=[
+                dict(id=instance,name="",personal=True,role="owner"),
+                dict(id=principal,name="兼容性验证",personal=False,role="editor")],
+                links=[dict(workspace=logical,space=instance,collect=[])],
+                chunk_bytes=4194304,max_file_bytes=268435456,bound=False,execute=True,write=True)
+            responses["/v1/desktop-tools/"+physical]=dict(sandbox_id=physical,upload_limit=268435456,windows=True,
+                can_snapshot=True,view=dict(upload=True,native=True,job=None,points=[
+                    dict(name="安装前",id=pairid,bytes=720000000,created_at=1797930000)]))
+            if path=="/v1/workflow/"+instance+"/uploads/"+pairid+"/0":
+                assert req.method=="PUT" and req.post_data_buffer==b"sample"
+                return route.fulfill(status=204)
+            if path.startswith("/v1/workflow/"):
+                body=req.post_data_json
+                sid=path.rsplit("/",1)[-1]
+                action=body["action"]
+                files=flags.setdefault("files",[])
+                if action=="storage_list":
+                    return route.fulfill(json=dict(space=sid,items=files if sid==instance else [],next=None,
+                          logical_bytes=6,stored_bytes=6,runs=flags.get("flow_runs",[]),plans=[],members=[]))
+                assert req.headers.get("idempotency-key")
+                if action=="upload_start":
+                    assert body["spec"]["path"]=="sample.txt" and body["spec"]["size"]==6
+                    flags["checksum"]=body["spec"]["chunks"][0]
+                    return route.fulfill(json=dict(upload=pairid,missing=[0]))
+                if action=="upload_finish":
+                    files.append(dict(id=pairid,path="sample.txt",kind="file",size=6,space=sid,
+                                created_at=1797930000000,actor=instance,sha256=flags["checksum"],version="1"))
+                    return route.fulfill(json=files[-1])
+                if action=="storage_distribute":
+                    assert body["plan"]["targets"]==[dict(kind="sandbox",sandbox_id=physical)]
+                    assert body["plan"]["inputs"]==[pairid] and not body["plan"]["release_success"]
+                    flags["flow_runs"]=[dict(id=logical,name="分发文件",counts={"delivered":1},mode="deliver",
+                                  created_at=1797930000000,mine=True,total=1,terminal=True)]
+                    return route.fulfill(json=dict(run=logical,queued=1))
+                if action=="test_plan_create":
+                    assert body["plan"]["mode"]=="manual"
+                    assert len(body["plan"]["targets"])>0 and all(t["kind"]=="template" for t in body["plan"]["targets"])
+                    flags["tested_flow"]=True
+                    return route.fulfill(json=dict(plan_id=logical))
+                if action=="test_run":
+                    assert body["plan_id"]==logical
+                    return route.fulfill(json=dict(run=logical))
         if flags.get("snapshots"):
             runtime="local-firecracker"
             responses["/v1/profiles"].append(dict(id=runtime,availability="available",capabilities=["memory_snapshot"],max_resources=res))
@@ -774,6 +822,38 @@ def workbench_flows(browser, assets, origin, token):
         expect(page.locator("#content")).to_contain_text("已用快照")
         for name in ("唤醒沙箱","删除","清理已用快照","创建内存副本","休眠并保存"):
             expect(btn(name)).to_have_count(0)
+        page.locator("#logout").click()
+        flags.update(admin=True,flow=True,snapshots=False,show_vm=True,review=True,private=True,state="running",copy=None)
+        connect()
+        expect(page.locator("#workflowScope")).to_be_visible()
+        expect(btn("文件")).to_be_visible()
+        page.locator("#navigation a[href='#files']").click()
+        expect(btn("上传文件")).to_be_visible()
+        page.locator(".flow-storage input[type=file]").set_input_files(
+            {"name":"sample.txt","buffer":b"sample","mimeType":"text/plain"})
+        expect(page.locator(".flow-results")).to_contain_text("sample.txt")
+        fits()
+        page.locator("#workflowScope").select_option(principal)
+        expect(page.locator(".flow-results")).not_to_contain_text("sample.txt")
+        page.locator("#workflowScope").select_option(instance)
+        btn("发送到沙箱").click()
+        panel.get_by_text("图形测试",exact=True).click()
+        btn("开始分发").click()
+        expect(page.locator("#content")).to_contain_text("已送达")
+        btn("创建测试任务").click()
+        panel.get_by_text("sample.txt",exact=True).click()
+        panel.get_by_role("button",name="全选筛选结果").click()
+        fits()
+        btn("提交计划").click()
+        expect(panel).to_be_hidden()
+        assert flags["tested_flow"]
+        page.locator("#navigation a[href='#files']").click()
+        page.locator("#sections a[href='#snapshots']").click()
+        expect(main).to_contain_text("个人磁盘快照")
+        expect(main.locator(".gh-point")).to_contain_text("安装前")
+        expect(main.get_by_role("button",name="创建快照")).to_be_visible()
+        expect(main).to_contain_text("休眠与系统恢复点")
+        fits()
         assert token not in page.evaluate("JSON.stringify(history.state)+JSON.stringify(localStorage)+JSON.stringify(sessionStorage)")
         assert not issues, issues
     finally:

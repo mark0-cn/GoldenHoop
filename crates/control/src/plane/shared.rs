@@ -7,6 +7,9 @@ use goldenhoop_protocol::{ApiKey, KeyPermission};
 #[serde(deny_unknown_fields)]
 struct Settings {
     installation: Uuid,
+    /// Private persistent storage when this installation has no object store.
+    #[serde(default)]
+    project_file_root: Option<std::path::PathBuf>,
     #[serde(default)]
     agent_clients: BTreeMap<String, String>,
     public_ip: Ipv4Addr,
@@ -108,8 +111,16 @@ pub(crate) async fn router(
             .ok()
             .as_deref(),
     )?;
-    let settings: Settings = serde_json::from_slice(&std::fs::read(path)?)
+    let mut settings: Settings = serde_json::from_slice(&std::fs::read(path)?)
         .map_err(|_| "invalid control plane settings")?;
+    if let Some(pins) = std::env::var_os("GOLDENHOOP_CLIENT_DIGESTS") {
+        let overrides: BTreeMap<String, String> =
+            serde_json::from_str(pins.to_str().ok_or("invalid client pins")?)
+                .map_err(|_| "invalid client pins")?;
+        // Only file digests can be updated alongside an immutable API image.
+        // downloads() still verifies every byte and the platform filename.
+        settings.agent_clients.extend(overrides);
+    }
     let id = store.installation_id();
     if settings.installation != id || !settings.public_ip.is_private() || port < 1024 {
         return Err("control plane identity, address or port mismatch".into());
@@ -205,6 +216,13 @@ pub(crate) async fn router(
     development::reconcile_disks(&config).await?;
     development::start_vm_web(&config).await?;
     let limit = Arc::new(Semaphore::new(256));
+    development::workflow::start(
+        &config,
+        &group,
+        &limit,
+        settings.project_file_root.as_deref(),
+    )
+    .await?;
     Ok(downloads.fallback(move |req: Request<Body>| {
         let (group, api, config, limit) =
             (group.clone(), api.clone(), config.clone(), limit.clone());
@@ -306,7 +324,9 @@ impl Unified {
         let rotate = post && matches!(parts.as_slice(), ["v1", "api-keys", _, "rotate"]);
         let images = matches!(parts.as_slice(), ["v1", "qemu", ..]);
         let resource = matches!(parts.as_slice(), ["v1", "resource-policy", ..]);
-        let extension = resource
+        let workflow = matches!(parts.as_slice(), ["v1", "workflow", ..]);
+        let extension = workflow
+            || resource
             || images
             || agent_path
             || rotate
@@ -365,7 +385,15 @@ impl Unified {
                 .await
                 .unwrap_or_else(IntoResponse::into_response));
         }
-        let controller = agent_path.then(|| self.clone());
+        if workflow && development::workflow::is_integration(&req) {
+            let mut out = development::workflow::handle(&self, &self, config, req, &parts[2..])
+                .await
+                .unwrap_or_else(IntoResponse::into_response);
+            out.headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            return Ok(out);
+        }
+        let controller = (agent_path || workflow).then(|| self.clone());
         let mut paired = false;
         let mut internal_project = false;
         if !self.authenticated(req.headers()) {
@@ -433,6 +461,21 @@ impl Unified {
                 .await
                 .map(|issued| ([(header::CACHE_CONTROL, "no-store")], Json(issued)).into_response())
                 .map_err(|_| FORBIDDEN);
+        }
+        if workflow {
+            let mut response = development::workflow::handle(
+                &self,
+                controller.as_ref().ok_or(UNAVAILABLE)?,
+                config,
+                req,
+                &parts[2..],
+            )
+            .await
+            .unwrap_or_else(IntoResponse::into_response);
+            response
+                .headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            return Ok(response);
         }
         if let Some(controller) = controller {
             let mut response = self
@@ -572,6 +615,9 @@ impl Unified {
                 health["shared_control"] = json!(true);
                 health["resource_policy"] = json!(1);
                 health["task_feed"] = json!(1);
+                if config.dev.as_ref().is_some_and(|h| h.has_workflow()) {
+                    health["workflow"] = json!(1);
+                }
                 if let Some(revision) = option_env!("GOLDENHOOP_BUILD_REVISION") {
                     health["build_revision"] = json!(revision);
                 }
@@ -706,6 +752,7 @@ mod tests {
     use super::*;
     use goldenhoop_protocol::*;
     use goldenhoop_store::{Store, WorkerRegistration, WorkerRole};
+    include!("workflow_checks.rs");
 
     async fn call(
         api: &Router,
@@ -1688,7 +1735,7 @@ mod tests {
         let path = temp.path().join("control.json");
         let image = format!("example.org/agent@sha256:{}", "a".repeat(64));
         let root = format!("sha256:{}", "b".repeat(64));
-        std::fs::write(&path,json!({"installation":store.installation_id(),"public_ip":"192.168.10.2",
+        std::fs::write(&path,json!({"installation":store.installation_id(),"public_ip":"192.168.10.2","project_file_root":temp.path().join("flow"),
             "images":{"kubernetes-gvisor":image,"local-firecracker":root},"catalog":{"python":image}}).to_string()).unwrap();
         let api = router(
             goldenhoop_control::api::router(store.clone(), &admin).unwrap(),
@@ -1787,6 +1834,7 @@ mod tests {
             .await
             .unwrap();
         let policies = "/v1/sandbox-network";
+        project_storage_check(&api, &admin, &user.token, &store).await;
         let tune =
             json!({"expected_revision":0,"add":["packages.example.org"],"remove":["pypi.org"]});
         assert_eq!(

@@ -89,8 +89,24 @@ impl Client {
     /// Submit one launch intent. Reuse the same key and spec on transport
     /// failure. A replay resolves the current binding and never creates another run.
     pub async fn launch_sandbox(&self, spec: &LaunchSandbox, key: &str) -> Result<SandboxBinding> {
-        let value = serde_json::to_value(spec)
+        self.launch_with_storage(spec, None, key).await
+    }
+
+    /// Bind a project and stage immutable files on first launch. The returned
+    /// binding confirms the sandbox only. Check the project's delivery run
+    /// before using the inputs. Reuse the exact request key after interruption.
+    pub async fn launch_with_storage(
+        &self,
+        spec: &LaunchSandbox,
+        files: Option<&workflow::LaunchFiles>,
+        key: &str,
+    ) -> Result<SandboxBinding> {
+        let mut value = serde_json::to_value(spec)
             .map_err(|_| Error::Protocol("invalid launch configuration"))?;
+        if let Some(storage) = files {
+            value["storage"] = serde_json::to_value(storage)
+                .map_err(|_| Error::Protocol("invalid project attachment"))?;
+        }
         let binding: SandboxBinding = Self::json(
             self.send(Method::POST, "v1/sandboxes/launch", Some(value), Some(key))
                 .await?,

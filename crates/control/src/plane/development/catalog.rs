@@ -7,6 +7,7 @@ use std::sync::Mutex;
 pub(super) const MAX_ARCHIVE: usize = goldenhoop_protocol::capacity::PROJECT_ARCHIVE_BYTES;
 const MAX_TOTAL: i64 = goldenhoop_store::WORKSPACE_ARCHIVE_BUDGET;
 pub(crate) struct Hub {
+    pub(super) workflow: std::sync::OnceLock<super::workflow::Engine>,
     pub(super) db: AnyPool,
     pub(in crate::plane) vault: Option<goldenhoop_credentials::VaultKey>,
     pub(in crate::plane) qemu: Option<goldenhoop_control::qemu::Registry>,
@@ -88,6 +89,7 @@ impl Hub {
             })
             .map_err(|_| "invalid development gateway address")?;
         Ok(Self {
+            workflow: Default::default(),
             db,
             postgres,
             vault: None,

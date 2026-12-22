@@ -65,18 +65,18 @@ fn file_info(headers: &HeaderMap, limit: u64) -> Result<Upload, Fault> {
     Ok(Upload { name, bytes })
 }
 
-struct Access<'a> {
-    registry: &'a Registry,
-    target: Target,
+pub(super) struct Access<'a> {
+    pub(super) registry: &'a Registry,
+    pub(super) target: Target,
     image: Uuid,
     actor: Uuid,
     memory_mib: u64,
-    snapshot: bool,
-    windows: bool,
+    pub(super) snapshot: bool,
+    pub(super) windows: bool,
 }
 
 impl Access<'_> {
-    async fn perform(&self, req: Request<Body>, verb: &str) -> Result<Response, Fault> {
+    pub(super) async fn perform(&self, req: Request<Body>, verb: &str) -> Result<Response, Fault> {
         let r = self.registry;
         let t = self.target;
         let result = match verb {
@@ -172,6 +172,73 @@ impl Access<'_> {
 }
 
 impl Unified {
+    /// Called under the workspace lock, including during pre-stop collection.
+    pub(super) async fn desktop_access<'a>(
+        &self,
+        hub: &'a Hub,
+        w: &Workspace,
+        sid: Uuid,
+    ) -> Result<Access<'a>, Fault> {
+        let actor = self.dev_actor();
+        if w.owner != actor
+            || !w.ready
+            || w.sandbox != Some(sid)
+            || !w.settings.vm()
+            || w.settings.display.is_none()
+        {
+            return Err(missing());
+        }
+        if self.caller.as_ref().is_some_and(|k| {
+            self.principal.is_none()
+                || !matches!(&k.resources,KeyResources::Sandboxes(ids) if ids.contains(&sid))
+        }) {
+            return Err(Fault(
+                FORBIDDEN,
+                "Use your own browser account for desktop tools",
+            ));
+        }
+        self.dev_permit(true, Network::Offline)?;
+        let registry = hub
+            .qemu
+            .as_ref()
+            .filter(|r| r.desktop_enabled())
+            .ok_or_else(missing)?;
+        let image = hub.approved_vm(&w.settings, true)?;
+        if image.spec.managed {
+            return Err(missing());
+        }
+        let rights = self.disk_permissions(&image).await?;
+        if image.admin_only && !rights.as_ref().is_some_and(|g| g.can_use) {
+            return Err(missing());
+        }
+        let snapshot = registry.native_enabled()
+            && w.settings.temporary
+            && !w.settings.machine
+            && rights.is_some_and(|g| g.can_snapshot && g.can_use);
+        let store = self.store()?;
+        let stored = store.sandbox(sid).await.map_err(vm::fault)?;
+        if stored.sandbox.state != SandboxState::Running
+            || stored.sandbox.image != image.reference().map_err(vm::fault)?
+        {
+            return Err(failed("changed"));
+        }
+        let handle = stored
+            .handle
+            .as_ref()
+            .filter(|h| h.sandbox_id == sid)
+            .ok_or_else(missing)?;
+        let target = registry.desktop_target(handle).await.map_err(vm::fault)?;
+        Ok(Access {
+            registry,
+            target,
+            image: image.id,
+            actor,
+            memory_mib: stored.request.resources.memory_bytes.div_ceil(1 << 20),
+            snapshot,
+            windows: image.spec.os == Guest::Windows,
+        })
+    }
+
     pub(super) async fn desktop_tools(
         &self,
         hub: &Hub,
@@ -198,11 +265,6 @@ impl Unified {
             ));
         }
         self.dev_permit(true, Network::Offline)?;
-        let registry = hub
-            .qemu
-            .as_ref()
-            .filter(|r| r.desktop_enabled())
-            .ok_or_else(missing)?;
         let actor = self.dev_actor();
         let id = hub
             .attached(sid)
@@ -216,40 +278,8 @@ impl Unified {
         if !w.ready || w.sandbox != Some(sid) || !w.settings.vm() || w.settings.display.is_none() {
             return Err(missing());
         }
-        let image = hub.approved_vm(&w.settings, true)?;
-        if image.spec.managed {
-            return Err(missing());
-        }
-        let rights = self.disk_permissions(&image).await?;
-        if image.admin_only && !rights.as_ref().is_some_and(|g| g.can_use) {
-            return Err(missing());
-        }
-        let snapshot = registry.native_enabled()
-            && w.settings.temporary
-            && !w.settings.machine
-            && rights.is_some_and(|g| g.can_snapshot && g.can_use);
+        let access = self.desktop_access(hub, &w, sid).await?;
         let store = self.store()?;
-        let stored = store.sandbox(sid).await.map_err(vm::fault)?;
-        if stored.sandbox.state != SandboxState::Running
-            || stored.sandbox.image != image.reference().map_err(vm::fault)?
-        {
-            return Err(failed("changed"));
-        }
-        let handle = stored
-            .handle
-            .as_ref()
-            .filter(|h| h.sandbox_id == sid)
-            .ok_or_else(missing)?;
-        let target = registry.desktop_target(handle).await.map_err(vm::fault)?;
-        let access = Access {
-            registry,
-            target,
-            image: image.id,
-            actor,
-            memory_mib: stored.request.resources.memory_bytes.div_ceil(1 << 20),
-            snapshot,
-            windows: image.spec.os == Guest::Windows,
-        };
         if verb == "status" {
             return tokio::time::timeout(Duration::from_secs(45), access.perform(req, verb))
                 .await

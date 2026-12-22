@@ -148,6 +148,23 @@ function userMessage(error) {
   if (error.name==="TimeoutError") return "服务响应超时。请刷新查看进度，已提交的操作可能仍在执行。";
   if (error instanceof TypeError && /fetch/i.test(error.message)) return "连接中断。请检查网络，刷新核对操作结果。";
   const known=[
+    [/project permission/i,"当前账号在这个项目空间没有所需权限。"],
+    [/project, file or test not found/i,"项目、文件或测试已移除，或访问权已变更。"],
+    [/project name already used/i,"已有同名项目，请换一个名称。"],
+    [/file version already exists/i,"同一路径已有这个版本，请更换版本号。"],
+    [/file and folder names conflict/i,"文件或文件夹名称冲突，请检查保存路径。"],
+    [/folder is not empty/i,"请先移走或删除文件夹内的内容。"],
+    [/pinned by a running workflow/i,"分发或测试仍在使用这个版本，任务完成后才能删除。"],
+    [/public desktop file|public windows desktop/i,"请核对公共桌面的文件名、大小以及 Windows 文件服务状态。"],
+    [/project storage or task quota/i,"已达到存储或任务配额，请清理文件或等待其他任务完成。"],
+    [/agent cannot stream/i,"该环境的文件接口无法处理此大小，请查看收发能力。"],
+    [/native snapshot requires/i,"请使用已获快照授权的临时 Windows 桌面。"],
+    [/automatic commands require/i,"自动执行需要受管镜像。仅桌面环境请选择人工测试或文件校验。"],
+    [/collect the linked output/i,"收集结果失败，已暂停停止操作。请在「文件与存储」检查输出路径或解除关联。"],
+    [/project file service unavailable/i,"项目存储暂时不可用，请重试或联系管理员。"],
+    [/input files|distinct file names/i,"请选取名称不同的输入文件。"],
+    [/file digest or length mismatch/i,"文件校验失败，请重新选择文件并上传。"],
+    [/request key already used/i,"提交内容已变化，请关闭后重新打开操作窗口。"],
     [/Image file exceeds upload limit/,"镜像文件超过单文件上限，请核对镜像管理中的限额。"],
     [/Virtual disk capacity/,"展开后的系统盘超过虚拟磁盘容量上限。压缩文件不会改变虚拟容量。"],
     [/Not enough shared disk space/,"节点磁盘空间不足。需为上传、临时副本和系统盘保留空间。"],
@@ -267,11 +284,14 @@ function detail(title, value) {
   return button(title, () => openPanel(title, element("pre", JSON.stringify(value, null, 2))));
 }
 
-async function request(path, { method="GET", body, key, stream=false, signal, partHash, desktopFile=false } = {}) {
+async function request(path, { method="GET", body, key, stream=false, signal, partHash, desktopFile=false,projectChunk=false } = {}) {
   const url = new URL(path, root);
   check(token && url.origin === root.origin && url.pathname.startsWith(root.pathname), "无效的服务地址。");
   const headers = { Authorization:"Bearer " + token };
-  if(desktopFile){
+  if(projectChunk){
+    check(method==="PUT"&&/^v1\/workflow\/[a-f0-9-]{36}\/uploads\/[a-f0-9-]{36}\/\d+$/.test(path)&&body instanceof Blob,"项目分片地址无效。");
+    headers["Content-Type"]="application/octet-stream";
+  }else if(desktopFile){
     check(method==="PUT"&&/^v1\/desktop-tools\/[a-f0-9-]{36}\/files$/.test(path)&&body instanceof File,"文件或桌面无效。");
     headers["Content-Type"]="application/octet-stream";
     headers["X-GH-File-Size"]=String(body.size);
@@ -283,7 +303,7 @@ async function request(path, { method="GET", body, key, stream=false, signal, pa
   }else if (body !== undefined) headers["Content-Type"] = "application/json";
   if (key) headers["Idempotency-Key"] = key;
   const signals = [lifetime.signal, signal || AbortSignal.timeout(30000)];
-  const response = await fetch(url, {method, headers, body:partHash||desktopFile?body:JSON.stringify(body), redirect:"error",
+  const response = await fetch(url, {method, headers, body:partHash||desktopFile||projectChunk?body:JSON.stringify(body), redirect:"error",
     credentials:"omit", cache:"no-store", referrerPolicy:"no-referrer", signal:AbortSignal.any(signals)});
   if(response.status===401 && currentUser && headers.Authorization==="Bearer "+token)disconnect("登录已失效，请重新登录。");
   if (response.ok && stream) return response;
@@ -1402,10 +1422,25 @@ async function snapshots() {
   const desktop=profile("local-firecracker")?.capabilities.includes("memory_snapshot");
   const hasRoots=profiles.some(p=>p.capabilities.includes("rootfs_snapshot"));
   if(health.shared_control){
-    const [items,targets]=await Promise.all([collection("v1/snapshots"),workbench.recovery()]);
+    const targets=await workbench.recovery();
+    let items;
+    if(health.workflow&&access?.personal){
+      const scoped=await Promise.all(targets.workspaces.map(async w=>{
+        try{return await collection("v1/snapshots?sandbox_id="+uuid(w.workspace_id))}
+        catch(e){if(e.status===403||e.status===404)return [];throw e}
+      }));
+      items=Array.from(new Map(scoped.flat().map(p=>[p.id,p])).values());
+    }else items=await collection("v1/snapshots");
+    if(workbench.context.flow?.filtered){
+      const ids=new Set(targets.rows.flatMap(r=>[r.box?.id,r.desktop?.workspace_id,r.binding?.desktop_workspace_id]).filter(Boolean));
+      items=items.filter(s=>ids.has(s.source_sandbox_id));
+    }
     const roots=hasRoots?targets.boxes.filter(b=>b.state==="running"&&capable(b,"rootfs_snapshot")):[];
-    return snapshotView(items,targets.workspaces,{button,openPanel,copyButton,request,desktopAction:targets.action,clone,
+    const core=await snapshotView(items,targets.workspaces,{button,openPanel,copyButton,request,desktopAction:targets.action,clone,
       branches,memoryCopies,removeSnapshot,capture,sources:{desktop,roots},rights:targets.rights});
+    if(!health.workflow)return core;
+    const {recoveryCenter}=await import("./recovery.js");
+    return recoveryCenter(workbench.context,targets,core,items);
   }
   const [items,workspaces,boxes]=await Promise.all([
     collection("v1/snapshots"),
@@ -2126,7 +2161,8 @@ const views = {
   projects:()=>center().view(),files:()=>workbench.storage(),
   archives:()=>workbench.archives(),volumes:()=>workbench.volumes(),images:()=>workbench.images(),
   network:()=>workbench.network(),connections:()=>workbench.connections(),client:()=>workbench.preferences(),sandbox:()=>workbench.detail(),
-  jobs:jobs.view,
+  jobs:()=>health.workflow&&access?.personal?workbench.context.flow.tests():jobs.view(),
+  "test-runs":()=>workbench.context.flow.tests(),
   overview, sandboxes:()=>workbench.list(location.hash==="#workspaces"?"desktop":undefined),
   workspaces:desktops,
   snapshots, templates:()=>workbench.templates(), cluster, pools:warmPools,
@@ -2136,7 +2172,7 @@ let intervalSeconds = 0;
 let timer;
 function schedule() {
   clearTimeout(timer);
-  if (!token || !["#overview","#projects","#files","#jobs","#cluster","#workspaces","#sandboxes","#snapshots","#pools","#skill","#images","#archives",""].includes(location.hash)) return;
+  if (!token || !["#overview","#projects","#files","#jobs","#test-runs","#cluster","#workspaces","#sandboxes","#snapshots","#pools","#skill","#images","#archives",""].includes(location.hash)) return;
   const busy=content.querySelector(".in-progress,[data-pending=true]");
   const live=content.querySelector("[data-live=true]");
   const delay=busy?3000:live?10000:intervalSeconds*1000;
@@ -2149,7 +2185,7 @@ function schedule() {
 
 function skipUpdate() {
   return document.hidden || dialog.open || document.querySelector(".confirmation[open]") ||
-    content.querySelector("button[aria-busy=true]") ||
+    content.querySelector("button[aria-busy=true],.gh-points[aria-busy=true],.gh-point-buttons .gh-danger") ||
     (content.contains(document.activeElement) && document.activeElement.matches("input,select,textarea"));
 }
 
@@ -2203,6 +2239,16 @@ async function refresh(quiet=false) {
     const partial=health.instances?.some(i=>i.online===false || i.worker_ready===false);
     byId("identity").textContent = placement + " · " + location.host + " · " + (health.worker_ready ? (partial?"部分服务不可用":"已连接") : "等待执行服务");
     byId("identity").classList.toggle("online", health.worker_ready && !partial);
+    if(health.workflow&&workbench?.context){
+      const ctx=workbench.context;
+      if(!ctx.flow){
+        const {projectFlow}=await import("./flow.js");
+        if(view!==activeView||ctx.login.aborted)return;
+        ctx.flow=projectFlow(ctx);
+      }
+      await ctx.flow.sync(name);
+    }else byId("projectScope").hidden=true;
+    if(view!==activeView)return;
     const nodes = await views[name]();
     if (view === activeView && !(quiet && skipUpdate())) {
       const open=quiet?[...content.querySelectorAll("details")].map(d=>d.open):[];
@@ -2258,7 +2304,7 @@ async function enterConsole(login){
     if(currentUser){
       check(access&&!access.administrator,"账号权限校验失败，请重新登录。");
       access.personal=true;
-      if(!["sandboxes","sandbox","templates","files","archives","client",""].includes(location.hash.slice(1).split("/")[0])){
+      if(!["sandboxes","sandbox","templates","files","archives","client","",...(health.workflow?["snapshots","jobs","test-runs"]:[])].includes(location.hash.slice(1).split("/")[0])){
         history.replaceState(null,"","#sandboxes");
       }
       sessionEnd=setTimeout(()=>disconnect("本次登录已到期，请重新登录。"),Math.max(1,Date.parse(login.expires_at)-Date.now()));

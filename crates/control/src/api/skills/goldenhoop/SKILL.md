@@ -22,6 +22,9 @@ description: Use an existing GoldenHoop installation for remote development, san
 
 ## 远程开发模式
 
+需要在项目和沙箱间传递文件、发布构建或调度多套测试环境时，先读[项目存储和测试](workflows/project-testing.md)。核实 `project_spaces` 返回的空间、实际工具清单和授权范围，使用项目内的版本 ID。不要先下载到本机中转，不能把上传成功当作测试通过。
+
+
 使用拥有全局权限的旧客户端时，先查看 `sandbox_catalog` 和 `sandbox_inventory`，按[统一沙箱工作流](workflows/workbench.md)处理开发、临时任务及桌面。固定 ID 用于查询当前绑定。命令、文件和终端必须使用已核对的运行实例 ID。用户明确指定运行实例或使用 `mcp --sandbox` 时，只操作该实例，从 `sandbox_get` 开始。没有全局授权时不要申请新沙箱，也不要为了通过检查更换密钥。
 
 旧服务只公布 dev_workspace 时，按指定的 workspace_id 使用 dev_open、dev_read、dev_write、dev_run、dev_save、dev_close。通过 dev_capacity 查询目录用量，得到授权后用 dev_resize 在线扩容。使用旧版 SDK 或 CLI 时，按[接口说明](references/http.md)核对工作区身份。编译、测试、装包和运行项目脚本均在远端完成。远程环境不可用时如实报告，不切换到本机执行。

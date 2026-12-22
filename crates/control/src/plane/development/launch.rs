@@ -244,7 +244,7 @@ impl Unified {
             "command_limits":command.map(|p|p.max_resources.clone()),"desktop_limits":desktop.map(|p|p.max_resources.clone())})).into_response())
     }
 
-    async fn launch_space(
+    pub(super) async fn launch_space(
         &self,
         config: &Config,
         req: Request<Body>,
@@ -266,11 +266,23 @@ impl Unified {
         let payload = axum::body::to_bytes(req.into_body(), 128 * 1024)
             .await
             .map_err(|_| too_large())?;
-        let mut launch: LaunchSandbox = serde_json::from_slice(&payload).map_err(|_| invalid())?;
+        let mut raw: Value = serde_json::from_slice(&payload).map_err(|_| invalid())?;
+        let storage = raw
+            .as_object_mut()
+            .ok_or_else(invalid)?
+            .remove("storage")
+            .map(serde_json::from_value::<goldenhoop_protocol::workflow::LaunchFiles>)
+            .transpose()
+            .map_err(|_| invalid())?;
+        let mut launch: LaunchSandbox = serde_json::from_value(raw).map_err(|_| invalid())?;
         self.dev_permit(true, launch.network)?;
         // Keep the original request's idempotency key stable if the administrator
         // later changes an image's defaults. Existing workspaces retain their settings.
-        let fingerprint = goldenhoop_store::fingerprint(&launch).map_err(|_| invalid())?;
+        let fingerprint = match &storage {
+            Some(files) => goldenhoop_store::fingerprint(&(&launch, files)),
+            None => goldenhoop_store::fingerprint(&launch),
+        }
+        .map_err(|_| invalid())?;
         if (launch.cpu_millis.is_none() || launch.memory_mib.is_none())
             && goldenhoop_protocol::qemu::version(&launch.environment).is_some()
             && let (_, Some(defaults)) = hub
@@ -290,6 +302,9 @@ impl Unified {
         self.check_environment(hub, &proposal.settings).await?;
         self.check_display(config, &proposal.settings)?;
         hub.check_connections(owner, &proposal.settings).await?;
+        if let Some(files) = &storage {
+            workflow::validate_launch(self, hub, &proposal, files).await?
+        }
         let id = self
             .store()?
             .claim_workspace(
@@ -320,6 +335,12 @@ impl Unified {
             self.open_workspace(config, limit, hub, &mut w).await?;
         }
         let resolved = self.resolve_binding(hub, &w).await?;
+        if let Some(files) = storage
+            && w.ready
+            && w.original_lease == Some(w.lease)
+        {
+            workflow::attach_launch(self, hub, &w, files).await?;
+        }
         Ok((
             if id == proposal.id {
                 StatusCode::CREATED
@@ -331,7 +352,7 @@ impl Unified {
             .into_response())
     }
 
-    async fn open_workspace(
+    pub(super) async fn open_workspace(
         &self,
         config: &Config,
         limit: Arc<Semaphore>,
@@ -435,6 +456,13 @@ impl Unified {
         }
         let member = self.dev_member()?;
         let action = change.action.as_str();
+        if matches!(action, "terminate" | "abandon" | "close")
+            && w.ready
+            && current.state == "running"
+            && let Some(sid) = current.sandbox_id
+        {
+            workflow::before_close(self, hub, &w, sid).await?;
+        }
         // A confirmed cleanup can arrive after a failed open/close or while the
         // user is away. Reconcile the durable pointer before editing or deleting.
         if !w.settings.memory
@@ -651,9 +679,14 @@ impl Unified {
                         let binding=self.resolve_binding(hub,&w).await?;
                         let vm=if let Some(image)=goldenhoop_protocol::qemu::version(&w.settings.environment).and_then(|_|hub.qemu.as_ref()?.version_info(&w.settings.environment).ok()){
                             let rights=if image.admin_only {self.disk_permissions(&image).await?}else{None};
+                            let (native_count,native_mib)=if rights.as_ref().is_some_and(|r|r.can_snapshot)
+                                && let (Some(sid),Some(registry))=(binding.sandbox_id,hub.qemu.as_ref()){
+                                registry.native_reservation(sid,owner).map_err(vm::fault)?
+                            }else{(0,0)};
                             Some(json!({"title":image.spec.name,"os":image.spec.os,"managed":image.spec.managed,"restricted":image.admin_only,
                                 "desktop_web":!image.spec.managed && hub.guest_web.get().is_some() && self.dev_permit(true,Network::Allowlist).is_ok(),
                                 "desktop_tools":!image.spec.managed && hub.qemu.as_ref().is_some_and(|r|r.desktop_enabled()),
+                                "native_count":native_count,"native_reserved_mib":native_mib,
                                 "can_use":image.selectable(rights.is_some()),"can_snapshot":rights.is_some_and(|r|r.can_snapshot),
                                 "version_id":image.id,"image_version":image.image_version}))
                         }else{None};

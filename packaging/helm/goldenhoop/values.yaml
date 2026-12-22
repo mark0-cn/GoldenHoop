@@ -32,6 +32,9 @@ shared:
   # Set only after checking the two bound PVC requests. Use shared_local_path
   # only when both volumes and the QEMU registry use one node filesystem.
   storagePlan: {}
+  # Optional CLI and MCP binaries in this exact controller image. Legacy
+  # private configuration continues to pin every target not listed here.
+  agentClientDigests: {}
   # Only enable with the matching, private socket on the pinned KVM node.
   desktopTools:
     enabled: false

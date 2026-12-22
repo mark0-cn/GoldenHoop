@@ -25,6 +25,7 @@ mod vm;
 mod vm_web;
 pub(in crate::plane) use vm_web::start_vm_web;
 mod warm;
+pub(in crate::plane) mod workflow;
 pub(crate) use catalog::Hub;
 use catalog::MAX_ARCHIVE;
 const CONFLICT: StatusCode = StatusCode::CONFLICT;

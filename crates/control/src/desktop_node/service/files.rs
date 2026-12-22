@@ -1,5 +1,5 @@
-//! The only guest verbs are a capability query and file I/O on a fresh
-//! random public-desktop name. No shell, process launch or client-selected path.
+//! Receive under a random name or read one explicit public-desktop leaf.
+//! No shell, process launch, directory enumeration or client-selected path.
 use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use sha2::{Digest, Sha256};
@@ -8,6 +8,64 @@ use sha2::{Digest, Sha256};
 // One libvirt connection amortizes the cost of smaller reads and writes.
 const CHUNK: usize = 32 * 1024;
 impl Machine {
+    pub(super) fn export(&self, name: &str) -> Result<Reply> {
+        let limit = env::var("GH_DESKTOP_UPLOAD_MIB")
+            .ok()
+            .and_then(|s| s.parse::<u32>().ok())
+            .unwrap_or(0);
+        if limit == 0 || !export_name(name) {
+            return Err(INVALID);
+        }
+        if !self.supports_files() {
+            return Err(AGENT);
+        }
+        let path = format!(r"C:\Users\Public\Desktop\{name}");
+        let handle = self
+            .guest("guest-file-open", Some(json!({"path":path,"mode":"rb"})))?
+            .as_u64()
+            .ok_or(AGENT)?;
+        let result = self.send_file(handle, u64::from(limit) << 20);
+        let closed = self.guest("guest-file-close", Some(json!({"handle":handle})));
+        let sha256 = result?;
+        closed?;
+        Ok(Reply::Verified { sha256 })
+    }
+    fn send_file(&self, h: u64, limit: u64) -> Result<String> {
+        let seek = |whence: u8| {
+            self.guest(
+                "guest-file-seek",
+                Some(json!({"handle":h,"offset":0,"whence":whence})),
+            )?["position"]
+                .as_u64()
+                .ok_or(VERIFY)
+        };
+        let size = seek(2)?;
+        if size > limit || seek(0)? != 0 {
+            return Err(CAPACITY);
+        }
+        respond(Reply::Sending { bytes: size }).map_err(|_| UNAVAILABLE)?;
+        let mut left = size;
+        let mut hash = Sha256::new();
+        let mut out = io::stdout().lock();
+        while left != 0 {
+            let len = left.min(CHUNK as u64);
+            let part = self.guest("guest-file-read", Some(json!({"handle":h,"count":len})))?;
+            let data = STANDARD
+                .decode(part["buf-b64"].as_str().ok_or(VERIFY)?)
+                .map_err(|_| VERIFY)?;
+            if data.len() as u64 != len || part["count"] != len {
+                return Err(VERIFY);
+            }
+            hash.update(&data);
+            out.write_all(&data).map_err(|_| UNAVAILABLE)?;
+            left -= len;
+        }
+        out.flush().map_err(|_| UNAVAILABLE)?;
+        if seek(2)? != size {
+            return Err(VERIFY);
+        }
+        Ok(format!("{:x}", hash.finalize()))
+    }
     pub(super) fn supports_files(&self) -> bool {
         let Ok(info) = self.guest("guest-info", None) else {
             return false;

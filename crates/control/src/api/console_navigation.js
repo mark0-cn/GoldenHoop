@@ -48,11 +48,11 @@ export function navigation(route,capabilities,health,emailLogin=false) {
   const isAdmin=capabilities?.administrator===true;
   const main=route.split("/")[0];
   const old=!health.shared_control;
-  const name=main in titles&&Object.hasOwn(titles,main) ? (!old&&["projects","workspaces"].includes(main)?"sandboxes":main):"sandboxes";
+  const name=main==="test-runs"&&health.workflow?main:main in titles&&Object.hasOwn(titles,main) ? (!old&&["projects","workspaces"].includes(main)?"sandboxes":main):"sandboxes";
   const groups=[
     ["sandboxes",["sandboxes","sandbox","workspaces"]],
-    ["jobs",["jobs","evaluation"]],
-    ["files",["files","archives","volumes","snapshots","projects"]],
+    ["jobs",["jobs","test-runs","evaluation"]],
+    ["files",["files","snapshots","archives","volumes","projects"]],
     ["templates",["templates"]],
     ["skill",["skill","keys"]],
     ["overview",admin]
@@ -62,15 +62,18 @@ export function navigation(route,capabilities,health,emailLogin=false) {
   const menu=document.getElementById("navigation");
   menu.querySelector("#adminNav").hidden=!isAdmin;
   for(const item of menu.querySelectorAll("a[href='#jobs'],a[href='#skill'],.nav-group:nth-of-type(2)")) item.hidden=!!capabilities?.personal;
+  if(health.workflow)menu.querySelector("a[href='#jobs']").hidden=false;
   for(const link of menu.querySelectorAll("a")) {
     if(link.hash==="#"+side)link.setAttribute("aria-current","page");
     else link.removeAttribute("aria-current");
   }
   const heading=document.getElementById("heading");
-  heading.textContent=titles[name];
+  heading.textContent=side==="files"&&health.workflow?"存储":name==="test-runs"?"任务中心":titles[name];
   const sectionsList=tabs.filter(k=>{
     if(k==="users")return isAdmin&&emailLogin;
-    if(k==="snapshots"&&capabilities?.personal)return false;
+    if(k==="test-runs")return !!health.workflow&&!capabilities?.personal;
+    if(k==="evaluation"&&capabilities?.personal)return false;
+    if(k==="snapshots"&&capabilities?.personal&&!health.workflow)return false;
     if(k==="connections"||k==="network")return !old;
     if(k==="projects")return old;
     if(k==="keys")return isAdmin;
@@ -82,7 +85,7 @@ export function navigation(route,capabilities,health,emailLogin=false) {
   sections.hidden=sectionsList.length<2||side==="sandboxes"||(side==="overview"&&!isAdmin);
   sections.replaceChildren();
   if(!sections.hidden)for(const k of sectionsList){
-    const text=({jobs:"全部任务",files:"文件与制品",skill:"接入指南",overview:"监控与配额"})[k]||titles[k];
+    const text=({jobs:health.workflow?"沙箱任务":"全部任务","test-runs":"分发与测试",files:"文件与制品",snapshots:health.workflow?"快照管理":"恢复点",skill:"接入指南",overview:"监控与配额"})[k]||titles[k];
     const a=element("a",text);
     a.href="#"+k;
     if(k===name)a.setAttribute("aria-current","page");
@@ -90,7 +93,7 @@ export function navigation(route,capabilities,health,emailLogin=false) {
   }
   const blocked=(name==="users"&&(!emailLogin||!isAdmin))||
     (capabilities?.administrator===false&&!isAdmin&&(admin.includes(name)||name==="keys"))||
-    (capabilities?.personal&&["jobs","evaluation","skill","snapshots","volumes"].includes(name));
+    (!health.workflow&&name==="test-runs")||(capabilities?.personal&&["evaluation","skill","volumes",...(!health.workflow?["snapshots","jobs"]:[])].includes(name));
   return {name,blocked};
 }
 

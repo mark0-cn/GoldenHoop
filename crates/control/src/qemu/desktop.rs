@@ -87,6 +87,7 @@ pub struct Upload {
 pub enum Request {
     Inspect,
     Upload(Upload),
+    Export { name: String },
     Snapshot(Action),
 }
 #[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
@@ -139,6 +140,12 @@ pub enum Reply {
         job: Job,
     },
     Receiving,
+    Sending {
+        bytes: u64,
+    },
+    Verified {
+        sha256: String,
+    },
     Uploaded {
         name: String,
         bytes: u64,
@@ -179,6 +186,32 @@ fn valid_windows_leaf(name: &str) -> bool {
                 || matches!(c, '/' | '\\' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
         })
 }
+/// Exports do not gain an upload prefix. Reject Windows device aliases even
+/// when the caller adds an extension or a superscript digit.
+pub fn export_name(name: &str) -> bool {
+    if !valid_file(name) {
+        return false;
+    }
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end()
+        .to_ascii_uppercase();
+    if matches!(
+        stem.as_str(),
+        "" | "CON" | "NUL" | "AUX" | "PRN" | "CONIN$" | "CONOUT$" | "CLOCK$"
+    ) {
+        return false;
+    }
+    !["COM", "LPT"].iter().any(|p| {
+        stem.strip_prefix(p).is_some_and(|s| {
+            s.chars().count() == 1
+                && s.chars()
+                    .all(|c| c.is_ascii_digit() || matches!(c, '¹' | '²' | '³'))
+        })
+    })
+}
 fn node_error() -> ApiError {
     unavailable("Desktop node did not confirm the operation")
 }
@@ -210,6 +243,47 @@ impl Registry {
             .as_ref()
             .ok_or_else(node_error)?;
         self.live_launcher(h, &node.name).await
+    }
+
+    /// Read a single named public-desktop file. The internal consumer must
+    /// drain the body through EOF to observe the verified guest digest.
+    #[cfg(unix)]
+    pub async fn export_file(&self, target: Target, name: String) -> Result<axum::body::Body> {
+        use sha2::{Digest, Sha256};
+        if !export_name(&name) || self.upload_limit() == 0 {
+            return Err(invalid("Invalid public desktop file name"));
+        }
+        let mut socket = self
+            .connect(&Message {
+                target,
+                request: Request::Export { name },
+            })
+            .await?;
+        let Reply::Sending { bytes } = response(&mut socket).await? else {
+            return Err(unavailable("Public desktop file unavailable"));
+        };
+        if bytes > self.upload_limit() {
+            return Err(invalid("Public desktop file too large"));
+        }
+        let stream = async_stream::stream! {
+            let mut left=bytes;
+            let mut hash=Sha256::new();
+            while left>0{
+                let mut part=vec![0;left.min(65536) as usize];
+                if let Err(e)=socket.read_exact(&mut part).await{yield Err(e);return}
+                left-=part.len() as u64;
+                hash.update(&part);
+                yield Ok(axum::body::Bytes::from(part))
+            }
+            if !matches!(response(&mut socket).await,Ok(Reply::Verified{sha256}) if sha256==format!("{:x}",hash.finalize())){
+                yield Err(std::io::Error::other("Guest export verification failed"))
+            }
+        };
+        Ok(axum::body::Body::from_stream(stream))
+    }
+    #[cfg(not(unix))]
+    pub async fn export_file(&self, _: Target, _: String) -> Result<axum::body::Body> {
+        Err(node_error())
     }
 
     #[cfg(unix)]
@@ -493,6 +567,19 @@ mod tests {
     }
     #[test]
     fn filenames_are_non_aliasing_leaf_names() {
+        for name in [
+            "CON.txt",
+            "lpt2 ",
+            "NUL .txt",
+            "Com²",
+            "prn",
+            r"..\bad",
+            "x:ads",
+            "CONOUT$.log",
+        ] {
+            assert!(!export_name(name))
+        }
+        assert!(export_name("报告 1.log"));
         for good in ["报告 2026.csv", "a.tar.gz", "demo-1.txt", "hello🌟.pdf"] {
             assert!(valid_file(good));
         }

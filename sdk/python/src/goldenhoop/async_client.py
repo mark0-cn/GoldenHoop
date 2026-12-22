@@ -33,9 +33,10 @@ from ._protocol import preview_ports as _protocol_ports
 from . import _batches, _pools
 from ._batches import CreateSandboxBatch
 from ._pools import CreateSandboxPool
+from ._workflow import AsyncWorkflowMixin
 
 
-class AsyncClient(AsyncCodeClientMixin, AsyncTemplateClientMixin):
+class AsyncClient(AsyncCodeClientMixin, AsyncTemplateClientMixin, AsyncWorkflowMixin):
     def __init__(self, base_url: str, token: str, *, ca_file: str | None = None):
         self._http = httpx.AsyncClient(base_url=endpoint(base_url, token),
                                        headers={"authorization": "Bearer " + token},

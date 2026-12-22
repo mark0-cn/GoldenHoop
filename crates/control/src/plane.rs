@@ -645,6 +645,31 @@ impl Unified {
                 });
             }
         }
+        if config.dev.as_ref().is_some_and(|hub| hub.has_workflow()) {
+            use goldenhoop_protocol::KeyPermission;
+            let has = |permission| report.permissions.contains(&permission);
+            let read = has(KeyPermission::Read);
+            let write = read && has(KeyPermission::Write);
+            let dispatch = write && has(KeyPermission::Execute);
+            let ready = report.runtimes.iter().any(|r| r.ready);
+            for (id, access, available) in [
+                ("storage_list", read, true),
+                ("project_files", write, true),
+                ("storage_distribute", dispatch, ready),
+                ("test_workflows", dispatch && global, ready),
+            ] {
+                report.actions.push(goldenhoop_protocol::AgentAction {
+                    id: id.into(),
+                    authorized: access,
+                    ready: available && access,
+                    profiles: report.runtimes.iter().map(|r| r.profile.clone()).collect(),
+                    reason: (!access)
+                        .then_some("permission_denied")
+                        .or_else(|| (!available).then_some("runtime_unavailable"))
+                        .map(str::to_string),
+                });
+            }
+        }
         for a in &mut report.actions {
             if !a.authorized {
                 continue;

@@ -186,7 +186,7 @@ export function taskList(ctx,items,scope,rows=[]){
   const title=element("h2",scope==="points"?"Windows 个人快照":"系统盘任务");
   section.dataset.pending=String(tasks.some(t=>pendingCopy(t)&&t.phase!=="attention"));
   const tools=group("actions");
-  if(scope==="list"&&points.length)tools.append(ctx.button("我的 Windows 快照 · "+points.length,()=>ctx.openPanel("我的 Windows 快照",taskList(ctx,items,"points",rows))));
+  if(scope==="list"&&points.length)tools.append(ctx.button("我的 Windows 快照 · "+points.length,()=>ctx.health?.workflow?location.hash="snapshots":ctx.openPanel("我的 Windows 快照",taskList(ctx,items,"points",rows))));
   if(!tasks.length&&scope==="list")title.textContent="Windows 工作盘";
   section.append(group("section-title",title,tools));
   for(const item of tasks){

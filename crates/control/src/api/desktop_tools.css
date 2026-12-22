@@ -36,4 +36,17 @@ dialog.gh-points{box-sizing:border-box;margin:auto;width:min(560px,calc(100vw - 
 .gh-point>div:first-child{flex:1 1 200px;min-width:0}
 .gh-point-buttons{justify-content:flex-end}
 .gh-point-buttons>span{width:100%;color:#8b201a}
+.gh-recovery{display:grid;gap:14px;min-width:0}
+.gh-recovery .gh-kind{padding:16px 18px;border-radius:12px;background:var(--panel,#fff);border:1px solid var(--border,#d7e3df);min-width:0}
+.gh-recovery details>summary{cursor:pointer;overflow-wrap:anywhere;line-height:1.7}
+.gh-recovery details>summary small{display:block;color:#506565}
+.gh-recovery details+details{margin-top:12px;padding-top:12px;border-top:1px solid #dbe5e1}
+.gh-recovery .gh-points{padding-top:14px;font-size:14px}
+.gh-recovery .gh-points h3{font-size:15px;margin:0}
+.gh-recovery .gh-points .gh-point-form{display:grid;grid-template-columns:minmax(0,1fr) auto}
+.gh-recovery .gh-kind h2{margin-block:0 6px}
+.gh-recovery .gh-kind p{font-size:14px;color:#4a6460;margin-block:6px 14px}
+.gh-recovery .gh-count{font-weight:600;color:#065d4b}
+.gh-recovery .gh-names{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.gh-recovery .gh-names button{max-width:100%;overflow-wrap:anywhere;white-space:normal}
 @media(max-width:520px){dialog.gh-points{padding:16px}.gh-points .gh-point{align-items:flex-start;flex-direction:column}.gh-point>div:first-child{flex-basis:auto}}

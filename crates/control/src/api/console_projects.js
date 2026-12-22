@@ -197,7 +197,23 @@ export function projectCenter({request,post,remove,key,button,form,panels,comple
     check(catalog.can_edit,"需要全局的读取、写入与执行权限。");
     developmentCenter({request,remove,button,form,panels,complete,notice,confirmAction,terminal,files,preview,copyButton,check,refresh},catalog,environment);
   }
-  return {view,fileCenter,copyFile,repository,share,startDevelopment,openProject,volumeView:()=>view(true)};
+  async function attachDisk(){
+    const available=profiles.filter(usable);
+    check(available.length,"没有支持持久卷的运行环境。");
+    async function list(path){
+      const all=[];let after;
+      do{
+        const page=await request(path+"?limit=100"+(after?"&after="+encodeURIComponent(after):""));
+        all.push(...page.items);
+        check(!page.next_cursor||!after||page.next_cursor>after,"未能核实数据盘清单。");
+        after=page.next_cursor;
+      }while(after);
+      return all;
+    }
+    const [disks,projects]=await Promise.all([list("v1/volumes"),list(projectsPath)]);
+    return createProject(available,disks.filter(v=>!projects.some(p=>p.id===v.id||p.volume_id===v.id)));
+  }
+  return {view,fileCenter,copyFile,repository,share,startDevelopment,openProject,attachDisk,volumeView:()=>view(true)};
 }
 
 // Development projects keep revision history on the gateway. CSI projects

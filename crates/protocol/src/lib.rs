@@ -81,6 +81,7 @@ mod snapshots;
 mod templates;
 mod volumes;
 mod workbench;
+pub mod workflow;
 
 pub use agent::*;
 pub use artifacts::*;

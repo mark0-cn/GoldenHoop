@@ -33,9 +33,10 @@ from ._template_clients import TemplateClientMixin
 from . import _batches, _pools
 from ._batches import CreateSandboxBatch
 from ._pools import CreateSandboxPool
+from ._workflow import WorkflowMixin
 
 
-class Client(CodeClientMixin, TemplateClientMixin):
+class Client(CodeClientMixin, TemplateClientMixin, WorkflowMixin):
     def __init__(self, base_url: str, token: str, *, ca_file: str | None = None):
         self._http = httpx.Client(base_url=endpoint(base_url, token),
                                   headers={"authorization": "Bearer " + token},

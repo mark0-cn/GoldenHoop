@@ -20,6 +20,7 @@ export type EnvironmentOptions = {cpu_millis?:number; memory_bytes?:number; ttl_
 /** A high-level request. Only the server chooses a verified runtime and image. */
 export interface LaunchSandbox {
   environment:string;
+  storage?:{space:Id;inputs?:Id[];snapshot?:boolean;collect?:string[]};
   name?:string;
   desktop?:boolean;
   persistence?:"files"|"temporary"|"memory"|"machine";
@@ -212,6 +213,24 @@ async function* executionEvents(response: Response, executionId: Id, after: numb
   }
 }
 
+export type WorkflowTarget =
+ | {kind:"sandbox";sandbox_id:Id}
+ | {kind:"template";environment:string;network?:"offline"|"allowlist"|"public";allow_hosts?:string[];desktop?:boolean;cpu_millis?:number;memory_mib?:number};
+export interface WorkflowPlan {
+  name:string;targets:WorkflowTarget[];inputs?:Id[];outputs?:string[];destination?:string;
+  mode?:"deliver"|"manual"|"verify"|"command"|"handoff";argv?:string[];timeout_seconds?:number;
+  snapshot?:boolean;ttl_seconds?:number;release_success?:boolean;parallelism?:number;hold_failure_seconds?:number;
+}
+export interface ProjectFile {
+  id:Id;space:Id;path:string;size:number;sha256:string;version:string;commit:string;
+  kind:"file"|"build"|"folder"|"result";created_at:number;expires_at:number|null;
+}
+export interface WorkflowReport{
+  run:Id;name:string;terminal:boolean;total:number;passed:number;failed:number;cancelled:number;
+  steps:{id:Id;state:string;sandbox_id:Id|null;workspace:Id|null;reason:string;outputs:Id[];exit_code:number|null}[];
+  inputs:ProjectFile[];diff:Json[];
+}
+const PROJECT_CHUNK=4*1024*1024;
 export class Client {
   readonly #base: URL;
   readonly #token: string;
@@ -246,7 +265,7 @@ export class Client {
     }
     const events = path.includes("/events?");
     if (events) headers.set("Accept", "text/event-stream");
-    const longOperation=path==="v1/sandboxes/launch"||path.endsWith("/lifecycle")||path.endsWith("/clone")||path.startsWith("v1/dev-workspaces/");
+    const longOperation=path==="v1/sandboxes/launch"||path.endsWith("/lifecycle")||path.endsWith("/clone")||path.startsWith("v1/dev-workspaces/")||path.startsWith("v1/workflow/");
     const timeout = AbortSignal.timeout(longOperation ? 430000 : path.includes("/files/content?") ? 120000 : events ? 60000 : 30000);
     const signal = deadline ? AbortSignal.any([timeout, deadline]) : timeout;
     const options: RequestInit & {duplex?: "half"} = {
@@ -286,6 +305,72 @@ export class Client {
     return value;
   }
   sandboxCatalog(){return this.request<SandboxCatalog>("v1/sandboxes/catalog");}
+  async projectSpaces(){
+    const home=await this.request<{personal:Id;spaces:{id:Id;name:string;role:string}[];chunk_bytes:number;max_file_bytes:number}>("v1/workflow");
+    check(Array.isArray(home.spaces)&&home.chunk_bytes===PROJECT_CHUNK,"Invalid project service");
+    return home;
+  }
+  /** One reviewed action. Reuse the same key after interrupted submissions. */
+  workflow<T=Json>(space:Id,action:string,options:Json={},key?:string){
+    check(!!key||["storage_list","test_results","history"].includes(action),"Workflow writes require a request key");
+    return this.request<T>("v1/workflow/"+id(space),"POST",{...options,action},key);
+  }
+  async storageList(space:Id,after?:Id){
+    const result=await this.workflow<{space:Id;items:ProjectFile[];next:Id|null;plans:Json[];runs:Json[]}>(space,"storage_list",{after});
+    check(result.space===space&&Array.isArray(result.items),"Invalid storage page");
+    return result;
+  }
+  async storageUpload(space:Id,path:string,data:Uint8Array,key:string,version="",commit=""){
+    check(key.length>0&&key.length<=118,"Invalid project upload key");
+    const sum=(v:Uint8Array)=>createHash("sha256").update(v).digest("hex");
+    const sha256=sum(data),chunks:string[]=[];
+    for(let i=0;i<data.length;i+=PROJECT_CHUNK)chunks.push(sum(data.subarray(i,i+PROJECT_CHUNK)));
+    const {upload,missing}=await this.workflow<{upload:Id;missing:number[]}>(space,"upload_start",{spec:{path,size:data.length,sha256,chunks,version,commit}},key);
+    id(upload);check(Array.isArray(missing),"Missing upload manifest");
+    let previous=-1;
+    for(const i of missing){
+      check(Number.isSafeInteger(i)&&i>previous&&i<chunks.length,"Invalid upload chunk");
+      previous=i;
+      const part=data.slice(i*PROJECT_CHUNK,(i+1)*PROJECT_CHUNK);
+      const stream=new ReadableStream<Uint8Array>({start(c){c.enqueue(part);c.close()}});
+      const r=await this.#fetch("v1/workflow/"+id(space)+"/uploads/"+id(upload)+"/"+i,"PUT",undefined,undefined,undefined,{upload:stream});
+      check(r.status===204,"Upload was not acknowledged");
+    }
+    const f=await this.workflow<ProjectFile>(space,"upload_finish",{upload},key+"-commit");
+    check(f.id===upload&&f.space===space&&f.size===data.length&&f.sha256===sha256,"Upload verification failed");
+    return f;
+  }
+  async storageDownload(file:ProjectFile,max=256*1024*1024){
+    check(Number.isSafeInteger(file.size)&&file.size>=0&&file.size<=max,"Project file exceeds download budget");
+    const r=await this.#fetch("v1/workflow/"+id(file.space)+"/files/"+id(file.id),"GET");
+    const body=r.body?.getReader();check(!!body,"Missing project body");
+    const data=new Uint8Array(file.size);
+    let n=0;
+    try{
+      for(;;){
+        const value=await body.read();if(value.done)break;
+        check(n+value.value.length<=file.size,"Extra project data");
+        data.set(value.value,n);n+=value.value.length;
+      }
+    }finally{await body.cancel().catch(()=>{})}
+    check(n===file.size&&createHash("sha256").update(data).digest("hex")===file.sha256,"Project download verification failed");
+    return data;
+  }
+  storageImport(space:Id,sandbox:Id,path:string,saveAs:string,key:string){
+    return this.workflow<ProjectFile>(space,"storage_import",{sandbox_id:id(sandbox),path,save_as:saveAs},key);
+  }
+  storageDistribute(space:Id,plan:WorkflowPlan,key:string){return this.workflow<{run:Id}>(space,"storage_distribute",{plan},key)}
+  artifactPublish(space:Id,file:Id,path:string,version:string,key:string,commit=""){
+    return this.workflow<ProjectFile>(space,"artifact_publish",{file:id(file),path,version,commit},key);
+  }
+  testPlanCreate(space:Id,plan:WorkflowPlan,key:string){return this.workflow<{plan_id:Id}>(space,"test_plan_create",{plan},key)}
+  testRun(space:Id,planId:Id,key:string,inputs?:Id[]){return this.workflow<{run:Id}>(space,"test_run",{plan_id:id(planId),inputs},key)}
+  testRetryFailed(space:Id,run:Id,key:string){return this.workflow<{run:Id}>(space,"test_retry_failed",{run:id(run)},key)}
+  async testResults(space:Id,run:Id,compare?:Id){
+    const report=await this.workflow<WorkflowReport>(space,"test_results",{run:id(run),compare});
+    check(report.run===run&&typeof report.terminal==="boolean"&&Array.isArray(report.steps),"Invalid test report");
+    return report;
+  }
   async sandboxInventory(){
     const data=await this.request<{items:SandboxItem[]}>("v1/sandbox-inventory");
     check(Array.isArray(data?.items),"Missing sandbox inventory");

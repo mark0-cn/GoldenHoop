@@ -1,0 +1,51 @@
+/* Project storage and matrix controls reuse the workbench's colors and type. */
+#projectScope:not([hidden]){display:flex;gap:7px;align-items:center;margin:0;color:var(--muted,#46615e);font-size:13px;white-space:nowrap}
+#projectScope select{padding:7px 24px 7px 10px;max-width:200px;min-width:95px;min-height:36px;width:auto;background:white;border:1px solid var(--border);border-radius:8px;color:var(--deep,#143c36)}
+.flow-head,.flow-note,.flow-progress,.flow-batch,.flow-choices,.flow-file,.flow-path,.flow-selection,.flow-check{display:flex;align-items:center;flex-wrap:wrap;gap:10px;min-width:0}
+.flow-head{justify-content:space-between}
+.flow-head h2,.flow-section h3{margin:0}
+.flow-head .wb-title{min-width:0;max-width:100%;overflow-wrap:anywhere}
+.flow-head .actions{gap:7px}
+.flow-note,.flow-progress,.flow-batch{background:#edf6f4;color:#173f39;border:1px solid #cfe2dc;border-radius:10px;padding:11px 14px;overflow-wrap:anywhere}
+.flow-note small,.flow-progress span,.flow-batch strong{flex:1 1 auto}
+.flow-progress progress,.flow-stack progress{max-width:100%;accent-color:#087763;height:9px}
+.flow-path{gap:6px 10px;color:#526863;font-size:14px}
+.flow-storage,.flow-stack,.flow-section,.flow-results{display:grid;gap:14px;min-width:0;grid-template-columns:minmax(0,1fr)}
+.flow-storage .table{overflow-x:auto}
+.flow-storage .table:focus-visible{outline:3px solid #20867b;outline-offset:3px}
+.flow-drop{display:flex;justify-content:center;align-items:center;gap:6px 14px;flex-wrap:wrap;padding:17px 12px;background:#fafcfb;border-radius:10px;border:1px dashed #98b6ac;color:#285c54;text-align:center;font-size:14px}
+.flow-drop.flow-over{background:#d7f5ea;outline:2px solid #167863}
+.flow-stack .box,.flow-results .box,.flow-section,.flow-attachments,.flow-items{overflow-wrap:anywhere}
+.flow-storage .flow-file{flex-wrap:nowrap;align-items:center}
+.flow-file>.wb-title,.flow-file .wb-link{overflow-wrap:anywhere;word-break:break-word;text-align:left;white-space:normal;min-width:0}
+.flow-file>.flow-check{padding:5px;flex:0 0 auto}
+.flow-items{max-height:clamp(150px,28vh,340px);overflow:auto;background:white;border:1px solid #d7e4e0;padding:4px;border-radius:10px;overscroll-behavior:contain}
+.flow-items>.flow-items{border:none;padding:0;max-height:none}
+label.flow-check{display:flex;flex-direction:row;align-items:center;margin:0;padding:9px;gap:8px;cursor:pointer;font-weight:500}
+.flow-check input[type=checkbox]{width:17px;height:17px;min-width:17px;padding:0;min-height:0;margin:0;box-shadow:none;accent-color:#087763}
+.flow-check>span{min-width:0;overflow-wrap:anywhere}
+.flow-check>small{margin-left:auto;font-size:12px;font-weight:400}
+.flow-items>.flow-check:hover,.flow-items>.flow-check:has(:checked){background:#eef6f2;border-radius:7px}
+.flow-attachments{border:1px solid var(--border,#c8d9d3);border-radius:10px;background:white;padding:14px}
+.flow-attachments>summary{cursor:pointer;font-weight:600}
+.flow-attachments[open]>summary{margin-bottom:13px}
+.flow-attachments>.flow-stack{margin-top:10px}
+.flow-section{border-top:1px solid var(--border);padding-block:14px 4px}
+.flow-section h3{font-size:16px}
+.flow-section .flow-selection>span,.flow-selection>span{border-radius:6px;background:#edf5f2;color:#164339;padding:5px 9px;overflow-wrap:anywhere;font-size:13px}
+.flow-info{padding:12px 14px;background:#f3f8f7;color:#204c45;border-left:3px solid #196d61;line-height:1.6;margin:0}
+.flow-section textarea,.flow-stack textarea{display:block;min-height:70px;resize:vertical;width:100%;font:inherit}
+.flow-pair{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(195px,100%),1fr));gap:12px;align-items:start}
+.flow-pair>*{min-width:0}
+.flow-choices{padding-block:6px}
+.flow-choices button{flex:1 1 140px;white-space:normal}
+:is(.flow-check,.flow-progress,.flow-items,.flow-path,.flow-batch,.flow-attachments)[hidden]{display:none!important}
+@media(max-width:800px){
+ #projectScope:not([hidden]){flex-wrap:wrap}
+ #projectScope select{max-width:min(180px,49vw)}
+ .flow-storage .actions,.flow-head .actions{gap:6px}
+ .flow-check>small{width:100%;padding-left:25px}
+ .flow-storage .flow-file{max-width:100%;gap:6px}
+ .flow-pair{grid-template-columns:minmax(0,1fr)}
+ .flow-choices button,.flow-items .flow-check,.flow-storage button{min-height:40px}
+}

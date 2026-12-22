@@ -222,6 +222,7 @@ export function sandboxDesk(ctx,current,preferred){
   const run=r.state==="running"&&r.box?.state==="running";
   if(run&&!r.viewer&&can("execute"))action.append(linkedButton(ctx,"连接 Agent","plug",()=>ctx.connect(r),"terminal-action"));
   action.append(linkedButton(ctx,"设置","settings",()=>ctx.config(r)));
+  if(run&&ctx.flow&&can("write")&&r.work&&!r.unassigned)action.append(button("文件与存储",()=>ctx.flow.filesFor(r)));
   if(run&&can("write")){
     if(r.mode==="machine")action.append(button("停止并保留磁盘",()=>ctx.act(r,"close")));
     if(r.mode==="files")action.append(button("保存并停止",()=>ctx.act(r,"close")));

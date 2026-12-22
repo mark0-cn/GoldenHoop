@@ -8,6 +8,39 @@ Choose the CLI and SDK for your server version. The client can run on Windows. B
 
 For a preconfigured QEMU system disk, see [import and retention](#qemu-disks). You can inspect a local file without transferring it.
 
+<a name="project-storage"></a>
+
+## From development to test environments
+
+Create a project under **Storage** and select it in the project picker. Open the development sandbox file browser and save a file to the project. Specify a version and source revision for a build, or publish a version from an existing file. Every version has an immutable ID and checksum. Personal files are private by default.
+
+1. **Deliver to running machines.** Select files and choose one or more running targets, or start from the sandbox file menu. The controller transfers and verifies files. User-supplied sandboxes are never automatically released by a workflow. Import retained artifacts below the file list.
+2. **Stage files at launch.** Select the project, inputs and output paths under project files and snapshots. Check the delivery run in the task center after startup. Missing outputs block an explicit stop until corrected or unlinked. Expiry does not wait for file collection.
+3. **Test a build.** Choose existing sandboxes or templates. New targets default to offline. Leave concurrency empty for capacity-based scheduling. Server-side work continues after disconnects. Submit a verdict for manual tests. Automatic commands require a managed guest. A display-only Windows desktop supports manual testing or file verification. Delivery alone cannot prove application success.
+4. **Inspect failures.** Check each target's exit code, log and outputs. A retained failure cannot outlive its sandbox. Open the desktop, fix missing outputs, retry collection or submit a new run for confirmed failures. Download the JSON report for comparison.
+5. **Manage snapshots under Storage.** Native points roll the same running VM back in place and disappear on collection. Personal disk snapshots survive termination and restore into a new desktop. Hibernation and system recovery points are also available here. File versions remain under project archives. Compatible managed-volume runtimes also offer independent data disks from the launch page.
+
+### Access and retention
+
+Project owners can grant read or edit access to activated accounts. Only the administrator can share with an API key ID. Project members can see build data, logs and test outputs. Keep secrets out of files, arguments and output. Sharing never delegates a desktop or a private image grant. New operations and queued steps recheck authorization after revocation.
+
+The storage view shows logical and deduplicated sizes. Matching 4 MiB chunks are reused within a project. Resume with the identical request key and file within 24 hours. Retention settings apply to new versions. Running inputs are pinned. Quotas charge logical versions, and background collection removes unreferenced chunks after a grace period. The Windows public desktop is visible to other Windows accounts on the same VM. Linux development sandboxes normally receive files under `/workspace/project`. Large file staging requires a compatible Linux development image and sufficient writable space. Other runtimes retain their agent-specific size limits.
+
+### Clients and CI
+
+Use `GET /v1/workflow` for project discovery, `POST /v1/workflow/{space}` for actions, and the dedicated chunk and download endpoints. Every mutation requires a stable idempotency key. The Rust, synchronous Python and async Python clients expose `storage_list`, `storage_import`, `storage_upload`, `storage_distribute`, `artifact_publish`, `test_plan_create`, `test_run`, `test_results` and `test_retry_failed`. TypeScript uses camelCase. Project tools preserve the restrictions of an existing agent grant.
+
+```bash
+goldenhoop workflow spaces
+goldenhoop workflow list "$GH_PROJECT_ID"
+goldenhoop workflow plan "$GH_PROJECT_ID" plan.json --key "$GH_BUILD_ID-plan"
+goldenhoop workflow run "$GH_PROJECT_ID" "$GH_PLAN_ID" --key "$GH_BUILD_ID-run" --wait-seconds 1800
+```
+
+Save a reviewed, offline, auto-releasing template plan in a team project. The administrator can issue a limited-duration trigger under the test plans in the task center. Keep its one-time secret in a masked CI variable. A trigger can upload inputs, run its fixed plan and inspect its own results. It has no console login or command editing rights. Restricted Windows images permit CI file verification only, with no output paths. Revoke unused triggers.
+
+See the [enterprise CI step](../packaging/ci/goldenhoop-test.sh) and [GitHub Actions template](../packaging/ci/goldenhoop-github-actions.yml). The runner needs a trusted server certificate and network access to the service. In wait mode the CLI returns 0 only when all targets pass, 1 on test failure and 2 on timeout. API errors also return a nonzero code. Retain the run ID for investigation.
+
 <a name="console-accounts"></a>
 
 ## Sign in to the shared workbench

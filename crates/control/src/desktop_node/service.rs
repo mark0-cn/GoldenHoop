@@ -106,6 +106,12 @@ fn dispatch(message: Message, input: &mut impl Read) -> Result<Reply> {
     };
     let vm = Machine::open(&format!("{ns}_gh-run-{}", t.sandbox))?;
     match message.request {
+        Request::Export { name } => {
+            if native && vm.in_progress()? {
+                return Err(BUSY);
+            }
+            vm.export(&name)
+        }
         Request::Upload(upload) => {
             if native && vm.in_progress()? {
                 return Err(BUSY);

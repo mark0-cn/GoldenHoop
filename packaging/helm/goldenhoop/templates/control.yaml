@@ -154,6 +154,12 @@ spec:
             - {name: GOLDENHOOP_POD_READY_DIR, value: /run/ownership}
             {{- if $shared }}
             - {name: GOLDENHOOP_EXPECTED_REVISION, value: {{ .Values.shared.build | quote }}}
+            {{- with .Values.shared.agentClientDigests }}
+            {{- range $platform, $hash := . }}
+            {{- if or (not (has $platform (list "linux-x86_64" "windows-x86_64" "windows-guest-x86_64"))) (not (regexMatch "^[0-9a-f]{64}$" (toString $hash))) }}{{ fail "invalid shared client digest" }}{{ end }}
+            {{- end }}
+            - {name: GOLDENHOOP_CLIENT_DIGESTS, value: {{ toJson . | quote }}}
+            {{- end }}
             {{- if .Values.shared.registryClaim }}
             - {name: GOLDENHOOP_QEMU_CONFIG, value: /private/qemu.json}
             {{- if $tools.enabled }}
