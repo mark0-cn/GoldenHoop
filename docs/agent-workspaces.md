@@ -189,6 +189,8 @@ Inspection reads the local file and reports the format, length, virtual capacity
 
 Choose a network mode when launching an eligible template, starting a trial desktop or preparing a configuration draft. Offline remains the default. The selection applies to this workspace and leaves the base image and other users' workspaces unchanged.
 
+Administrators can preselect a mode for an image version under **Images → Boot defaults → Default network mode**. This preference affects the console form only. It never grants network permission. Newly saved image versions start offline, as do API requests that omit `network`. If the private check page works but HTTPS shows a certificate error, check the guest clock, browser and trusted roots. Keep certificate verification enabled.
+
 | Network mode | Desktop access |
 | --- | --- |
 | Offline | A new VM has no network interface. The web console can still display and control it. |

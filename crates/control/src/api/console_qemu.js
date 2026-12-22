@@ -211,7 +211,8 @@ function labelVersion(ctx,image,url){
   ctx.openPanel("补录镜像版本",form);
 }
 
-function editBootDefaults(ctx,image,url,previous){
+const netNames={offline:"离线",allowlist:"默认白名单",public:"开放公网（受控代理）"};
+function editBootDefaults(ctx,image,url,previous,web,networkDefault){
   const cpu=field("CPU 核数",String((previous?.cpu_millis??2000)/1000),"number",{min:1,step:1,name:"cores"});
   const ram=field("内存（GiB）",String((previous?.memory_mib??4096)/1024),"number",{min:0.25,step:0.25,name:"memory_gib"});
   const help=element("small","仅影响从此版本新建的桌面和工作盘。请选择实测能进入系统的规格，申请时仍可手动调整。");
@@ -222,30 +223,45 @@ function editBootDefaults(ctx,image,url,previous){
     entry.input.setAttribute("aria-describedby",help.id);
   }
   const fields=[element("strong",image.spec.name+" · "+versionText(image)),help,cpu,ram];
+  const network=select("默认联网方式",Object.entries(netNames));
+  if(web){
+    const hint=element("small","预填到使用此版本的控制台申请表中。用户仍可修改，未获联网权限时只能离线。已有实例不受影响。");
+    network.input.value=networkDefault;
+    network.input.id="boot-web-"+image.id;
+    network.label.htmlFor=network.input.id;
+    hint.id=network.input.id+"-help";
+    network.input.setAttribute("aria-describedby",hint.id);
+    fields.push(network,hint);
+  }
   const reset=element("input");
-  if(previous){
+  if(previous||networkDefault!=="offline"){
     reset.type="checkbox";reset.name="reset";reset.id="boot-reset-"+image.id;
     const label=element("label");label.htmlFor=reset.id;
     label.append(reset," 恢复系统默认规格");
-    reset.addEventListener("change",()=>{cpu.input.disabled=ram.input.disabled=reset.checked;});
+    reset.addEventListener("change",()=>{cpu.input.disabled=ram.input.disabled=network.input.disabled=reset.checked;});
     fields.push(label);
   }
   const form=ctx.form(fields,"保存启动规格",async()=>{
-    const next=reset.checked?null:{cpu_millis:cpu.input.valueAsNumber*1000,memory_mib:ram.input.valueAsNumber*1024};
+    const mode=reset.checked?"offline":network.input.value;
+    if(web&&mode==="public"&&mode!==networkDefault&&
+      !await ctx.confirmAction("以后在控制台选择此版本时，会为有权限的用户预选开放公网。请先核实镜像内的账号和数据。","设为默认联网方式"))return;
+    const onlyNetwork=web&&mode!==networkDefault&&!previous&&cpu.input.valueAsNumber===2&&ram.input.valueAsNumber===4;
+    const next=reset.checked||onlyNetwork?null:{cpu_millis:cpu.input.valueAsNumber*1000,memory_mib:ram.input.valueAsNumber*1024};
     let saved;
     try{
-      saved=await ctx.request(url+"/boot-defaults",{method:"PUT",body:{sha256:image.sha256,previous,boot_defaults:next}});
+      saved=await ctx.request(url+"/boot-defaults",{method:"PUT",body:{sha256:image.sha256,previous,boot_defaults:next,
+        ...(web?{network_change:{previous:networkDefault,next:mode}}:{})}});
     }catch(e){
       if(e.status===409)throw new Error("镜像或启动规格已变化，请刷新后重试。");
       if(e.status===400||e.status===422)throw new Error("请检查 CPU 核数和内存，内存应按 0.25 GiB 递增。");
       throw e;
     }
-    ctx.check(saved.id===image.id&&saved.sha256===image.sha256&&(next?
+    ctx.check(saved.id===image.id&&saved.sha256===image.sha256&&(!web||saved.network_default===mode)&&(next?
       saved.boot_defaults?.cpu_millis===next.cpu_millis&&saved.boot_defaults?.memory_mib===next.memory_mib:
       saved.boot_defaults===null),"未确认启动规格，请刷新核对。");
     await ctx.panels.close();
     await ctx.refresh();
-    ctx.notice(next?"已保存此版本的启动规格":"已恢复系统默认规格");
+    ctx.notice(reset.checked?"已恢复系统默认规格":"已保存此版本的启动规格");
   });
   ctx.openPanel("设置启动规格",form);
 }
@@ -342,8 +358,11 @@ export async function imageManager(ctx){
     }
     if(im.phase==="published"||im.admin_only){
       const boot=data.boot_defaults?.[im.id]??null;
-      text.append(group("image-meta",element("small",boot?"默认启动 · "+boot.cpu_millis/1000+" 核 · "+boot.memory_mib/1024+" GiB":"使用系统默认规格"),
-        button("设置启动规格",()=>editBootDefaults(ctx,im,url,boot))));
+      const networkDefault=data.network_defaults?.[im.id]??"offline";
+      const web=!im.spec.managed&&data.desktop_web===true;
+      const bootText=boot?"默认启动 · "+boot.cpu_millis/1000+" 核 · "+boot.memory_mib/1024+" GiB":"使用系统默认规格";
+      text.append(group("image-meta",element("small",bootText+(web?" · "+netNames[networkDefault]:"")),
+        button("设置启动规格",()=>editBootDefaults(ctx,im,url,boot,web,networkDefault))));
       if(im.admin_only) {
         const canSave=data.disk_tasks&&im.spec.os==="windows";
         text.append(element("small",canSave?"试用不保留更改。要预装软件，请创建配置草稿，关机后保存为新版本。":"临时试用不保留更改。请检查系统内容和授权后再向指定用户发布。"));

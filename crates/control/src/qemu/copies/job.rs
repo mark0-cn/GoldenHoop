@@ -322,6 +322,8 @@ impl Registry {
                 self.write(&Record {
                     image,
                     boot_defaults: source.boot_defaults,
+                    // A newly saved disk may contain unreviewed software.
+                    network_default: None,
                     pv_uid: pvc,
                     trial_uid: None,
                     dv_uid: None,

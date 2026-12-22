@@ -168,14 +168,19 @@ def workbench_flows(browser, assets, origin, token):
             responses["/v1/qemu/images"].update(items=[disk],disk_tasks=True,assigned_users={vm_id:len(acl["grants"])})
             boot=flags.get("boot_defaults")
             responses["/v1/qemu/images"]["boot_defaults"]={vm_id:boot} if boot else {}
+            preference=flags.get("net_default","offline")
+            responses["/v1/qemu/images"].update(desktop_web=True,network_defaults={vm_id:preference})
             responses["/v1/sandboxes/catalog"]["environments"][-1]=dict(demo,os="windows",machine=False,
                 disk_tasks=True,admin_only=True,can_snapshot=True,version_id=vm_id,image_version=disk["image_version"],
-                boot_defaults=boot,network=True,desktop_web=True)
+                boot_defaults=boot,network=True,desktop_web=True,network_default=preference)
             if path=="/v1/qemu/images/"+vm_id+"/boot-defaults":
                 change=req.post_data_json
                 assert req.method=="PUT" and change["sha256"]==disk["sha256"] and change["previous"]==boot
+                assert change["network_change"]["previous"]==preference
+                flags["net_default"]=change["network_change"]["next"]
                 flags["boot_defaults"]=change["boot_defaults"]
-                return route.fulfill(json=dict(id=vm_id,sha256=disk["sha256"],boot_defaults=flags["boot_defaults"]))
+                return route.fulfill(json=dict(id=vm_id,sha256=disk["sha256"],boot_defaults=flags["boot_defaults"],
+                                                network_default=flags["net_default"]))
             if path=="/v1/qemu/images/"+vm_id+"/version":
                 assert req.method=="PUT" and req.post_data_json=={"sha256":"3"*64,"image_version":"v4.0.1"}
                 assert not flags.get("image_version")
@@ -606,13 +611,17 @@ def workbench_flows(browser, assets, origin, token):
         assert not flags.get("boot_defaults")
         panel.locator("input[name=cores]").fill("2")
         panel.locator("input[name=memory_gib]").fill("2")
+        panel.get_by_label("默认联网方式",exact=True).select_option("allowlist")
         btn("保存启动规格").click()
+        expect(main).to_contain_text("默认启动 · 2 核 · 2 GiB · 默认白名单")
         expect(main).to_contain_text("默认启动 · 2 核 · 2 GiB")
         assert flags["boot_defaults"]==dict(cpu_millis=2000,memory_mib=2048)
         btn("创建试用桌面").click()
         net=panel.get_by_label("联网方式",exact=True)
         expect(net).to_be_enabled()
-        expect(net).to_have_value("offline")
+        expect(net).to_have_value("allowlist")
+        net.select_option("offline")
+        expect(panel).to_contain_text("不接入网卡")
         net.select_option("allowlist")
         panel.get_by_label("额外允许的域名").fill("docs.example.org")
         expect(panel).to_contain_text("运行时可在「联网管理」增删")
@@ -624,7 +633,7 @@ def workbench_flows(browser, assets, origin, token):
         expect(page.get_by_role("status").filter(has_text="同名沙箱")).to_be_visible()
         assert uploads[-1]["network"]=="public" and "allow_hosts" not in uploads[-1]
         btn("创建试用桌面").click()
-        expect(net).to_have_value("offline")
+        expect(net).to_have_value("allowlist")
         ram=panel.get_by_label("内存（GiB）",exact=True)
         expect(ram).to_have_value("2")
         panel.locator("summary").filter(has_text="资源与有效期").click()
@@ -634,7 +643,7 @@ def workbench_flows(browser, assets, origin, token):
         expect(panel).to_contain_text("本次规格与镜像默认值不同")
         panel.get_by_label("开发环境",exact=True).select_option("python")
         panel.get_by_label("开发环境",exact=True).select_option(vm_ref)
-        expect(net).to_have_value("offline")
+        expect(net).to_have_value("allowlist")
         expect(ram).to_have_value("2")
         expect(panel.get_by_label("CPU 核数",exact=True)).to_have_value("2")
         panel.get_by_role("button",name="取消",exact=True).click()
@@ -682,6 +691,7 @@ def workbench_flows(browser, assets, origin, token):
         btn("保存启动规格").click()
         expect(main).to_contain_text("使用系统默认规格")
         assert flags["boot_defaults"] is None
+        assert flags["net_default"]=="offline"
         page.evaluate("location.hash='sandboxes'")
         expect(main).to_contain_text("正在复制磁盘")
         expect(btn("启动")).to_have_count(0)
@@ -731,6 +741,8 @@ def workbench_flows(browser, assets, origin, token):
         panel.get_by_role("button",name="联网管理",exact=True).click()
         mode=panel.get_by_label("桌面联网方式",exact=True)
         expect(mode).to_have_value("allowlist")
+        panel.get_by_text("网页打不开时如何检查",exact=True).click()
+        expect(panel).to_contain_text("network.goldenhoop.test")
         panel.get_by_label("添加域名",exact=True).fill("docs.example.org")
         btn("添加并生效").click()
         expect(panel).to_contain_text("已允许 docs.example.org")

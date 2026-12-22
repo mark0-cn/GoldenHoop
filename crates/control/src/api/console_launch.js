@@ -329,9 +329,10 @@ export async function launchForm(ctx,preset="develop",initial={}){
   const actions=group("form-actions",cancel,submit);
   const picked=()=>options.find(x=>x.name===env.input.value);
   function applyVmDefaults(){
-    const boot=picked()?.boot_defaults;
+    const item=picked(),boot=item?.boot_defaults;
     cpu.input.value=String((boot?.cpu_millis??2000)/1000);
     memory.input.value=String((boot?.memory_mib??4096)/1024);
+    network.input.value=item?.desktop_web&&catalog.can_network&&["allowlist","public"].includes(item.network_default)?item.network_default:"offline";
   }
   let previousMemory=false;
   let selected=preset;
@@ -523,7 +524,6 @@ export async function launchForm(ctx,preset="develop",initial={}){
       update();
       applyVmDefaults();
       space.input.value="auto";
-      network.input.value="offline";
     }
   });
   form.addEventListener("change",event=>{

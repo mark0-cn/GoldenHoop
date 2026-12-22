@@ -67,9 +67,16 @@ struct LabelImage {
 struct BootChange {
     sha256: String,
     previous: Option<BootDefaults>,
+    network_change: Option<NetworkChange>,
     // An explicit null resets the defaults. A missing field is a malformed request.
     #[serde(deserialize_with = "Option::deserialize")]
     boot_defaults: Option<BootDefaults>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NetworkChange {
+    previous: goldenhoop_protocol::WorkspaceNetwork,
+    next: goldenhoop_protocol::WorkspaceNetwork,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -102,14 +109,18 @@ async fn handle(
             Err(_) => (None, Some("Provider check timed out".to_string())),
         };
         let mut boot_defaults = std::collections::BTreeMap::new();
+        let mut network_defaults = std::collections::BTreeMap::new();
         let items: Vec<_> = vm
-            .list_with_boot_defaults()?
+            .launch_choices()?
             .into_iter()
-            .map(|(image, boot)| {
-                if let Some(value) = boot {
-                    boot_defaults.insert(image.id, value);
+            .map(|item| {
+                if let Some(value) = item.boot {
+                    boot_defaults.insert(item.image.id, value);
                 }
-                image
+                if item.network != goldenhoop_protocol::WorkspaceNetwork::Offline {
+                    network_defaults.insert(item.image.id, item.network);
+                }
+                item.image
             })
             .collect();
         let free_staging = vm
@@ -124,6 +135,7 @@ async fn handle(
             assignments.insert(image.id, policy.grants.len());
         }
         return Ok(Json(json!({"items":items,"boot_defaults":boot_defaults,"upload_enabled":vm.uploads_enabled(),"configured_limits":vm.configured_limits(),
+          "desktop_web":vm.web_configured(),"network_defaults":network_defaults,
           "assigned_users":assignments,"clones":vm.clones_enabled(),"disk_tasks":vm.copies_enabled(),"max_bytes":vm.max_size(),"max_disk_bytes":vm.max_disk_size(),
           "max_staging_bytes":vm.max_staging_size(),"remaining_staging_bytes":free_staging,
           "windows_profile":windows,"local_budget_bytes":local,"private_layers":vm.layer_counts(&items)?,"part_bytes":qemu::PART,"problem":problem})).into_response());
@@ -137,11 +149,24 @@ async fn handle(
     }
     if method == Method::PUT && rest == ["boot-defaults"] {
         let change: BootChange = body(req).await?;
-        let defaults =
-            vm.set_boot_defaults(id, &change.sha256, change.previous, change.boot_defaults)?;
-        return Ok(
-            Json(json!({"id":id,"sha256":change.sha256,"boot_defaults":defaults})).into_response(),
-        );
+        let network = change.network_change.map(|n| (n.previous, n.next));
+        if network.is_some_and(|(old, next)| {
+            old != next && next != goldenhoop_protocol::WorkspaceNetwork::Offline
+        }) && vm.web_gateway().await?.is_none()
+        {
+            return Err(bad());
+        }
+        let (defaults, mode) = vm.set_launch_defaults(
+            id,
+            &change.sha256,
+            change.previous,
+            change.boot_defaults,
+            network,
+        )?;
+        return Ok(Json(
+            json!({"id":id,"sha256":change.sha256,"boot_defaults":defaults,"network_default":mode}),
+        )
+        .into_response());
     }
     let _lock = matches!(
         rest,

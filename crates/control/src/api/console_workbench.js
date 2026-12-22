@@ -499,7 +499,8 @@ export function workspaceUI(source){
       use.disabled=!catalog.can_create||!opt.ready;
       const web=opt.qemu&&!opt.managed;
       const audience=opt.admin_only?"仅管理员":opt.assigned?(opt.can_snapshot&&opt.disk_tasks?"已授权 · 可打快照":"已授权"):"仅桌面";
-      const access=!opt.ready?"运行环境暂不可用":web?audience+(opt.desktop_web&&catalog.can_network?" · 联网可选":" · 仅离线"):
+      const net=opt.network_default==="public"?"预选公网":opt.network_default==="allowlist"?"预选白名单":"联网可选";
+      const access=!opt.ready?"运行环境暂不可用":web?audience+(opt.desktop_web&&catalog.can_network?" · "+net:" · 仅离线"):
         opt.desktop?"终端 · 桌面":"终端";
       gallery.append(group("box wb-template",
         group("wb-identity",labelFor(opt.name),element("h3",title)),

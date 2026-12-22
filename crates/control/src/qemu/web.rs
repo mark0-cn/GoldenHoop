@@ -30,7 +30,7 @@ impl Provider {
         };
         Self::parse(var.to_str().ok_or_else(invalid_config)?, guest_namespace).map(Some)
     }
-    fn parse(value: &str, guest_namespace: &str) -> Result<Self> {
+    pub(super) fn parse(value: &str, guest_namespace: &str) -> Result<Self> {
         let (app, namespace) = value.split_once('.').ok_or_else(invalid_config)?;
         if !label(app)
             || !label(namespace)

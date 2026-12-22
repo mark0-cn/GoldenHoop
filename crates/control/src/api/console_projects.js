@@ -282,7 +282,12 @@ export function developmentCenter({request,remove,button,form,panels,complete,no
         updateMode.disabled=mode.input.disabled||mode.input.value===policy.network;
       }
     });
-    const modeBlock=group("dev-section",group("row",mode.label,updateMode),tip);
+    const testUrl="http://network.goldenhoop.test/";
+    const diagnosis=details("网页打不开时如何检查",
+      element("p","在桌面里的浏览器打开下面的地址。能看到联网方式，说明已接通网关。该页面不访问外部网站。"),
+      group("row",element("code",testUrl),copyButton("复制检查地址",testUrl)),
+      element("small","先检查「最近拦截」。若浏览器提示证书不受信任，请核对系统时间、浏览器和系统根证书，不要忽略证书警告。"));
+    const modeBlock=group("dev-section",group("row",mode.label,updateMode),tip,diagnosis);
     const listBlock=group("wb-stack",group("dev-edit",area,hint),
       group("dev-section",element("strong",desktop?"桌面白名单":"项目白名单"),own),
       group("dev-section",group("row",element("strong","最近拦截"),button("刷新记录",async()=>{
@@ -302,6 +307,7 @@ export function developmentCenter({request,remove,button,form,panels,complete,no
         updateMode.hidden=!policy.can_switch;
         active.textContent=w.ready?(policy.network==="offline"?"当前离线":policy.network==="public"?"开放公网":"白名单联网"):"下次启动生效";
         listBlock.hidden=policy.network!=="allowlist";
+        diagnosis.hidden=!w.ready||policy.network==="offline";
         previewMode();
       }
       own.replaceChildren(...policy.added.map(v=>group("row",element("code",v),button("移除",()=>edit(v,true),"danger"))));

@@ -682,6 +682,54 @@ fn legacy_labels_require_exact_digest_and_leave_identity_and_access_intact() {
 }
 
 #[test]
+fn desktop_network_preference_is_independent_and_cannot_overwrite_a_stale_edit() {
+    use goldenhoop_protocol::WorkspaceNetwork::{Allowlist, Offline, Public};
+    let (_dir, mut r) = isolated();
+    let id = Uuid::new_v4();
+    let sha = "8".repeat(64);
+    r.begin(id, spec()).unwrap();
+    let mut row = r.record(id).unwrap();
+    row.image.spec.os = Guest::Windows;
+    row.image.phase = Phase::Review;
+    row.image.admin_only = true;
+    row.cleared = true;
+    row.pv_uid = Some(Uuid::new_v4());
+    row.image.sha256 = Some(sha.clone());
+    r.write(&row).unwrap();
+    let defaults = Some(BootDefaults {
+        cpu_millis: 2000,
+        memory_mib: 2048,
+    });
+    assert!(
+        r.set_launch_defaults(id, &sha, None, defaults, Some((Offline, Allowlist)))
+            .is_err()
+    );
+    Arc::make_mut(&mut r.cluster.config).web =
+        Some(web::Provider::parse("test-gh.control", "guests").unwrap());
+    for _ in 0..2 {
+        assert_eq!(
+            r.set_launch_defaults(id, &sha, None, defaults, Some((Offline, Allowlist)))
+                .unwrap(),
+            (defaults, Allowlist)
+        );
+    }
+    assert!(
+        r.set_launch_defaults(id, &sha, defaults, None, Some((Offline, Public)))
+            .is_err()
+    );
+    assert_eq!(r.launch_choices().unwrap()[0].boot, defaults);
+    r.set_boot_defaults(id, &sha, defaults, None).unwrap();
+    assert_eq!(r.launch_choices().unwrap()[0].network, Allowlist);
+    assert_eq!(
+        r.set_launch_defaults(id, &sha, None, None, Some((Allowlist, Offline)))
+            .unwrap(),
+        (None, Offline)
+    );
+    assert_eq!(r.record(id).unwrap().network_default, None);
+    assert_eq!(r.record(id).unwrap().pv_uid, row.pv_uid);
+}
+
+#[test]
 fn per_version_boot_defaults_are_guarded_and_do_not_change_disk_identity() {
     let (_dir, r) = isolated();
     let id = Uuid::new_v4();

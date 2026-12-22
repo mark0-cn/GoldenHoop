@@ -48,11 +48,21 @@ impl BootDefaults {
     }
 }
 
+/// Navigation defaults accompany an image without changing the disk identity.
+/// The network selection is a console suggestion. It is never a network grant.
+pub struct LaunchChoice {
+    pub image: Image,
+    pub boot: Option<BootDefaults>,
+    pub network: goldenhoop_protocol::WorkspaceNetwork,
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 pub(super) struct Record {
     pub(super) image: Image,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) boot_defaults: Option<BootDefaults>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) network_default: Option<goldenhoop_protocol::WorkspaceNetwork>,
     pub(super) cleared: bool,
     pub(super) pending: Option<Uuid>,
     pub(super) pv_uid: Option<Uuid>,
@@ -307,13 +317,22 @@ impl Registry {
     }
     pub fn list(&self) -> Result<Vec<Image>> {
         Ok(self
-            .list_with_boot_defaults()?
+            .launch_choices()?
             .into_iter()
-            .map(|(im, _)| im)
+            .map(|item| item.image)
             .collect())
     }
     /// Read image identity and launch settings together from each atomic record.
     pub fn list_with_boot_defaults(&self) -> Result<Vec<(Image, Option<BootDefaults>)>> {
+        Ok(self
+            .launch_choices()?
+            .into_iter()
+            .map(|item| (item.image, item.boot))
+            .collect())
+    }
+    /// Collect each version, its CPU and memory settings and the suggested
+    /// network menu selection from the same atomic receipt.
+    pub fn launch_choices(&self) -> Result<Vec<LaunchChoice>> {
         let mut items = Vec::new();
         for file in fs::read_dir(self.root()).map_err(io)? {
             let entry = file.map_err(io)?;
@@ -326,11 +345,15 @@ impl Registry {
             {
                 let item = self.record(id)?;
                 if item.image.phase != Phase::Cancelled {
-                    items.push((item.image, item.boot_defaults))
+                    items.push(LaunchChoice {
+                        image: item.image,
+                        boot: item.boot_defaults,
+                        network: item.network_default.unwrap_or_default(),
+                    })
                 }
             }
         }
-        items.sort_by_key(|(im, _)| std::cmp::Reverse(im.created_at));
+        items.sort_by_key(|item| std::cmp::Reverse(item.image.created_at));
         Ok(items)
     }
     pub fn version_info(&self, environment: &str) -> Result<Image> {
@@ -442,6 +465,7 @@ impl Registry {
         self.write(&Record {
             image: image.clone(),
             boot_defaults: None,
+            network_default: None,
             cleared: false,
             pending: None,
             pv_uid: None,
@@ -463,6 +487,26 @@ impl Registry {
         previous: Option<BootDefaults>,
         next: Option<BootDefaults>,
     ) -> Result<Option<BootDefaults>> {
+        self.set_launch_defaults(id, sha, previous, next, None)
+            .map(|(boot, _)| boot)
+    }
+    /// Commit one guarded change to the resource pair and optional network
+    /// selection. Omitted network edits preserve the saved preference.
+    ///
+    /// # Errors
+    /// Reject stale edits, unsupported guests, invalid resources or unavailable networking.
+    pub fn set_launch_defaults(
+        &self,
+        id: Uuid,
+        sha: &str,
+        previous: Option<BootDefaults>,
+        next: Option<BootDefaults>,
+        network: Option<(
+            goldenhoop_protocol::WorkspaceNetwork,
+            goldenhoop_protocol::WorkspaceNetwork,
+        )>,
+    ) -> Result<(Option<BootDefaults>, goldenhoop_protocol::WorkspaceNetwork)> {
+        use goldenhoop_protocol::WorkspaceNetwork::Offline;
         if !digest(sha) {
             return Err(invalid("Invalid image digest"));
         }
@@ -479,15 +523,26 @@ impl Registry {
         {
             return Err(conflict("Review the current image and its digest"));
         }
-        if r.boot_defaults == next {
-            return Ok(next);
+        let current = r.network_default.unwrap_or_default();
+        let (before, after) = network.unwrap_or((current, current));
+        if after != Offline
+            && current != after
+            && (!self.web_configured() || r.image.spec.managed || !r.image.selectable(true))
+        {
+            return Err(invalid(
+                "A selectable display-only desktop and gateway are required",
+            ));
         }
-        if r.boot_defaults != previous {
+        if r.boot_defaults == next && current == after {
+            return Ok((next, after));
+        }
+        if r.boot_defaults != previous || before != current {
             return Err(conflict("Refresh the image boot settings before saving"));
         }
         r.boot_defaults = next;
+        r.network_default = (after != Offline).then_some(after);
         self.write(&r)?;
-        Ok(next)
+        Ok((next, after))
     }
     /// Label an existing unversioned disk once. Serialize with publication, and
     /// bind the write to the exact reviewed bytes. Grants and IDs are unchanged.

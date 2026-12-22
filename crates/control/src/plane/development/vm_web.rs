@@ -248,12 +248,12 @@ async fn handle(hub: &Hub, ip: Ipv4Addr, io: &mut TcpStream, tls: bool) -> io::R
     let (session, policy) = timeout(Duration::from_secs(6), authorize(hub, ip)).await??;
     if !tls && name == CHECK_HOST {
         let mode = match session.mode {
-            Network::Allowlist => "Allowlist",
-            Network::Public => "Public web",
+            Network::Allowlist => "默认白名单 / Allowlist",
+            Network::Public => "开放公网 / Public web",
             Network::Offline => return Err(denied()),
         };
         let msg = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\n\r\nGoldenHoop: {mode}\r\nDesktop connected to the private gateway. This check does not contact any external site.\r\n"
+            "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\n\r\nGoldenHoop · {mode}\r\n桌面已连接内部网关。本次检查没有访问外部网站。\r\nDesktop connected to the private gateway. This check does not contact any external site.\r\n"
         );
         return io.write_all(msg.as_bytes()).await;
     }
