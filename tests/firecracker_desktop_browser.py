@@ -16,9 +16,10 @@ import time
 from urllib.parse import urlsplit
 
 
-# noVNC 1.7.0 appends its focusable display inside #screen, removes it on
-# disconnect, and keeps its decode backbuffer off-DOM. The cursor is separate.
-DISPLAY = '#screen > div > canvas[tabindex="-1"]'
+# Reconnection mounts noVNC in a fresh container for each attempt. Locate
+# the one focusable display under the current host independently of wrappers.
+# The cursor is separate and the decoder backbuffer stays off-DOM.
+DISPLAY = '#screen canvas[tabindex="-1"]'
 INSPECT = """([selector,sample]) => {
     const label = document.querySelector('#status')?.textContent || '';
     const status = label === 'Connected' ? 'connected' : label.startsWith('Disconnected') ?
