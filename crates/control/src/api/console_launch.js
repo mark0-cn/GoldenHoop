@@ -295,6 +295,10 @@ export async function launchForm(ctx,preset="develop",initial={}){
   });
   browse.addEventListener("toggle",()=>{if(browse.open){search.input.value="";find();search.input.focus()}});
   const persistence=storageChoices();
+  const copyNotice=element("small",null,"copy-warning");
+  copyNotice.id="full-copy-"+crypto.randomUUID();
+  copyNotice.setAttribute("role","status");
+  persistence.input.setAttribute("aria-describedby",copyNotice.id);
   const retain=new Option("保留整机磁盘（不保留内存）","machine");
   const canKeep=o=>o?.disk_tasks&&o?.can_snapshot;
   if(options.some(o=>o.machine||canKeep(o)))persistence.input.add(retain);
@@ -383,7 +387,7 @@ export async function launchForm(ctx,preset="develop",initial={}){
   const details=group("wb-stack launch-options",
     group("wb-fields launch-environment",family.label,env.label,name.label),group("environment-line",environmentNote,browse),source,
     displayOption,displayHelp,
-    group("wb-fields",persistence.label,network.label),netTip,domainsText.label,projectSize.label,compute,variables,advanced);
+    group("wb-fields",persistence.label,network.label),copyNotice,netTip,domainsText.label,projectSize.label,compute,variables,advanced);
   const attachment=ctx.flow?.launchFiles();
   if(attachment)details.insertBefore(attachment.node,advanced);
   const summary=group("wb-stack preview-plan");
@@ -455,9 +459,11 @@ export async function launchForm(ctx,preset="develop",initial={}){
     const item=picked(),vm=!!item?.qemu,viewer=vm&&!item.managed;
     displayOption.hidden=viewer||!item?.desktop&&persistence.input.value!=="memory";
     retain.disabled=retain.hidden=!item?.machine&&!canKeep(item);
-    retain.textContent=canKeep(item)?(item.admin_only?"配置草稿 · 可保存为新版本":"保留工作盘 · 可打快照"):"保留整机磁盘（不保留内存）";
+    const diskSize=item?.virtual_bytes?bytes(item.virtual_bytes):"";
+    retain.textContent=canKeep(item)?(item.admin_only?"配置草稿":"保留工作盘")+"（全盘复制"+(diskSize?" "+diskSize:"")+"，较慢）":"保留整机磁盘（不保留内存）";
+    persistence.input.querySelector('[value="temporary"]').textContent=viewer?"删除临时数据（快速启动）":"删除临时数据";
     filesChoice.disabled=viewer&&!item.project_disk;
-    filesChoice.textContent=viewer?"保留项目盘（重置系统盘）":"保留项目文件和依赖缓存";
+    filesChoice.textContent=viewer?"保留项目盘（重置系统盘，无原生快照）":"保留项目文件和依赖缓存";
     if((retain.disabled&&persistence.input.value==="machine")||(filesChoice.disabled&&persistence.input.value==="files")){
       persistence.input.value=viewer?"temporary":"files";
     }
@@ -529,7 +535,9 @@ export async function launchForm(ctx,preset="develop",initial={}){
     const mode=persistence.input.value;
     const available=quota?.available;
     const copying=canKeep(item)&&mode==="machine";
-    const message=copying?"系统会先复制一份独立工作盘。准备完成后，请在沙箱列表启动。关机后可以"+(item.admin_only?"保存为新版本或创建快照。":"创建个人快照。"):mode==="machine"?"停止后保留独立的系统盘，继续占用存储。请在关机前保存已打开的文件。":viewer&&mode==="memory"?"到期前点击「休眠」保存系统盘和运行中的程序，释放 CPU 和内存。唤醒后继续使用。":viewer&&mode==="files"?"保留 "+projectSize.input.selectedOptions[0].text+" 项目盘。桌面文件请移到 GH-Projects 盘。":vm&&mode==="files"?"保存项目目录。系统盘的其他更改在释放后丢弃。":vm?"终止或到期会删除本机的改动，不影响基础盘或其他人的桌面。":native?"到期前请主动休眠，或设置空闲休眠。":mode==="files"?
+    copyNotice.hidden=!copying;
+    copyNotice.textContent=copying?"首次要复制并校验整个系统盘"+(diskSize?"（"+diskSize+"）":"")+"，可能需要排队，耗时可达数十分钟。准备完成后到「沙箱」点「启动」。仅做临时测试可选「删除临时数据」。":"";
+    const message=copying?"保留系统和软件改动，关机后可以"+(item.admin_only?"保存为新版本或创建快照。":"创建个人快照。"):mode==="machine"?"停止后保留独立的系统盘，继续占用存储。请在关机前保存已打开的文件。":viewer&&mode==="memory"?"到期前点击「休眠」保存系统盘和运行中的程序，释放 CPU 和内存。唤醒后继续使用。":viewer&&mode==="files"?"保留 "+projectSize.input.selectedOptions[0].text+" 项目盘。桌面文件请移到 GH-Projects 盘。此模式不支持运行中打原生快照。":vm&&mode==="files"?"保存项目目录。系统盘的其他更改在释放后丢弃。":vm?"终止或到期会删除本机的改动，不影响基础盘或其他人的桌面。":native?"到期前请主动休眠，或设置空闲休眠。":mode==="files"?
       "保存并停止会保留项目和缓存。到期前请保存，未保存的更改会丢失。":"停止或到期后，临时文件将被删除。";
     replicas.label.hidden=replicas.input.disabled=copying||project.kind.value!=="empty";
     const quantity=replicas.input.disabled?1:Math.max(1,replicas.input.valueAsNumber||1);

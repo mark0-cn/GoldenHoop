@@ -109,6 +109,7 @@ pub fn routes() -> Router {
         .route("/console/accounts.js",get(move||async move{asset(javascript,include_str!("console_accounts.js"))}))
         .route("/console/configs.js",get(move||async move{asset(javascript,include_str!("console_configs.js"))}))
         .route("/console/source.js",get(move||async move{asset(javascript,include_str!("console_source.js"))}))
+        .route("/console/reconnect.js",get(move||async move{asset(javascript,include_str!("console_reconnect.js"))}))
         .route("/console/desk.js",get(move||async move{asset(javascript,include_str!("console_desk.js"))}))
         .route("/console/desktop_tools.js",get(move||async move{asset(javascript,include_str!("console_desktop_tools.js"))}))
         .route("/console/recovery.js",get(move||async move{asset(javascript,include_str!("console_recovery.js"))}))

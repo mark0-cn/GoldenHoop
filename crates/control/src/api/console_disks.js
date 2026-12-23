@@ -4,9 +4,9 @@ import {element,group,field,short,bytes,date} from "./ui.js";
 import {imageCaption,imageVersionField} from "./versions.js";
 
 const tasks="v1/disk-tasks";
-const phases={queued:"等待资源",allocating:"正在分配工作盘",attention:"需要处理",copying:"正在复制磁盘",verifying:"正在核对磁盘",cleaning:"正在清理失败任务",deleting:"正在删除快照",failed:"未完成",ready:"已完成"};
+const phases={queued:"等待资源",cancelling:"取消中，正在清理",cancelled:"已取消",allocating:"正在分配工作盘",attention:"需要处理",copying:"正在复制磁盘",verifying:"正在核对磁盘",cleaning:"正在清理失败任务",deleting:"正在删除快照",failed:"未完成",ready:"已完成"};
 const actions={prepare:"准备工作盘",restore:"恢复为新桌面",snapshot:"创建个人快照",save_version:"保存模板版本"};
-export const pendingCopy=item=>["queued","allocating","copying","verifying","cleaning","deleting","attention"].includes(item?.phase);
+export const pendingCopy=item=>["queued","allocating","copying","verifying","cancelling","cleaning","deleting","attention"].includes(item?.phase);
 
 function toggle(label,checked,disabled) {
   const input=element("input");
@@ -93,6 +93,28 @@ export function diskRow(item){
     updated_at:item.updated_at,created_at:d.created_at,completed:Number(d.phase==="ready"),runs:1,
     elapsed_ms:Math.max(0,Date.parse(end)-Date.parse(start))||0};
 }
+export function cancelControl(ctx,task){
+  const state=task.phase==="attention"?task.retry_from:task.phase;
+  if(!["queued","allocating","copying"].includes(state)||!ctx.can("write")||!ctx.can("execute"))return null;
+  const cancel=ctx.button("取消复制",async()=>{
+    const detail=["prepare","restore"].includes(task.action)?"未完成的工作盘和本次申请会被清理。":"本次未完成的副本会被清理。";
+    if(!await ctx.confirmAction("取消「"+task.name+"」的"+actions[task.action]+"任务？"+detail+"原盘、模板和已有快照不会被删除。","取消复制"))return;
+    const owner=ctx.panels.current();
+    try{
+      const receipt=await ctx.request(tasks+"/"+ctx.uuid(task.id)+"/cancel",{method:"POST",body:{project:ctx.uuid(task.project),retries:task.retries??0}});
+      ctx.check(receipt.id===task.id&&receipt.project===task.project&&["cancelling","cancelled"].includes(receipt.phase),"未确认取消结果，请刷新。");
+      if(owner&&owner===ctx.panels.current())await ctx.panels.close();
+      await ctx.refresh();
+      ctx.notice(receipt.phase==="cancelled"?"复制已取消":"取消请求已接收，清理完成后会释放空间。");
+    }catch(e){
+      if(e.status!==409)throw e;
+      if(owner&&owner===ctx.panels.current())await ctx.panels.close();
+      await ctx.refresh();ctx.notice("未取消。任务状态已变化或正在核对，请查看最新状态。",true);
+    }
+  },"danger");
+  cancel.title="取消复制 · "+task.name;
+  return cancel;
+}
 export function inspectDisk(ctx,job){
   const d=job.disk;
   const last=d.observation?.observed;
@@ -104,8 +126,10 @@ export function inspectDisk(ctx,job){
   if(d.observation?.worker)label.append(group("row","执行服务",element("code",short(d.observation.worker))));
   if(["failed","attention"].includes(d.phase)){
     label.append(element("p",taskReason(d.detail)||"请核对原盘和可用存储。原始任务记录已保留。"));
-    if(ctx.can("write"))label.append(ctx.button(d.phase==="failed"?"重试任务":"继续任务",async()=>{await resume(ctx,d);},"primary"));
+    if(ctx.can("write"))label.append(ctx.button(d.phase==="failed"?"重试任务":d.retry_from==="cancelling"?"继续清理":"继续任务",async()=>{await resume(ctx,d);},"primary"));
   }
+  const cancel=cancelControl(ctx,d);
+  if(cancel)label.append(group("actions",cancel));
   ctx.openPanel("系统盘任务",label);
 }
 export async function loadTasks(ctx){
@@ -164,14 +188,14 @@ export function capture(ctx,row,action){
   const name=field(save?"新版本名称":"快照名称",row.name.slice(0,42)+(save?" · 新版本":" · 快照"),"text",{maxLength:60});
   const version=save?imageVersionField():null;
   const copy=ctx.form([name,...(save?[element("small","原镜像 · "+imageCaption(row.work.vm)),version]:[]),element("p",save?"保存这台桌面上的软件、文件和系统设置。原模板和草稿保持不变，新版本默认仅管理员可用。":"保存已关机的系统盘，包含软件和文件，不包含内存。恢复时会新建桌面，原桌面保留。"),
-    element("small","保存期间不能启动或删除来源桌面。独立副本会额外占用磁盘空间。")],label,
+    element("small","将复制并校验整个系统盘，可能排队并耗时数十分钟。完成前不能启动或删除来源桌面。")],label,
     ()=>submitCopy(ctx,{action,name:name.input.value.trim(),...(version?.input.value?{image_version:version.input.value}:{}),image:row.work.vm.version_id,project:row.id,generation:row.binding.generation},request));
   ctx.openPanel(label+" · "+row.name,copy);
 }
 function restore(ctx,item) {
   const id=ctx.key();
   const name=field("新桌面名称",item.name.slice(0,44)+" · 恢复","text",{maxLength:60});
-  ctx.openPanel("恢复为新桌面",ctx.form([name,element("p","从「"+item.name+"」创建独立工作盘。不会覆盖原桌面，复制完成后可在沙箱列表中启动。")],
+  ctx.openPanel("恢复为新桌面",ctx.form([name,element("p","从「"+item.name+"」创建独立工作盘。将复制并校验整个系统盘（"+bytes(item.bytes)+"），可能排队并耗时数十分钟。原桌面保留，完成后在沙箱列表点「启动」。")],
     "开始恢复",()=>submitCopy(ctx,{action:"restore",name:name.input.value.trim(),image:item.image,point:item.id},id)));
 }
 
@@ -200,7 +224,9 @@ export function taskList(ctx,items,scope,rows=[]){
         (observed?" · 最近核对 "+date(observed*1000):"")+(item.retries?" · 已重试 "+item.retries+" 次":"")));
     if(item.phase==="attention"){
       info.append(element("small",taskReason(item.detail)||"多次核对未完成，系统已暂停重试并继续保护原盘。"));
-      actionsBar.append(element("span","需要处理","badge bad"),ctx.button("继续任务",()=>resume(ctx,item)));
+      actionsBar.append(element("span","需要处理","badge bad"),ctx.button(item.retry_from==="cancelling"?"继续清理":"继续任务",()=>resume(ctx,item)));
+    }else if(item.phase==="cancelled"){
+      actionsBar.append(element("span","已取消","badge"));
     }else if(ready&&scope==="jobs"){
       actionsBar.append(element("span","已完成","badge good"));
     }else if(ready){
@@ -214,6 +240,8 @@ export function taskList(ctx,items,scope,rows=[]){
         await ctx.panels.close();await ctx.refresh();ctx.notice("正在删除个人快照");
       },"danger"));
     }else actionsBar.append(element("span",phases[item.phase],"badge waiting in-progress"));
+    const cancel=cancelControl(ctx,item);
+    if(cancel)actionsBar.append(cancel);
     section.append(group("row disk-job",info,actionsBar));
   }
   if(failed.length&&scope!=="points"){

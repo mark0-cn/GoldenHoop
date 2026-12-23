@@ -27,14 +27,20 @@ impl Job {
 
 impl Registry {
     pub async fn enqueue_disk(&self, id: Uuid) -> Result<()> {
-        let Some(db) = self.copies.authority.get() else {
+        if self.copies.authority.get().is_none() {
             return Ok(());
-        };
+        }
         let guard = lock(&self.copy_path(id).with_extension("lock"))?;
         let task = self.job(id)?;
-        db.record_disk_task(&task.task_entry(None, 0)?, task.needs_worker())
-            .await?;
+        self.notify_disk(&task).await?;
         drop(guard);
+        Ok(())
+    }
+    pub(super) async fn notify_disk(&self, task: &Job) -> Result<()> {
+        if let Some(db) = self.copies.authority.get() {
+            db.record_disk_task(&task.task_entry(None, 0)?, task.needs_worker())
+                .await?;
+        }
         Ok(())
     }
     /// Replay an interrupted hand-off at startup and at the health interval.

@@ -81,6 +81,7 @@ pub(super) struct Access<'a> {
     actor: Uuid,
     memory_mib: u64,
     pub(super) snapshot: bool,
+    snapshot_reason: Option<&'static str>,
     pub(super) windows: bool,
 }
 
@@ -169,7 +170,7 @@ impl Access<'_> {
                 view.upload &= self.windows && r.upload_limit() > 0;
                 Ok(Json(
                     json!({"sandbox_id":t.sandbox,"upload_limit":r.upload_limit(),
-                 "can_snapshot":self.snapshot, "windows":self.windows, "view":view}),
+                 "can_snapshot":self.snapshot, "snapshot_reason":self.snapshot_reason, "windows":self.windows, "view":view}),
                 )
                 .into_response())
             }
@@ -228,10 +229,20 @@ impl Unified {
         if image.admin_only && !rights.as_ref().is_some_and(|g| g.can_use) {
             return Err(missing());
         }
-        let snapshot = registry.native_enabled()
-            && w.settings.temporary
-            && !w.settings.machine
-            && rights.is_some_and(|g| g.can_snapshot && g.can_use);
+        let snapshot_reason = if !rights.is_some_and(|g| g.can_snapshot && g.can_use) {
+            Some("permission")
+        } else if !registry.native_enabled() {
+            Some("disabled")
+        } else if w.settings.project_mib.is_some() {
+            Some("project_disk")
+        } else if w.settings.machine {
+            Some("working_disk")
+        } else if !w.settings.temporary {
+            Some("retained")
+        } else {
+            None
+        };
+        let snapshot = snapshot_reason.is_none();
         let store = self.store()?;
         let stored = store.sandbox(sid).await.map_err(vm::fault)?;
         if stored.sandbox.state != SandboxState::Running
@@ -252,6 +263,7 @@ impl Unified {
             actor,
             memory_mib: stored.request.resources.memory_bytes.div_ceil(1 << 20),
             snapshot,
+            snapshot_reason,
             windows: image.spec.os == Guest::Windows,
         })
     }

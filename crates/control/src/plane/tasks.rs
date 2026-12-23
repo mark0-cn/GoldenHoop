@@ -79,7 +79,7 @@ impl Unified {
                 .collect::<BTreeMap<_, _>>();
             entries.extend(disks.into_iter().map(|(cursor,d)|{
                 let last=seen.get(&d.id);
-                let state=if d.complete(){"succeeded"}else if d.failed(){"failed"}else if d.needs_attention(){"attention"}else if d.started_at.is_none(){"scheduled"}else{"running"};
+                let state=d.task_state();
                 (cursor,json!({"kind":"disk","id":d.id,"state":state,"created_at":d.created_at,"updated_at":d.updated_at.unwrap_or(d.created_at),
                     "disk":d,"observation":last.map(|v|json!({"worker":v.worker,"observed":v.observed,"phase":v.phase}))}))
             }));

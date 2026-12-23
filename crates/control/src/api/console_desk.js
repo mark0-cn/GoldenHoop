@@ -1,8 +1,9 @@
 // Interactive sandbox detail. Each running terminal owns an independent session.
-import {element,group,badge,short,date,bytes,table} from "./ui.js";
+import {element,group,badge,short,date,bytes,table,select} from "./ui.js";
 import {icon,tabControl} from "./navigation.js";
 import {projectTools} from "./source.js";
 import {explorer} from "./explorer.js";
+import {desktopConnection} from "./reconnect.js";
 
 // The operational state controls permitted actions. The three observation
 // labels explain what the worker has actually seen during the current boot.
@@ -101,70 +102,45 @@ function terminals(ctx,r,pane){
 }
 
 function displayPanel(ctx,r,pane){
-  const {button,check,request,post}=ctx;
-  let rfb=null,channel=null,revision=0,closed=false;
+  const {button,request}=ctx;
   const host=group("rfb-screen");
   const status=element("span","尚未连接","term-state");
   status.setAttribute("role","status");
-  const sync=button("重新连接",attach);
-  const input=button("切换为只读",()=>control(rfb?.viewOnly));
-  input.disabled=true;
-  const enabled=!!r.work?.vm?.desktop_tools && ctx.can("write")&&ctx.can("execute");
+  const retry=element("button","立即重连");
+  retry.type="button";retry.hidden=true;
+  const input=element("button","切换为只读");
+  input.type="button";input.disabled=true;
+  const enabled=!!r.work?.vm?.desktop_tools&&ctx.can("write")&&ctx.can("execute");
   const external=button("新窗口与录像",()=>ctx.desktopAction(r.desktop,"connect",enabled));
   const full=button("全屏",async()=>{if(document.fullscreenElement)await document.exitFullscreen();else await pane.requestFullscreen()});
-  pane.append(group("row desktop-toolbar",status,group("actions",input,sync,external,document.fullscreenEnabled?full:null)),host);
-  let tools;
+  pane.append(group("row desktop-toolbar",status,group("actions",input,retry,external,document.fullscreenEnabled?full:null)),host);
+  const wid=ctx.uuid(r.desktop.workspace_id),base="v1/workspaces/"+wid+"/desktop",path=base+"/"+r.desktop.generation+"/";
+  const socket=new URL(path+"socket",ctx.root);
+  socket.protocol=ctx.root.protocol==="https:"?"wss:":"ws:";
+  const connection=desktopConnection({host,status,input,retry,viewer:new URL(path+"viewer",ctx.root),socket,
+    exchange:new URL(path+"exchange",ctx.root),assets:new URL("desktop-assets/novnc/core/rfb.js",ctx.root),signal:ctx.login,vm:r.vm,
+    connected(){if(!r.vm)status.textContent="已连接"},
+    async issue(signal){
+      let current;
+      try{current=await request(base,{signal})}
+      catch(error){
+        if(error.status===409){
+          const observed=await request(base+"-state",{signal});
+          if(observed.phase!=="active"||observed.sandbox_id!==r.box.id||observed.generation!==r.desktop.generation)
+            throw Object.assign(new Error(),{inactive:true});
+        }
+        throw error;
+      }
+      signal.throwIfAborted();
+      if(current.workspace_id!==wid||current.sandbox_id!==r.box.id||current.generation!==r.desktop.generation||
+        (current.transport&&current.transport!=="novnc"))throw Object.assign(new Error(),{inactive:true});
+      return (await request(path+"tickets",{method:"POST",signal})).ticket;
+    }});
+  let tools,closed=false;
   if(enabled)import("./desktop_tools.js").then(({mountTools,desktopClient})=>{
-    if(closed||ctx.login.aborted)return;
-    tools=mountTools(host,input,desktopClient(request,ctx.uuid(r.box.id)),()=>!input.disabled&&rfb&&!rfb.viewOnly);
+    if(!closed&&!ctx.login.aborted)tools=mountTools(host,input,desktopClient(request,ctx.uuid(r.box.id)),connection.writable);
   }).catch(()=>{if(!closed)pane.append(element("p","桌面工具加载失败，请刷新后重试。","error"))});
-  function control(active){
-    if(!rfb)return;
-    rfb.viewOnly=!active;
-    input.textContent=active?"切换为只读":"接管操作";
-    input.setAttribute("aria-pressed",String(active));
-    if(active){channel?.postMessage("focus");rfb.focus()}
-  }
-  function dispose(){
-    ++revision;closed=true;tools?.dispose();channel?.close();rfb?.disconnect();rfb=null;
-  }
-  async function attach(){
-    const seq=++revision;
-    sync.hidden=true;input.disabled=true;status.textContent="正在连接桌面…";
-    rfb?.disconnect();channel?.close();host.replaceChildren();
-    try{
-      const wid=ctx.uuid(r.desktop.workspace_id);
-      const current=await request("v1/workspaces/"+wid+"/desktop");
-      check(current.workspace_id===wid&&current.sandbox_id===r.box.id&&current.generation===r.desktop.generation,"桌面实例已变化，请刷新。");
-      const path="v1/workspaces/"+wid+"/desktop/"+current.generation+"/";
-      const {default:RFB}=await import(new URL("desktop-assets/novnc/core/rfb.js",ctx.root).href);
-      if(closed||revision!==seq)return;
-      const {ticket}=await post(path+"tickets");
-      check(/^[a-f0-9]{64}$/.test(ticket),"无法签发桌面连接票据。");
-      const res=await fetch(new URL(path+"exchange",ctx.root),{
-        method:"POST",credentials:"same-origin",redirect:"error",cache:"no-store",
-        headers:{"Content-Type":"application/json"},body:JSON.stringify({ticket}),signal:AbortSignal.any([ctx.login,AbortSignal.timeout(15000)])
-      });
-      check(res.status===204,"连接票据已失效，请重试。");
-      if(closed||revision!==seq)return;
-      const socket=new URL(path+"socket",ctx.root);
-      socket.protocol=ctx.root.protocol==="https:"?"wss:":"ws:";
-      channel=globalThis.BroadcastChannel?new BroadcastChannel("goldenhoop-focus-"+new URL(path+"viewer",ctx.root).pathname):null;
-      if(channel)channel.onmessage=({data})=>{if(data==="focus")control(false)};
-      rfb=new RFB(host,socket.href,{shared:true});
-      rfb.scaleViewport=true;
-      const timer=setTimeout(()=>{if(seq===revision&&!closed&&input.disabled){rfb?.disconnect();sync.hidden=false;status.textContent="连接超时，可以重试。"}},30000);
-      rfb.addEventListener("connect",()=>{
-        clearTimeout(timer);if(seq!==revision)return;
-        status.textContent=r.vm?"显示已连接":"已连接";input.disabled=false;control(true);
-      });
-      rfb.addEventListener("disconnect",()=>{
-        clearTimeout(timer);if(seq!==revision||closed)return;
-        channel?.close();rfb=null;sync.hidden=false;input.disabled=true;status.textContent="桌面已断开，点击重新连接。";
-      });
-    }catch(error){if(seq===revision&&!closed){sync.hidden=false;status.textContent=ctx.userMessage(error)}}
-  }
-  return {show(){if(revision===0)attach();else if(rfb&&!rfb.viewOnly)rfb.focus()},dispose};
+  return {show:connection.show,dispose(){closed=true;tools?.dispose();connection.dispose()}};
 }
 
 function previews(ctx,r,pane){
@@ -211,7 +187,7 @@ function previews(ctx,r,pane){
 }
 
 export function sandboxDesk(ctx,current,preferred){
-  let r=current,alive=true,started=false,taskTimer=null;
+  let r=current,alive=true,started=false,taskTimer=null,secondTimer=null;
   const {button,can,admin,openPanel,check,notice}=ctx;
   const node=group("wb-stack sandbox-desk");
   const back=linkedButton(ctx,"我的沙箱","arrow",async()=>{if(!files||await files.dirtyGuard())ctx.toList()},"wb-link");
@@ -232,10 +208,67 @@ export function sandboxDesk(ctx,current,preferred){
   const alert=group("desk-alerts");
   node.append(group("row desk-tools",head,action));
   if(signals)node.append(signals);
-  if(r.work?.vm?.project_mib)node.append(element("small","项目盘 GH-Projects · "+bytes(r.work.vm.project_mib*2**20)+"。请将项目和依赖放在此盘，停止后系统盘和公共桌面会重置。","flow-info"));
+  const projectHint=r.work?.vm?.project_mib?element("small","项目盘 GH-Projects · "+bytes(r.work.vm.project_mib*2**20)+"。请将项目和依赖放在此盘，停止后系统盘和公共桌面会重置。","flow-info"):null;
+  const clock=element("time",null,"remaining");
+  clock.setAttribute("role","timer");
+  const renew=button("续期",extendLease);
+  renew.hidden=!(r.vm&&r.binding&&!r.unassigned&&!r.work?.warm_pool&&can("write")&&can("execute"));
+  const endTime=element("span");
+  const remaining=()=>Math.max(0,Math.ceil((Date.parse(r.expires)-Date.now()-(r.clockOffset||0))/1000));
+  function tick(){
+    if(!alive||!r.expires)return;
+    const left=remaining(),pad=n=>String(n).padStart(2,"0");
+    clock.textContent=left?"剩余 "+[Math.floor(left/3600),Math.floor(left%3600/60),left%60].map(pad).join(":"):"到期 · 等待核对";
+    clock.classList.toggle("expiring",left<=1800);clock.dateTime=r.expires;clock.title="到期 "+date(r.expires);
+    if(!renew.hasAttribute("aria-busy"))renew.disabled=left<=5;
+    endTime.textContent=clock.title;
+  }
+  if(run&&r.expires){
+    node.append(group("lease-strip",projectHint,group("lease-tools",clock,renew)));tick();
+  }else if(projectHint)node.append(projectHint);
+  async function extendLease(){
+    const original=r,guard=ctx.panels.guard();
+    const catalog=await ctx.request("v1/sandboxes/catalog");
+    if(!alive||!guard())return;
+    const entry=catalog.environments.find(e=>e.name===original.environment);
+    check(entry?.ready,"此模板当前不可用，请核对授权。");
+    const max=Math.min(86400,entry.capacity?.limits?.ttl_seconds??86400,ctx.profile(original.box.profile)?.max_ttl_seconds??86400);
+    const cap=Math.floor((Date.parse(original.box.created_at)-Date.parse(original.expires))/1000+max);
+    check(Number.isFinite(cap),"未取得本次启动时间，请刷新后重试。");
+    if(cap<60)return openPanel("续期",element("p","本次运行已达到当前策略的时长上限。请在到期前保存需要保留的内容。"));
+    const fmt=n=>n%3600?Math.floor(n/60)+" 分钟":n/3600+" 小时";
+    const periods=[...new Set([900,1800,3600,7200,14400,28800,Math.floor(cap/60)*60])].filter(n=>n<=cap).sort((a,b)=>a-b);
+    const span=select("延长时间",periods.map(n=>[String(n),fmt(n)]));
+    if(periods.includes(3600))span.input.value="3600";
+    const preview=element("strong");
+    preview.setAttribute("role","status");
+    const until=()=>Date.parse(original.expires)+Number(span.input.value)*1000;
+    span.input.onchange=()=>preview.textContent="续期后 "+date(until())+" 到期";
+    span.input.onchange();
+    const panel=ctx.form([element("p","当前到期时间 "+date(original.expires)),span,preview,
+      element("small","从当前到期时间延长，不重启桌面。下次启动仍使用原设置。")],"确认续期",async()=>{
+      const prior=ctx.panels.current(), seconds=Number(span.input.value), expected=until();
+      check(alive&&original.box.id===r.box?.id&&r.binding.generation===original.binding.generation,"运行实例已变化，请重新核对。");
+      let receipt;
+      try{
+        receipt=await ctx.request("v1/sandboxes/"+ctx.uuid(original.id)+"/renew",{method:"POST",body:{
+          sandbox_id:original.box.id,generation:original.binding.generation,expires_at:original.expires,seconds}});
+      }catch(e){
+        if(e.status===409)throw new Error("实例或到期时间已变化，请刷新后核对。");
+        if(e.status===429)throw new Error("已超过当前时长上限，请减少续期时间。");
+        throw e;
+      }
+      check(receipt.id===original.id&&receipt.sandbox_id===original.box.id&&receipt.generation===original.binding.generation&&Date.parse(receipt.expires_at)===expected,"未核实新的到期时间，请刷新确认。");
+      if(!alive)return;
+      r.expires=r.box.expires_at=receipt.expires_at;tick();
+      if(ctx.panels.current()===prior)await ctx.panels.close();
+      notice("已续期，新的到期时间为 "+date(receipt.expires_at));
+    });
+    openPanel("续期 · "+r.name,panel);
+  }
   node.append(alert);
   let files,terminal,desktop,preview;
-  const view={id:r.id,sid:r.box?.id,state:r.state,node,update(next){r=next;signals?.update(next.binding);},dirty:()=>!!files?.dirty(),guardDirty:()=>files?.dirtyGuard()??true,prepareLeave:async()=>{
+  const view={id:r.id,sid:r.box?.id,state:r.state,node,update(next){r=next;signals?.update(next.binding);tick();},dirty:()=>!!files?.dirty(),guardDirty:()=>files?.dirtyGuard()??true,prepareLeave:async()=>{
     if(!files){desktop?.dispose();return true;}
     if(!await files.dirtyGuard())return false;
     desktop?.dispose();
@@ -243,7 +276,7 @@ export function sandboxDesk(ctx,current,preferred){
     return true;
   },dispose(){
     if(!alive)return;
-    alive=false;clearInterval(taskTimer);files?.dispose();terminal?.dispose();desktop?.dispose();preview?.dispose();
+    alive=false;clearInterval(taskTimer);clearInterval(secondTimer);files?.dispose();terminal?.dispose();desktop?.dispose();preview?.dispose();
   }};
   if(!run){
     const body=group("box wb-stack",element("h2",r.name),badge(r.state));
@@ -299,7 +332,7 @@ export function sandboxDesk(ctx,current,preferred){
   const cap=r.resources;
   const monitor=group("desk-status",element("span",cap?cap.cpu_millis/1000+" 核 · "+bytes(cap.memory_bytes):"资源待确认"),
     r.work?.workspace_mib?element("span","工作目录 "+bytes(r.work.workspace_mib*2**20)):null,
-    r.expires?element("span","到期 "+date(r.expires)):null,
+    r.expires?endTime:null,
     r.work?.saved_at?element("span","保存于 "+date(r.work.saved_at)):null);
   if(can("execute")&&!r.viewer)commands.append(button("新建任务",()=>ctx.jobs.submit(r.box)));
   commands.append(button("执行日志",()=>ctx.executionLog(r.box)),button("任务时间线",()=>ctx.timeline(r.box.id,r.box.profile)));
@@ -311,7 +344,7 @@ export function sandboxDesk(ctx,current,preferred){
   if(!r.viewer&&r.work&&can("write")&&can("execute"))commands.append(button("环境变量",()=>ctx.vars(r)));
   if(admin())commands.append(button("人工接管",()=>ctx.handoff(r.box)));
   node.append(group("box desk-dock",commands,monitor));
-  let clock=0,loading=false;
+  let pollCount=0,loading=false;
   async function poll(){
     if(!alive||loading||document.hidden||ctx.login.aborted)return;
     loading=true;
@@ -333,7 +366,7 @@ export function sandboxDesk(ctx,current,preferred){
           throw err;
         }
       }
-      if(r.expires&&Date.parse(r.expires)-Date.now()<=180000){
+      if(r.expires&&remaining()<=180){
         const remaining=Math.max(0,Math.ceil((Date.parse(r.expires)-Date.now())/60000));
         const prompt=remaining?"本次计算还剩约 "+remaining+" 分钟，请及时保存。":"实例已到期，请刷新核实回收情况。";
         notices.push(group("row",element("span",prompt),remaining&&!r.viewer&&r.mode==="files"?button("保存版本",()=>ctx.act(r,"save")):null,
@@ -345,7 +378,7 @@ export function sandboxDesk(ctx,current,preferred){
         if(hosts.length)notices.push(group("row",element("span","最近拦截了 "+hosts.slice(-2).join("、")),button("核对并放行",async()=>(await ctx.devTools()).manageNetwork(r.work))));
       }
       if(alive&&alert.textContent!==notices.map(x=>x.textContent).join(""))alert.replaceChildren(...notices);
-      if(preview&&(activeTab==="preview"||clock++%3===0))await preview.poll();
+      if(preview&&(activeTab==="preview"||pollCount++%3===0))await preview.poll();
     }catch(error){if(![403,404].includes(error.status)&&alive)alert.replaceChildren(element("p",ctx.userMessage(error),"error"))}
     finally{loading=false}
   }
@@ -353,6 +386,7 @@ export function sandboxDesk(ctx,current,preferred){
     if(started)return;
     started=true;
     activate(activeTab);files?.refresh();poll();
+    if(r.expires)secondTimer=setInterval(tick,1000);
     taskTimer=setInterval(poll,6500);
     if(preferred==="agent"&&!r.viewer)ctx.connect(r);
   };

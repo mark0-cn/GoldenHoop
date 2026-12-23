@@ -20,6 +20,15 @@ CREATE TABLE IF NOT EXISTS flow_files (
 );
 CREATE INDEX IF NOT EXISTS flow_files_space ON flow_files(space,id);
 CREATE INDEX IF NOT EXISTS flow_files_expiry ON flow_files(expires) WHERE expires IS NOT NULL;
+-- A grant is a reference to a single immutable version, never membership.
+CREATE TABLE IF NOT EXISTS flow_file_shares (
+    id TEXT PRIMARY KEY, file_id TEXT NOT NULL REFERENCES flow_files(id) ON DELETE CASCADE,
+    sender TEXT NOT NULL, recipient TEXT NOT NULL, created BIGINT NOT NULL, revoked BIGINT,
+    CHECK (sender<>recipient)
+);
+CREATE INDEX IF NOT EXISTS flow_share_incoming ON flow_file_shares(recipient,created) WHERE revoked IS NULL;
+CREATE INDEX IF NOT EXISTS flow_share_sender ON flow_file_shares(sender,created) WHERE revoked IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS flow_share_active ON flow_file_shares(file_id,recipient) WHERE revoked IS NULL;
 CREATE TABLE IF NOT EXISTS flow_chunks (
     space TEXT NOT NULL REFERENCES flow_spaces(id), sha TEXT NOT NULL, blob TEXT NOT NULL UNIQUE,
     size_bytes BIGINT NOT NULL, used_at BIGINT NOT NULL, state TEXT NOT NULL,

@@ -16,7 +16,7 @@ impl Registry {
             Step::Ready => Ok(!self.current_result(&job.view)),
             // Retain failures in the active UI for explicit retry until the
             // owning version is actually purged.
-            Step::Failed => Ok(self
+            Step::Failed | Step::Cancelled => Ok(self
                 .record(job.view.image)
                 .is_ok_and(|r| r.image.phase == Phase::Cancelled)),
             _ => Ok(false),

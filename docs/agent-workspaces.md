@@ -12,7 +12,11 @@ For a preconfigured QEMU system disk, see [import and retention](#qemu-disks). Y
 
 ## From development to test environments
 
-Create a project under **Storage** and select it in the project picker. Open the development sandbox file browser and save a file to the project. Specify a version and source revision for a build, or publish a version from an existing file. Every version has an immutable ID and checksum. Personal files are private by default.
+Create a project under **Storage** and select it in the project picker. Open the development sandbox file browser and save a file to the project. Specify a version and source revision for a build, or publish a version from an existing file. Every version has an immutable ID and checksum. Personal files are private by default. Saving from a sandbox keeps you on the current page.
+
+Space owners can select one or more versions under **Storage → Files and artifacts** and choose **Share**. Select an active account. The recipient can download the referenced versions under **My files → Shared with me**. Recipients with write access can save independent copies. Revoke access under **Shared by me**. Deleting the original version or reaching its retention deadline also ends access. Previously downloaded and saved copies remain available.
+
+Hover over a failure badge or focus it with the keyboard to read a failure reason. Select the badge to inspect the full report.
 
 1. **Deliver to running machines.** Select files and choose one or more running targets, or start from the sandbox file menu. The controller transfers and verifies files. User-supplied sandboxes are never automatically released by a workflow. Import retained artifacts below the file list.
 2. **Stage files at launch.** Select the project, inputs and output paths under project files and snapshots. Check the delivery run in the task center after startup. Missing outputs block an explicit stop until corrected or unlinked. Expiry does not wait for file collection.
@@ -286,6 +290,10 @@ Choose the Windows template, then select the stop behavior. The available choice
 | Keep code, dependencies and test data | Project disk | Save the files on **GH-Projects**. Opening the sandbox again attaches the same data disk and starts with a fresh Windows system disk |
 | Continue using open programs | Hibernate | Select **Hibernate** before expiry. Wait for the hibernated state, then wake it from Sandboxes or Storage → Snapshots |
 | Keep installed applications | Working disk or configuration draft | Shut down normally and restart with the retained system disk |
+
+A working disk or a configuration draft requires a full system disk copy and verification. This can take tens of minutes, including queue time. Choose **Cancel copy** in **Sandboxes** or **Task center** while waiting, allocating or copying. Wait for cancellation to finish. Cleanup removes only the incomplete target. Cancellation is unavailable once final verification begins. For native live snapshots, use a temporary desktop without a separate project disk.
+
+The countdown above a running QEMU desktop shows time left. Choose **Extend** to review and confirm the new deadline. Per-run limits apply across the installation, user, image and runtime, with a 24-hour ceiling. Under **All projects** the installation administrator can filter by owner to view member sandbox status and resources. Keep the original console signed in for automatic reconnection to the same desktop run. A standalone one-time SDK link requires a new ticket from its issuer.
 
 The private NTFS data disk defaults to 16 GiB and uses sparse allocation. Windows assigns the drive letter. Deleting the sandbox also deletes its data disk. Copy important files to project storage first. Desktop transfers use the public desktop on the system disk.
 

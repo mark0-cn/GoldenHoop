@@ -18,6 +18,59 @@ pub struct Dispatch {
     pub due: i64,
 }
 impl Store {
+    /// After verified cleanup, release only the unused placeholder reserved
+    /// by this disk order. Preserve the idempotency key across deletion and
+    /// allow replay after a crash between the SQL and provider commits.
+    pub async fn release_cancelled_disk(
+        &self,
+        actor: Uuid,
+        request: Uuid,
+        project: Uuid,
+        image: Uuid,
+    ) -> Result<(), ApiError> {
+        // This runs on the elected worker's writer transaction, not an API pool.
+        let mut tx = self.begin_write().await?;
+        let invalid = || {
+            ApiError::new(
+                ErrorCode::Conflict,
+                "Cancelled disk workspace identity changed",
+            )
+        };
+        let original: Option<String> = sqlx::query_scalar(
+            "SELECT resource_id FROM idempotency WHERE scope=$1 AND client_key=$2",
+        )
+        .bind(format!("launch:{actor}"))
+        .bind(format!("disk-{request}"))
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db)?;
+        if original != Some(project.to_string()) {
+            return Err(invalid());
+        }
+        let removed=sqlx::query(
+            "DELETE FROM workspaces w WHERE w.id=$1 AND w.owner=$2 AND w.sandbox IS NULL
+             AND w.record::jsonb->>'id'=$1 AND w.record::jsonb->>'owner'=$2
+             AND w.record::jsonb->>'generation'='0' AND w.record::jsonb->>'version'='0'
+             AND w.record::jsonb->>'sandbox' IS NULL AND w.record::jsonb->>'retiring' IS NULL
+             AND w.record::jsonb#>>'{settings,machine}'='true'
+             AND w.record::jsonb#>>'{settings,environment}'=$3
+             AND (w.record::jsonb->>'pending_disk' IS NULL OR w.record::jsonb#>>'{pending_disk,request}'=$4)
+             AND NOT EXISTS(SELECT 1 FROM revisions r WHERE r.id=w.id)")
+            .bind(project.to_string()).bind(actor.to_string()).bind(goldenhoop_protocol::qemu::environment(image)).bind(request.to_string())
+            .execute(&mut *tx).await.map_err(db)?;
+        if removed.rows_affected() == 0
+            && sqlx::query_scalar::<_, String>("SELECT id FROM workspaces WHERE id=$1")
+                .bind(project.to_string())
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db)?
+                .is_some()
+        {
+            return Err(invalid());
+        }
+        tx.commit().await.map_err(db)
+    }
+
     /// Register or re-enqueue a provider receipt while holding its file lock.
     /// A stale worker cannot acknowledge a replacement command.
     pub async fn record_disk_task(&self, entry: &Dispatch, active: bool) -> Result<(), ApiError> {

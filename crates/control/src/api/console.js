@@ -197,7 +197,7 @@ function userMessage(error) {
 async function confirmAction(message, accept="确认") {
   const session=lifetime.signal;
   const modal=element("dialog",null,"confirmation");
-  const cancel=element("button","取消");
+  const cancel=element("button",accept==="取消复制"?"继续复制":"取消");
   cancel.autofocus=true;
   const yes=element("button",accept,"confirm-action");
   const title=element("h2","确认"+accept);
@@ -207,7 +207,7 @@ async function confirmAction(message, accept="确认") {
   document.body.append(modal);
   const result=await panels.confirm(modal,cancel,yes);
   session.throwIfAborted();
-  if (!result) notice("已取消"+accept);
+  if (!result) notice(accept==="取消复制"?"已保留原任务":"已取消"+accept);
   else notice("正在"+accept+"…",false,true);
   return result;
 }
@@ -1152,23 +1152,34 @@ async function desktopAction(before, action, tools=false) {
       serveTools(reply,request,uuid(binding.sandbox_id),session);
     }
     if (back) {
-      let busy=false;
+      let busy=false,closed=false;
+      function close(){closed=true;back.close();session.removeEventListener("abort",close)}
       back.onmessage=async ({data}) => {
-        if (data!=="reconnect" || busy || session.aborted) return;
+        if(data==="closed"){close();return}
+        const legacy=data==="reconnect";
+        if(!legacy&&(data?.action!=="reconnect"||!/^[0-9a-f-]{36}$/.test(data.key)))return;
+        if(busy||session.aborted||closed)return;
+        const respond=value=>{if(!session.aborted&&!closed)back.postMessage(legacy?value:{key:data.key,value})};
         busy=true;
-        try {
-          const fresh = await post(path+"/tickets");
+        try{
+          const beforeRetry=await state(request,id);
           session.throwIfAborted();
-          if (/^[0-9a-f]{64}$/.test(fresh.ticket) && fresh.ticket!==token) back.postMessage(fresh.ticket);
-        } catch (error) {
-          // A stale viewer belongs to this desktop, not the current console page.
-          if (!session.aborted) back.postMessage(error.status===409 || error.status===404 ? "inactive" : "retry");
-        }
-        finally {busy=false;}
+          if(beforeRetry.phase!=="active"||beforeRetry.sandbox_id!==before.sandbox_id||beforeRetry.generation!==before.generation){
+            respond("inactive");return;
+          }
+          const next=await request("v1/workspaces/"+id+"/desktop");
+          session.throwIfAborted();
+          if(closed)return;
+          if(next.workspace_id!==id||next.transport!=="novnc"||next.sandbox_id!==before.sandbox_id||next.generation!==before.generation){
+            respond("inactive");return;
+          }
+          const fresh=await post(path+"/tickets");
+          respond(/^[0-9a-f]{64}$/.test(fresh.ticket)&&fresh.ticket!==token?fresh.ticket:"inactive");
+        }catch(error){
+          respond([401,403,404,410].includes(error.status)?"inactive":"retry");
+        }finally{busy=false}
       };
-      const close=()=>back.close();
       session.addEventListener("abort",close,{once:true});
-      setTimeout(close,20*60*1000);
     }
     link.href = new URL(path + "/viewer#ticket=" + ticket + (back?"&reply="+reply+(tools?"&tools=1":""):""),root).href;
     link.target = "_blank";

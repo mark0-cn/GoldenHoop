@@ -278,3 +278,56 @@ async fn project_storage_check(api: &Router, admin: &str, reader: &str, store: &
     assert_ne!(a["id"], b["id"]);
     assert_eq!(a["sha256"], b["sha256"]);
 }
+
+// The sender and recipient do not share a team project or a sandbox.
+async fn check_direct_sharing(api:&Router,store:&Store,admin:&str,developer:&str,owner:Uuid,outsider:&str){
+    use sha2::{Digest,Sha256};
+    let source=format!("/v1/workflow/{}",store.installation_id());
+    let target=format!("/v1/workflow/{owner}");
+    let (s,directory)=call(api,admin,Method::GET,&format!("{source}/share-recipients"),Value::Null).await;
+    assert_eq!(s,StatusCode::OK);
+    assert!(directory["items"].as_array().unwrap().iter().any(|m|m["id"]==owner.to_string()));
+    let sha=format!("{:x}",Sha256::digest(b"unique-data"));
+    let (s,upload)=call(api,admin,Method::POST,&source,json!({"action":"upload_start","spec":{
+        "path":"personal/demo.txt","size":11,"sha256":sha,"chunks":[sha]}})).await;
+    assert_eq!(s,StatusCode::OK);
+    let file=upload["upload"].as_str().unwrap();
+    let r=Request::builder().method(Method::PUT).uri(format!("{source}/uploads/{file}/0"))
+        .header(header::AUTHORIZATION,format!("Bearer {admin}")).header(header::CONTENT_TYPE,"application/octet-stream")
+        .body(Body::from("unique-data")).unwrap();
+    assert_eq!(api.clone().oneshot(r).await.unwrap().status(),StatusCode::NO_CONTENT);
+    let (s,_)=call(api,admin,Method::POST,&source,json!({"action":"upload_finish","upload":file})).await;
+    assert_eq!(s,StatusCode::OK);
+    let post=json!({"action":"file_share","files":[file],"recipient":owner});
+    let (s,g)=call(api,admin,Method::POST,&source,post.clone()).await;
+    assert_eq!(s,StatusCode::OK,"{g}");
+    assert_eq!(call(api,admin,Method::POST,&source,post).await.1,g);
+    let id=g["shares"][0].as_str().unwrap();
+    let url=format!("{target}/shares/{id}");
+    let (s,inbox)=call(api,developer,Method::GET,&format!("{target}/shares"),Value::Null).await;
+    assert_eq!(s,StatusCode::OK);
+    assert_eq!(inbox["received"][0]["path"],"demo.txt");
+    assert_eq!(inbox["received"][0]["sha256"],sha);
+    for (token,path) in [(outsider,url.clone()),(developer,format!("{source}/files/{file}"))]{
+        assert_eq!(call(api,token,Method::GET,&path,Value::Null).await.0,StatusCode::NOT_FOUND);
+    }
+    let r=Request::builder().uri(&url).header(header::AUTHORIZATION,format!("Bearer {developer}")).body(Body::empty()).unwrap();
+    let response=api.clone().oneshot(r).await.unwrap();
+    assert_eq!(response.status(),StatusCode::OK);
+    assert_eq!(&axum::body::to_bytes(response.into_body(),1024).await.unwrap()[..],b"unique-data");
+    let save=json!({"action":"share_save","share":id,"path":"kept.txt"});
+    let (s,copy)=call(api,developer,Method::POST,&target,save.clone()).await;
+    assert_eq!(s,StatusCode::OK,"{copy}");
+    assert_eq!(copy["sha256"],sha);
+    let revoke=json!({"action":"share_revoke","share":id});
+    assert_ne!(call(api,developer,Method::POST,&target,revoke.clone()).await.0,StatusCode::OK);
+    assert_eq!(call(api,admin,Method::POST,&source,revoke).await.0,StatusCode::OK);
+    assert_eq!(call(api,developer,Method::GET,&url,Value::Null).await.0,StatusCode::NOT_FOUND);
+    assert_eq!(call(api,developer,Method::POST,&target,save).await.0,StatusCode::NOT_FOUND);
+    assert_eq!(call(api,developer,Method::GET,&format!("{target}/shares"),Value::Null).await.1["received"],json!([]));
+    let saved_url=format!("{target}/files/{}",copy["id"].as_str().unwrap());
+    assert_eq!(call(api,developer,Method::GET,&saved_url,Value::Null).await.0,StatusCode::OK);
+    for (space,token,item) in [(&source,admin,file),(&target,developer,copy["id"].as_str().unwrap())]{
+        assert_eq!(call(api,token,Method::POST,space,json!({"action":"file_delete","file":item})).await.0,StatusCode::OK);
+    }
+}

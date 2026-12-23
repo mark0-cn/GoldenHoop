@@ -702,9 +702,13 @@ impl Context<'_> {
     }
     pub(super) async fn download(&self, id: Uuid) -> R<Response> {
         let file = self.entry(id).await?;
-        let body = self.file_body(&file).await?;
-        self.event("download", Some(id), "opened").await?;
+        self.download_version(&file).await
+    }
+    pub(super) async fn download_version(&self, file: &Entry) -> R<Response> {
+        let body = self.file_body(file).await?;
+        self.event("download", Some(file.id), "opened").await?;
         Response::builder()
+            .header(header::CACHE_CONTROL, "private, no-store")
             .header(header::CONTENT_TYPE, "application/octet-stream")
             .header(header::CONTENT_DISPOSITION, "attachment")
             .header("x-content-type-options", "nosniff")

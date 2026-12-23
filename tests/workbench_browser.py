@@ -11,6 +11,7 @@ from playwright.sync_api import expect
 
 def workbench_flows(browser, assets, origin, token):
     desktop_tool_flows(browser, assets, origin)
+    reconnect_window(browser, assets, origin)
     instance, logical, physical = (str(uuid4()) for _ in range(3))
     page=browser.new_page(viewport={"width":1366,"height":925})
     page.set_default_timeout(6700)
@@ -27,6 +28,7 @@ def workbench_flows(browser, assets, origin, token):
     expires="2099-01-01T00:00:00Z"
     box=dict(id=physical,profile=name,state="running",image="fixture",resources=res,expires_at=expires,metadata={},cleanup="pending")
     uploads=[]
+    share_id=str(uuid4())
     encoded=base64.b64encode(b"print(123)").decode()
     templates=[{"name":key,"ready":True,"desktop":key=="python","hibernate":key=="base","online_resize":key!="base"}
                for key in ("base","python","nodejs","rust","ai-coding")]
@@ -59,6 +61,22 @@ def workbench_flows(browser, assets, origin, token):
                 return route.fulfill(status=404)
             mime={".css":"text/css",".html":"text/html"}.get(Path(file).suffix,"text/javascript")
             return route.fulfill(path=assets/file,content_type=mime+"; charset=utf-8")
+        if path=="/desktop-assets/novnc/core/rfb.js":
+            assert "authorization" not in req.headers
+            return route.fulfill(content_type="text/javascript",body="""
+            export default class FakeRFB extends EventTarget {
+              constructor(el,url){
+                super(); window.stream=this; window.starts=(window.starts||0)+1;
+                const canvas=document.createElement("canvas"); el.append(canvas);
+                setTimeout(()=>this.dispatchEvent(new Event("connect")),20);
+              }
+              focus(){}
+              disconnect(){this.dispatchEvent(new Event("disconnect"))}
+            }""")
+        if path=="/v1/workspaces/"+physical+"/desktop/1/exchange":
+            assert "authorization" not in req.headers
+            assert req.post_data_json["ticket"]==str(flags["tickets"])*64
+            return route.fulfill(status=204)
         if path=="/favicon.ico":
             return route.fulfill(status=404)
         if not req.url.startswith(origin) or req.headers.get("authorization")!="Bearer "+token:
@@ -98,6 +116,15 @@ def workbench_flows(browser, assets, origin, token):
             "/v1/jobs":{"items":[]},
             "/v1/artifacts":{"items":[]}
         }
+        if path=="/v1/workspaces/"+physical+"/desktop":
+            return route.fulfill(json=dict(workspace_id=physical,sandbox_id=physical,generation=flags.get("generation",1),transport="novnc"))
+        if path=="/v1/workspaces/"+physical+"/desktop/1/tickets":
+            flags["tickets"]=flags.get("tickets",0)+1
+            return route.fulfill(json=dict(ticket=str(flags["tickets"])*64))
+        if path=="/v1/sandboxes/"+logical+"/renew":
+            assert req.post_data_json==dict(sandbox_id=physical,generation=1,expires_at=expires,seconds=3600)
+            flags["renewed"]=True
+            return route.fulfill(json=dict(id=logical,sandbox_id=physical,generation=1,expires_at="2099-01-01T01:00:00Z"))
         if flags.get("policy_checks"):
             responses["/healthz"]["resource_policy"]=1
             responses["/healthz"]["task_feed"]=1
@@ -174,7 +201,7 @@ def workbench_flows(browser, assets, origin, token):
             responses["/v1/qemu/images"].update(desktop_web=True,network_defaults={vm_id:preference})
             responses["/v1/sandboxes/catalog"]["environments"][-1]=dict(demo,os="windows",machine=False,
                 disk_tasks=True,admin_only=True,can_snapshot=True,project_disk=True,hibernate=True,version_id=vm_id,image_version=disk["image_version"],
-                boot_defaults=boot,network=True,desktop_web=True,network_default=preference)
+                boot_defaults=boot,network=True,desktop_web=True,network_default=preference,virtual_bytes=60*2**30)
             if path=="/v1/qemu/images/"+vm_id+"/boot-defaults":
                 change=req.post_data_json
                 assert req.method=="PUT" and change["sha256"]==disk["sha256"] and change["previous"]==boot
@@ -197,6 +224,12 @@ def workbench_flows(browser, assets, origin, token):
                 return route.fulfill(json=dict(acl,users=[
                     dict(id=principal,email="dev@example.test",enabled=True,activated=True,role="developer"),
                     dict(id=pairid,email="read@example.test",enabled=True,activated=True,role="viewer")]))
+            if path.startswith("/v1/disk-tasks/") and path.endswith("/cancel"):
+                job=flags["copy"]
+                assert req.method=="POST" and path=="/v1/disk-tasks/"+job["id"]+"/cancel"
+                assert req.post_data_json==dict(project=logical,retries=0)
+                flags["cancelled"]=True
+                return route.fulfill(json=dict(job,phase="cancelling"))
             if path.startswith("/v1/disk-tasks/"):
                 body=req.post_data_json
                 assert req.method=="PUT" and body["image"]==vm_id
@@ -234,7 +267,7 @@ def workbench_flows(browser, assets, origin, token):
             responses["/v1/snapshots"]={"items":[]}
             responses["/v1/sandbox-inventory"]["items"][0]["vm"].update(
                 desktop_tools=True,can_snapshot=True,native_count=1,native_reserved_mib=2048)
-            responses["/v1/workflow"]=dict(actor=instance,personal=instance,spaces=[
+            responses["/v1/workflow"]=dict(actor=instance,personal=instance,file_sharing=True,spaces=[
                 dict(id=instance,name="",personal=True,role="owner"),
                 dict(id=principal,name="兼容性验证",personal=False,role="editor")],
                 links=[dict(workspace=logical,space=instance,collect=[])],
@@ -246,6 +279,10 @@ def workbench_flows(browser, assets, origin, token):
             if path=="/v1/workflow/"+instance+"/uploads/"+pairid+"/0":
                 assert req.method=="PUT" and req.post_data_buffer==b"sample"
                 return route.fulfill(status=204)
+            if path.endswith("/share-recipients"):
+                return route.fulfill(json=dict(items=[dict(id=principal,label="tester@example.test")]))
+            if path.endswith("/shares"):
+                return route.fulfill(json=dict(sent=flags.get("sent",[]),received=flags.get("received",[])))
             if path.startswith("/v1/workflow/"):
                 body=req.post_data_json
                 sid=path.rsplit("/",1)[-1]
@@ -255,6 +292,18 @@ def workbench_flows(browser, assets, origin, token):
                     return route.fulfill(json=dict(space=sid,items=files if sid==instance else [],next=None,
                           logical_bytes=6,stored_bytes=6,runs=flags.get("flow_runs",[]),plans=[],members=[]))
                 assert req.headers.get("idempotency-key")
+                if action=="file_share":
+                    assert body["files"]==[pairid] and body["recipient"]==principal
+                    flags["sent"]=[dict(files[0],peer="tester@example.test",id=share_id,created=1797930000000)]
+                    return route.fulfill(json=dict(shares=[share_id],recipient=principal))
+                if action=="share_revoke":
+                    assert body["share"]==share_id
+                    flags["sent"]=[]
+                    return route.fulfill(json=dict(revoked=share_id))
+                if action=="share_save":
+                    assert body["share"]==share_id and body["path"]=="shared.txt"
+                    flags["new_copy"]=True
+                    return route.fulfill(json=dict(flags["received"][0],space=instance))
                 if action=="storage_import":
                     assert body["path"]==body["save_as"]=="中文 报告(1).txt" and body["sandbox_id"]==physical
                     flags["saved_original"]=True
@@ -332,11 +381,17 @@ def workbench_flows(browser, assets, origin, token):
                     images.append(dict(base,name="qemu-"+other_vm.replace("-",""),title="Windows 10 x64 · Office 2016",
                                        version_id=other_vm,image_version="v5.4.3"))
                 images.append(dict(name="browser",ready=True,desktop=True,hibernate=False))
+            if path=="/v1/sandbox-inventory" and flags.get("stale"):
+                return route.fulfill(status=409,json={"message":"desktop sandbox is not accepting connections"})
             if path=="/v1/sandbox-inventory" and urlsplit(req.url).query=="view=current":
                 assert admin
                 flags["current_reads"]=flags.get("current_reads",0)+1
+                responses["/v1/sandboxes"]["items"][0].update(created_at="2098-12-31T23:00:00Z")
                 responses[path]["current"]={"sandboxes":responses["/v1/sandboxes"]["items"],
                                             "desktops":responses["/v1/workspaces"]["items"]}
+                if flags.get("fleet"):
+                    responses[path]["current"]["members"]=[dict(owner=principal,label="dev@example.test",binding=dict(
+                        id=other_vm,name="成员的电脑",state="stopped",environment="python",desktop=False,persistence="files"))]
             if path in ("/v1/sandboxes","/v1/workspaces"):
                 flags.setdefault("history_reads",set()).add(path)
                 if path=="/v1/sandboxes":
@@ -770,9 +825,18 @@ def workbench_flows(browser, assets, origin, token):
         net.select_option("allowlist")
         panel.get_by_label("额外允许的域名").fill("docs.example.org, DOCS.example.org")
         expect(panel).to_contain_text("准备完成后")
+        expect(panel.locator(".copy-warning")).to_contain_text("60.0 GiB")
+        expect(panel.get_by_label("停止时",exact=True).locator("option:checked")).to_contain_text("全盘复制")
         panel.get_by_role("button",name="创建配置草稿",exact=True).click()
         expect(main).to_contain_text("正在复制磁盘")
         assert flags["copy"]["action"]=="prepare"
+        btn("取消复制").click()
+        page.locator(".confirmation").get_by_role("button",name="继续复制").click()
+        assert not flags.get("cancelled")
+        btn("取消复制").click()
+        page.locator(".confirmation .confirm-action").click()
+        expect(page.locator(".activity")).to_contain_text("取消请求已接收")
+        assert flags["cancelled"]
         assert flags["copy"]["network"]=="allowlist" and flags["copy"]["allow_hosts"]==["docs.example.org"]
         assert flags["copy"]["cpu_millis"]==2000 and flags["copy"]["memory_mib"]==2048
         page.evaluate("location.hash='images'")
@@ -882,11 +946,29 @@ def workbench_flows(browser, assets, origin, token):
         btn("保存到项目（1）").click()
         expect(panel).not_to_be_visible()
         assert flags.get("saved_original")
+        assert not page.url.endswith("#files")
+        expect(page.locator(".activity")).to_contain_text("已保存并校验")
         page.locator("#navigation a[href='#files']").click()
         expect(btn("上传文件")).to_be_visible()
         page.locator(".flow-storage input[type=file]").set_input_files(
             {"name":"sample.txt","buffer":b"sample","mimeType":"text/plain"})
         expect(page.locator(".flow-results")).to_contain_text("sample.txt")
+        btn("共享").click()
+        panel.get_by_label("共享给",exact=True).select_option(principal)
+        btn("确认共享").click()
+        main.locator("[data-filter=sent]").click()
+        expect(main.locator(".flow-results")).to_contain_text("tester@example.test")
+        btn("撤销共享").click()
+        page.locator(".confirmation .confirm-action").click()
+        expect(main.locator(".flow-results")).not_to_contain_text("tester@example.test")
+        flags["received"]=[dict(flags["files"][0],id=share_id,path="shared.txt",peer="dev@example.test",created=1797930000000)]
+        page.locator("#refresh").click()
+        main.locator("[data-filter=received]").click()
+        expect(main.locator(".flow-results")).to_contain_text("shared.txt")
+        btn("另存到我的文件").click()
+        btn("另存").click()
+        expect(main.locator(".flow-results")).to_contain_text("sample.txt")
+        assert flags["new_copy"] and not flags["sent"]
         fits()
         page.locator("#workflowScope").select_option(principal)
         expect(page.locator(".flow-results")).not_to_contain_text("sample.txt")
@@ -921,7 +1003,12 @@ def workbench_flows(browser, assets, origin, token):
         fits()
         flags.update(quick=True,flow_runs=flags["flow_runs"]+[dict(id=pairid,name="等待桌面验收",counts={"manual":1,"passed":2},
                      mode="manual",created_at=1797920000000,mine=True,total=3,terminal=False)])
+        flags["flow_runs"].append(dict(id=vm_id,name="同名上传",counts={"failed":1},mode="deliver",
+            created_at=1797940000000,mine=True,total=1,terminal=True,failure_reason="Desktop file already exists"))
         page.evaluate("location.hash='test-runs'")
+        main.locator(".failure-badge button").hover()
+        expect(main.get_by_role("tooltip")).to_contain_text("公共桌面有同名文件")
+        expect(main.get_by_role("tooltip")).to_be_visible()
         expect(main.locator(".task-results tbody tr").first).to_contain_text("等待桌面验收")
         main.locator('[data-filter="review"]').click()
         expect(main.locator(".run-progress")).to_contain_text("2 / 3")
@@ -980,10 +1067,112 @@ def workbench_flows(browser, assets, origin, token):
         expect(main.locator(".wb-list")).to_be_visible()
         expect(page.locator("#workflowScope")).to_have_value("")
         assert not page.evaluate("k=>sessionStorage.getItem(k)",scope_key)
+        flags["fleet"]=True
+        page.locator("#refresh").click()
+        expect(main.locator(".wb-list")).to_contain_text("dev@example.test")
+        main.get_by_label("使用人",exact=True).select_option(principal)
+        expect(main.locator(".sandbox-name")).to_have_count(1)
+        expect(main.locator(".sandbox-name")).to_have_text("成员的电脑")
+        expect(main.locator(".wb-quick")).to_have_text("查看详情")
+        fits()
+        main.get_by_label("使用人",exact=True).select_option("")
+        expect(main.locator(".sandbox-name")).to_have_count(2)
+        main.locator(".sandbox-name").filter(has_text="图形测试").click()
+        expect(main.locator(".term-state")).to_have_text("显示已连接")
+        expect(main.locator(".remaining")).to_contain_text("剩余")
+        btn("续期").click()
+        panel.get_by_label("延长时间").select_option("3600")
+        btn("确认续期").click()
+        expect(panel).to_be_hidden()
+        expect(main.locator(".remaining")).to_have_attribute("datetime","2099-01-01T01:00:00Z")
+        assert flags["renewed"] and page.evaluate("starts")==1
+        btn("切换为只读").click()
+        page.evaluate("stream.disconnect()")
+        expect(main.locator(".term-state")).to_contain_text("自动重连")
+        expect(main.locator(".term-state")).to_have_text("显示已连接")
+        assert flags["tickets"]==2 and page.evaluate("stream.viewOnly")
+        flags["generation"]=2
+        page.evaluate("stream.disconnect()")
+        expect(main.locator(".term-state")).to_contain_text("已停止、更换")
+        assert flags["tickets"]==2
+        flags["stale"]=True
+        page.evaluate("location.hash='files'")
+        expect(main.locator(".flow-results")).to_contain_text("sample.txt")
+        expect(main).to_contain_text("部分沙箱状态暂不可用")
         assert token not in page.evaluate("JSON.stringify(history.state)+JSON.stringify(localStorage)+JSON.stringify(sessionStorage)")
         assert not issues, issues
     finally:
         page.close()
+
+
+def reconnect_window(browser, assets, origin):
+    """A console ticket can be renewed. A copied SDK link never reconnects by itself."""
+    context=browser.new_context()
+    base=origin+"v1/workspaces/"+str(uuid4())+"/desktop/1/"
+    markup=(assets/"desktop_viewer.rs").read_text(encoding="utf-8").split('const HTML: &str = r#"',1)[1].split('"#;',1)[0]
+    js="\n".join((assets/f).read_text(encoding="utf-8") for f in ("console_reconnect.js","desktop_viewer.js"))
+    issues=[]
+    received=[]
+    def answer(route):
+        req=route.request
+        assert req.url.startswith(origin) and "authorization" not in req.headers
+        if req.url==base+"viewer":return route.fulfill(content_type="text/html; charset=utf-8",body=markup)
+        if req.url==base+"viewer.css":return route.fulfill(content_type="text/css",body="")
+        if req.url==base+"viewer.js":return route.fulfill(content_type="text/javascript",body=js)
+        if req.url==base+"recorder.js":return route.fulfill(content_type="text/javascript",path=assets/"recorder.js")
+        if req.url==origin+"desktop-assets/novnc/core/rfb.js":
+            return route.fulfill(content_type="text/javascript",body="""
+              export default class FakeRFB extends EventTarget {
+                constructor(host){super();window.current=this;host.append(document.createElement("canvas"));
+                  setTimeout(()=>this.dispatchEvent(new Event("connect")),5)}
+                disconnect(){this.dispatchEvent(new Event("disconnect"))}
+                focus(){}
+              }""")
+        if req.url==base+"exchange":
+            assert req.method=="POST"
+            received.append(req.post_data_json["ticket"])
+            return route.fulfill(status=204)
+        if req.url==origin+"console/":return route.fulfill(content_type="text/html",body="<p>Parent</p>")
+        if not req.url.endswith("/favicon.ico"):issues.append("unknown asset")
+        return route.fulfill(status=404)
+    context.route("**/*",answer)
+    try:
+        parent,viewer=context.new_page(),context.new_page()
+        viewer.on("pageerror",lambda e:issues.append(type(e).__name__))
+        reply=str(uuid4())
+        parent.goto(origin+"console/")
+        parent.evaluate("""id=>{
+            const channel=window.channel=new BroadcastChannel('goldenhoop-login-'+id);
+            window.requested=0;
+            channel.onmessage=({data})=>{
+                if(data.action!=='reconnect')return;
+                requested++;
+                channel.postMessage({key:'ignored',value:'c'.repeat(64)});
+                channel.postMessage({key:data.key,value:requested===1?'b'.repeat(64):'inactive'});
+            };
+        }""",reply)
+        viewer.goto(base+"viewer#ticket="+"a"*64+"&reply="+reply)
+        status=viewer.locator("#status")
+        expect(status).to_have_text("Connected")
+        assert viewer.url==base+"viewer"
+        viewer.locator("#inputMode").click()
+        viewer.evaluate("current.disconnect()")
+        expect(status).to_contain_text("自动重连")
+        expect(status).to_have_text("Connected")
+        assert received==["a"*64,"b"*64] and viewer.evaluate("current.viewOnly")
+        assert viewer.url==base+"viewer"
+        viewer.evaluate("current.disconnect()")
+        expect(status).to_contain_text("已停止、更换")
+        assert parent.evaluate("requested")==2
+        viewer.goto("about:blank")
+        viewer.goto(base+"viewer#ticket="+"d"*64)
+        expect(status).to_have_text("Connected")
+        viewer.evaluate("current.disconnect()")
+        expect(status).to_contain_text("Disconnected")
+        expect(viewer.locator("#reconnect")).to_be_hidden()
+        assert len(received)==3 and not issues,issues
+    finally:
+        context.close()
 
 
 def desktop_tool_flows(browser, assets, origin):

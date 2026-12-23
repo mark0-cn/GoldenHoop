@@ -297,3 +297,62 @@ fn a_sub_gib_disk_uses_the_same_reservation_before_and_after_cdi_padding() {
         );
     }
 }
+
+#[tokio::test]
+async fn cancel_before_allocation_is_fenced_and_replayable() {
+    let (_d, r, mut j) = setup();
+    j.view.phase = Step::Queued;
+    j.target_uid = None;
+    j.pod_uid = None;
+    let id = j.view.id;
+    let project = j.view.project;
+    r.commit_job(&j).unwrap();
+    assert!(r.cancel_copy(Uuid::new_v4(), id, project, 0).await.is_err());
+    assert!(r.cancel_copy(j.actor, id, project, 1).await.is_err());
+    assert!(r.cancel_copy(j.actor, id, Uuid::new_v4(), 0).await.is_err());
+    assert_eq!(r.job(id).unwrap().view.phase, Step::Queued);
+    assert_eq!(
+        r.cancel_copy(j.actor, id, project, 0)
+            .await
+            .unwrap()
+            .task_state(),
+        "cancelling"
+    );
+    assert!(r.check_disk_idle(project).is_err());
+    r.reconcile_copy(id).await.unwrap();
+    assert_eq!(
+        r.cancel_copy(j.actor, id, project, 0)
+            .await
+            .unwrap()
+            .task_state(),
+        "cancelled"
+    );
+    assert!(r.check_disk_idle(project).is_ok());
+    assert_eq!(r.copy_reservations().unwrap(), 0);
+    assert_eq!(r.disk_usage().unwrap()["global"]["working_disks"], 0);
+    assert!(r.restart_failed(j.actor, id).is_err());
+    assert!(r.retry_copy(j.actor, id).is_err());
+    assert_eq!(r.record(j.view.image).unwrap().pv_uid, Some(j.source_uid));
+}
+
+#[tokio::test]
+async fn cancelling_copy_never_removes_published_data_or_source() {
+    let (_d, r, mut j) = setup();
+    let v = &mut j.view;
+    v.started_at = Some(Utc::now());
+    let (id, project) = (v.id, v.project);
+    for phase in [Step::Verifying, Step::Ready, Step::Deleting, Step::Cleaning] {
+        j.view.phase = phase;
+        r.commit_job(&j).unwrap();
+        assert!(r.cancel_copy(j.actor, id, project, 0).await.is_err());
+        assert_eq!(r.job(id).unwrap().view.phase, phase);
+    }
+    j.view.phase = Step::Copying;
+    r.commit_job(&j).unwrap();
+    r.cancel_copy(j.actor, id, project, 0).await.unwrap();
+    let mut cancelled = r.job(id).unwrap();
+    assert!(cancelled.view.cancelling());
+    cancelled.target_uid = Some(cancelled.source_uid);
+    assert!(r.finish_cancel(&mut cancelled).await.is_err());
+    assert!(r.check_disk_idle(project).is_err());
+}

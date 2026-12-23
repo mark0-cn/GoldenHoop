@@ -86,6 +86,7 @@ impl Registry {
                 job.view.completed_at = Some(Utc::now());
                 self.commit_job(&job)?;
             }
+            Step::Cancelling => self.finish_cancel(&mut job).await?,
             Step::Cleaning | Step::Deleting => {
                 let deleting = job.view.phase == Step::Deleting;
                 if !deleting {

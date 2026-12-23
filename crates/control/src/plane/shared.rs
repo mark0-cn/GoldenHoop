@@ -327,7 +327,13 @@ impl Unified {
                     "v1",
                     "sandboxes",
                     _,
-                    "binding" | "lifecycle" | "variables" | "versions" | "clone" | "source"
+                    "binding"
+                        | "lifecycle"
+                        | "renew"
+                        | "variables"
+                        | "versions"
+                        | "clone"
+                        | "source"
                 ]
                 | ["v1", "sandboxes", _, "versions", _]
         );
@@ -1185,6 +1191,25 @@ mod tests {
         );
         let owner: Uuid = serde_json::from_value(id.clone()).unwrap();
         let other: Uuid = serde_json::from_value(other["user"]["id"].clone()).unwrap();
+        let (state, inventory) = call(
+            api,
+            admin,
+            Method::GET,
+            "/v1/sandbox-inventory?view=current",
+            Value::Null,
+        )
+        .await;
+        assert_eq!(state, StatusCode::OK);
+        let member = inventory["current"]["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["binding"]["id"] == pid)
+            .unwrap();
+        assert_eq!(member["label"], email);
+        assert_eq!(member["owner"], id);
+        assert!(member.get("settings").is_none() && member.get("variables").is_none());
+        check_direct_sharing(api, store, admin, token, owner, viewer).await;
         disk_recipient_test(store, owner, other, token, viewer).await;
         let extra = Uuid::new_v4();
         let sha = "1".repeat(64);
@@ -1452,8 +1477,13 @@ mod tests {
             );
             r.metadata.remove(qemu::WINDOWS_LAYER);
         }
+        let scope = goldenhoop_store::capacity::Scope {
+            owner,
+            project,
+            template: env.clone(),
+        };
         let sid = store
-            .admit_sandbox(&profile, &r, &key)
+            .admit_scoped(&profile, &r, &key, Some(&scope))
             .await
             .unwrap()
             .0
@@ -1461,6 +1491,69 @@ mod tests {
             .id;
         sqlx::query("UPDATE workspaces SET sandbox=$1 WHERE id=$2")
             .bind(sid.to_string())
+            .bind(project.to_string())
+            .execute(&db)
+            .await
+            .unwrap();
+        let mut vm = store.sandbox(sid).await.unwrap().sandbox;
+        let previous = vm.expires_at;
+        vm.state = SandboxState::Running;
+        let active = json!({"id":project,"owner":owner,"generation":1,"sandbox":sid,"ready":true,"settings":{"environment":env}});
+        sqlx::query("UPDATE workspaces SET record=$1 WHERE id=$2")
+            .bind(active.to_string())
+            .bind(project.to_string())
+            .execute(&db)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE sandboxes SET state='running',payload=$1 WHERE id=$2")
+            .bind(serde_json::to_string(&vm).unwrap())
+            .bind(sid.to_string())
+            .execute(&db)
+            .await
+            .unwrap();
+        assert!(
+            store
+                .renew_vm(&scope, sid, 2, previous, 900, 86400)
+                .await
+                .is_err()
+        );
+        assert!(
+            store
+                .renew_vm(&scope, sid, 1, previous, 900, 30)
+                .await
+                .is_err()
+        );
+        let next = store
+            .renew_vm(&scope, sid, 1, previous, 900, 86400)
+            .await
+            .unwrap();
+        assert_eq!(next, previous + chrono::Duration::minutes(15));
+        assert_eq!(
+            store
+                .renew_vm(&scope, sid, 1, previous, 900, 86400)
+                .await
+                .unwrap(),
+            next
+        );
+        assert!(
+            store
+                .renew_vm(&scope, sid, 1, previous, 1200, 86400)
+                .await
+                .is_err()
+        );
+        assert_eq!(store.sandbox(sid).await.unwrap().sandbox.expires_at, next);
+        let times: String =
+            sqlx::query_scalar("SELECT record::jsonb->>'expires_at' FROM workspaces WHERE id=$1")
+                .bind(project.to_string())
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(
+            times.parse::<chrono::DateTime<chrono::Utc>>().unwrap(),
+            next
+        );
+        sqlx::query("UPDATE workspaces SET record=$1 WHERE id=$2")
+            .bind(record.to_string())
             .bind(project.to_string())
             .execute(&db)
             .await
@@ -1505,8 +1598,7 @@ mod tests {
             .insert(qemu::ADMIN_TRIAL.into(), logical.to_string());
         let admission = format!("dev-{logical}-{lease}");
         let pool = store.development_catalog().unwrap();
-        let record =
-            json!({"id":logical,"lease":lease,"settings":{"environment":env,"temporary":true}});
+        let record = json!({"id":logical,"owner":store.installation_id(),"lease":lease,"version":0,"ready":false,"settings":{"name":"review","environment":env,"temporary":true}});
         sqlx::query("INSERT INTO workspaces(id,owner,name,record) VALUES($1,$2,'review',$3)")
             .bind(logical.to_string())
             .bind(Uuid::new_v4().to_string())
@@ -2104,6 +2196,59 @@ mod tests {
         // Both private disk cases admit pending sandbox records in this
         // disposable database, after the empty and restored quota assertions.
         account_isolation(&api, &admin, &store).await;
+        let order = Uuid::new_v4();
+        let unstarted = Uuid::new_v4();
+        let image = Uuid::new_v4();
+        let actor = store.installation_id();
+        let rec = json!({"id":unstarted,"owner":actor,"generation":0,"version":0,"settings":{"machine":true,"environment":qemu::environment(image)}});
+        let order_key = format!("disk-{order}");
+        let fp = "f".repeat(64);
+        store
+            .claim_workspace(
+                actor,
+                unstarted,
+                "cancel-placeholder",
+                &rec.to_string(),
+                &order_key,
+                &fp,
+            )
+            .await
+            .unwrap();
+        assert!(
+            kube.release_cancelled_disk(actor, order, unstarted, Uuid::new_v4())
+                .await
+                .is_err()
+        );
+        assert!(
+            kube.release_cancelled_disk(actor, order, Uuid::new_v4(), image)
+                .await
+                .is_err()
+        );
+        for _ in 0..2 {
+            kube.release_cancelled_disk(actor, order, unstarted, image)
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            store
+                .claim_workspace(
+                    actor,
+                    Uuid::new_v4(),
+                    "cancel-placeholder",
+                    &rec.to_string(),
+                    &order_key,
+                    &fp
+                )
+                .await
+                .unwrap(),
+            unstarted
+        );
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM workspaces WHERE id=$1")
+            .bind(unstarted.to_string())
+            .fetch_one(&store.development_catalog().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(count, 0);
         test_resource_policy(&api, &store, &admin, &key.token).await;
         store.close().await;
         node.close().await;

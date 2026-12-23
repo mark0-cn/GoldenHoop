@@ -279,8 +279,19 @@ export async function runIndex(ctx,api){
       r.counts.failed?["有失败","bad"]:r.counts.cancelled?["已取消",""]:r.counts.delivered?["已送达","good"]:["已通过","good"];
     progress.dataset.tone=tone;
     const action=pending&&can?"处理任务":"查看报告";
+    const state=r.counts.failed?button(label,detail,"badge "+tone):element("span",label,"badge "+tone);
+    let cell=state;
+    if(r.counts.failed){
+      const msg=(r.counts.failed>1?r.counts.failed+" 项失败，其中一项 · ":"")+(reason(r.failure_reason)||"点开报告查看失败的目标和执行结果。");
+      const tip=element("span",msg,"task-reason");
+      tip.id="reason-"+crypto.randomUUID();tip.setAttribute("role","tooltip");
+      state.setAttribute("aria-describedby",tip.id);
+      cell=group("failure-badge",state,tip);
+      state.onkeydown=e=>{if(e.key==="Escape")tip.hidden=true};
+      cell.onmouseenter=state.onfocus=()=>{tip.hidden=false};
+    }
     return [group("wb-title",button(r.name,detail,"wb-link"),element("small",modes[r.mode]+" · "+short(r.id))),
-      element("span",label,"badge "+tone),
+      cell,
       group("wb-title",group("run-progress",progress,element("span",progress.value+" / "+r.total)),element("small",summary(r.counts))),
       date(r.created_at),button(action,detail,pending&&can?"terminal-action":"")];
   }

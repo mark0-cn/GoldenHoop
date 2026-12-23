@@ -219,8 +219,14 @@ export function projectFlow(ctx){
           results.push(f);
           feedback.textContent="已校验 "+results.length+"/"+selected.length+" 个文件。";
         }
+        if(panels.current()!==owner||login.aborted)return;
         if(forward)return choose(space,results,false,null,run);
-        await finish("已保存并校验 "+(results.length===1?results[0].path:results.length+" 个文件"),space,"files");
+        // Closing the picker must not tear down the active desktop or
+        // change the current project filter. Refresh only a visible file list.
+        views.delete(space+"-files");
+        await panels.close();
+        if(location.hash==="#files"&&space===api.space())await ctx.refresh();
+        notice("已保存并校验 "+(results.length===1?results[0].path:results.length+" 个文件")+" · "+title(space));
       }finally{doing=false;update()}
     }
     const body=form([dest,bar,area,feedback,commands],"发送文件",submitSelection);
@@ -384,7 +390,17 @@ export function projectFlow(ctx){
     const {storageView}=await import("./storage.js");return storageView(ctx,api);
   }
   async function tests(){
-    const {runIndex}=await import("./testing.js");return runIndex(ctx,api);
+    const {runIndex}=await import("./testing.js");
+    const rows=await runIndex(ctx,api);
+    if(ctx.access?.personal&&ctx.health?.qemu===1){
+      const {loadTasks,taskList}=await import("./disks.js");
+      const jobs=await loadTasks(ctx);
+      const pending=jobs.filter(t=>!["ready","cancelled"].includes(t.phase));
+      if(pending.length)rows.unshift(taskList(ctx,pending,"jobs"));
+      const done=jobs.filter(t=>["ready","cancelled"].includes(t.phase));
+      if(done.length)rows.push(disclosure("系统盘历史 · "+done.length,taskList(ctx,done,"jobs")));
+    }
+    return rows;
   }
   async function upload(id,file,path,progress){
     check(file.size<=home.max_file_bytes,"文件超过当前项目上限 "+formatSize(home.max_file_bytes)+"。");
@@ -410,7 +426,7 @@ export function projectFlow(ctx){
     return result;
   }
   async function download(file){
-    const res=await request("v1/workflow/"+uuid(file.space)+"/files/"+uuid(file.id),{stream:true,signal:AbortSignal.timeout(480000)});
+    const res=await request("v1/workflow/"+uuid(file.space)+(file.shared?"/shares/":"/files/")+uuid(file.id),{stream:true,signal:AbortSignal.timeout(480000)});
     const blob=await res.blob();
     check(blob.size===file.size&&await fileHash(await blob.arrayBuffer())===file.sha256,"下载校验失败。");
     downloadBlob(blob,leaf(file.path));notice("校验通过，已开始下载。");

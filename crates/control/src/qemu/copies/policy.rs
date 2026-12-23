@@ -24,7 +24,7 @@ impl Use {
             .saturating_add(crate::qemu::capacity::provisioned_bytes(v.bytes) / MIB);
         self.copies += u64::from(matches!(
             v.phase,
-            Step::Allocating | Step::Copying | Step::Verifying
+            Step::Allocating | Step::Copying | Step::Verifying | Step::Cancelling
         ));
         self.queued += u64::from(v.phase == Step::Queued);
     }
@@ -83,7 +83,7 @@ impl Registry {
     pub(super) fn still_retained(&self, j: &Job) -> Result<bool> {
         Ok(match j.view.phase {
             Step::Ready => self.current_result(&j.view),
-            Step::Failed | Step::Deleted => false,
+            Step::Failed | Step::Deleted | Step::Cancelled => false,
             _ => true,
         })
     }
@@ -349,6 +349,7 @@ impl Registry {
                 | Step::Copying
                 | Step::Verifying
                 | Step::Cleaning
+                | Step::Cancelling
                 | Step::Deleting
         ) {
             return Err(missing());

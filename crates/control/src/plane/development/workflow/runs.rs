@@ -463,7 +463,8 @@ impl Context<'_> {
                 "created_at":r.try_get::<i64,_>("created")?,"plan":spec}))
         }
         let rows=sqlx::query("SELECT r.id,r.actor,r.created,r.plan,r.previous,r.spec::jsonb->'plan'->>'name' AS name,
-              r.spec::jsonb->'plan'->>'mode' AS mode,s.state,count(*) AS amount FROM flow_runs r JOIN flow_steps s ON s.run=r.id
+              r.spec::jsonb->'plan'->>'mode' AS mode,s.state,count(*) AS amount,
+              min(nullif(left(s.record::jsonb->>'reason',512),'')) FILTER (WHERE s.state='failed') AS failure FROM flow_runs r JOIN flow_steps s ON s.run=r.id
               WHERE r.space=$1 GROUP BY r.id,s.state ORDER BY r.created DESC,r.id,s.state")
             .bind(self.space.to_string()).fetch_all(self.db()).await?;
         let mut jobs: Vec<Value> = vec![];
@@ -479,6 +480,9 @@ impl Context<'_> {
             let n: i64 = r.try_get("amount")?;
             let item = jobs.last_mut().ok_or_else(internal)?;
             item["counts"][&s] = json!(n);
+            if s == "failed" {
+                item["failure_reason"] = json!(r.try_get::<Option<String>, _>("failure")?);
+            }
             item["total"] = json!(item["total"].as_i64().unwrap_or(0) + n);
             if !matches!(s.as_str(), "passed" | "failed" | "cancelled" | "delivered") {
                 item["terminal"] = json!(false)

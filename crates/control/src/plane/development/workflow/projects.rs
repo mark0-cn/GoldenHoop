@@ -68,6 +68,7 @@ impl Context<'_> {
             json!({"actor":self.actor,"personal":self.actor,"spaces":spaces,"links":links,
            "chunk_bytes":CHUNK_BYTES,"bound":self.bound(),"write":self.rights(true,false).is_ok(),
            "execute":self.rights(true,true).is_ok(),"max_file_bytes":self.max_file().await?,
+           "file_sharing":self.share_identity(),
            "desktop_files":self.hub.qemu.as_ref().is_some_and(|q|q.upload_limit()>0)}),
         )
     }

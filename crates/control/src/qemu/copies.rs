@@ -9,6 +9,7 @@ use super::{
 };
 use chrono::{DateTime, Utc};
 use std::fs;
+mod cancel;
 mod history;
 mod job;
 mod policy;
@@ -58,6 +59,8 @@ enum Step {
     Verifying,
     Ready,
     Cleaning,
+    Cancelling,
+    Cancelled,
     Failed,
     Deleting,
     Deleted,
@@ -115,11 +118,17 @@ pub struct CopyView {
 }
 impl CopyView {
     fn active(&self) -> bool {
-        !matches!(self.phase, Step::Ready | Step::Failed | Step::Deleted)
+        !matches!(
+            self.phase,
+            Step::Ready | Step::Failed | Step::Deleted | Step::Cancelled
+        )
     }
     pub fn cleanup_waiting(&self) -> bool {
         self.phase == Step::Attention
-            && matches!(self.retry_from, Some(Step::Cleaning | Step::Deleting))
+            && matches!(
+                self.retry_from,
+                Some(Step::Cleaning | Step::Deleting | Step::Cancelling)
+            )
     }
     pub fn failed(&self) -> bool {
         self.phase == Step::Failed
@@ -272,6 +281,15 @@ impl Registry {
         v.retain(|j| j.phase != Step::Ready || self.current_result(j));
         v.sort_by_key(|j| std::cmp::Reverse(j.created_at));
         Ok(v)
+    }
+    /// An installation inventory can annotate the workspace without exposing copy sources.
+    pub fn pending_disk_projects(&self) -> Result<std::collections::BTreeSet<(Uuid, Uuid)>> {
+        Ok(self
+            .jobs()?
+            .into_iter()
+            .filter(|job| job.view.active())
+            .map(|job| (job.actor, job.view.project))
+            .collect())
     }
     pub(super) fn check_disk_idle(&self, project: Uuid) -> Result<()> {
         if self
@@ -449,7 +467,9 @@ impl Registry {
             if self.archive_closed(&job)? {
                 continue;
             }
-            if job.view.phase == Step::Failed || self.still_retained(&job)? {
+            if matches!(job.view.phase, Step::Failed | Step::Cancelled)
+                || self.still_retained(&job)?
+            {
                 index.insert(job.view.id, job);
             }
         }

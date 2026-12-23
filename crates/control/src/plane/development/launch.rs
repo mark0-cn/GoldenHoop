@@ -419,6 +419,70 @@ impl Unified {
         Ok(b)
     }
 
+    // Only account identity, environment and lifecycle fields leave the
+    // server. A member's workspace settings may include private variables.
+    async fn member_inventory(&self, hub: &Hub) -> Result<Vec<Value>, Fault> {
+        if self.caller.is_some() || self.principal.is_some() {
+            return Err(Fault(FORBIDDEN, "Administrator required"));
+        }
+        let labels = accounts::recipients(self.store()?)
+            .await
+            .map_err(vm::fault)?
+            .into_iter()
+            .filter_map(|a| {
+                Some((
+                    a["id"].as_str()?.to_owned(),
+                    a["email"].as_str()?.to_owned(),
+                ))
+            })
+            .collect::<BTreeMap<_, _>>();
+        let raw:Vec<(String,String,String)>=sqlx::query_as("SELECT w.owner,w.id,w.record FROM workspaces w
+            LEFT JOIN sandboxes b ON b.id=w.sandbox
+            WHERE w.owner<>$1 AND NOT (coalesce(b.cleanup,'')='complete' AND w.record::jsonb#>>'{settings,temporary}'='true')")
+            .bind(self.id.to_string()).fetch_all(&hub.db).await?;
+        let pending = hub
+            .qemu
+            .as_ref()
+            .map(|q| q.pending_disk_projects())
+            .transpose()
+            .map_err(vm::fault)?
+            .unwrap_or_default();
+        let mut rows = vec![];
+        for (owner, id, value) in raw {
+            let w: Workspace = serde_json::from_str(&value).map_err(|_| internal())?;
+            if w.id.to_string() != id || w.owner.to_string() != owner {
+                return Err(internal());
+            }
+            let mut binding = w.binding(if w.sandbox.is_some() {
+                "unavailable"
+            } else {
+                "stopped"
+            });
+            binding.startup_execution = None;
+            let mut machine = None;
+            if w.settings.vm()
+                && let Some(vm) = &hub.qemu
+            {
+                if w.settings.memory
+                    && w.sandbox.is_none()
+                    && vm.suspended(w.id, w.owner).map_err(vm::fault)?
+                {
+                    binding.state = "hibernated".into();
+                }
+                if let Ok(image) = vm.version_info(&w.settings.environment) {
+                    machine = Some(
+                        json!({"title":image.spec.name,"os":image.spec.os,"image_version":image.image_version,
+                         "project_mib":w.settings.project_mib,"managed":image.spec.managed}),
+                    );
+                }
+            }
+            let preparing = pending.contains(&(w.owner, w.id));
+            rows.push(json!({"owner":owner,"label":labels.get(&owner),"binding":binding,"vm":machine,
+                "network":w.settings.network,"preparing":preparing,"ready":w.ready,"expires_at":w.expires_at}));
+        }
+        Ok(rows)
+    }
+
     async fn current_binding(&self, w: &Workspace) -> Result<SandboxBinding, Fault> {
         let Some(sid) = w.sandbox else {
             return Ok(w.binding("stopped"));
@@ -459,6 +523,7 @@ impl Unified {
                 "stopped"
             });
             result.sandbox_id = None;
+            result.desktop_workspace_id = None;
             return Ok(result);
         }
         let current = raw["state"].as_str().ok_or_else(internal)?;
@@ -822,13 +887,15 @@ impl Unified {
                 .map_err(|_| internal())?;
                 let left = projects.left(&b, owner, "");
                 let legacy = goldenhoop_store::WORKSPACE_ARCHIVE_BUDGET as u64;
-                let mut view = json!({"items":items,"archive_bytes":used,"max_archive_bytes":MAX_ARCHIVE,"history":limit(&c,Metric::Versions,3),
+                let mut view = json!({"items":items,"server_now":chrono::Utc::now(),"archive_bytes":used,"max_archive_bytes":MAX_ARCHIVE,"history":limit(&c,Metric::Versions,3),
                     "archive_remaining_bytes":left.get(&Metric::ArchiveMib).map(|v|v*MIB),
                     "archive_limit_bytes":limit(&c,Metric::ArchiveMib,legacy/MIB)*MIB});
                 if current_only {
                     let (boxes, desktops) =
                         store.current_workbench().await.map_err(|_| internal())?;
-                    view["current"] = json!({"sandboxes":boxes,"desktops":desktops});
+                    let members = self.member_inventory(hub).await?;
+                    view["current"] =
+                        json!({"sandboxes":boxes,"desktops":desktops,"members":members});
                 }
                 Ok(Json(view).into_response())
             }
@@ -860,6 +927,66 @@ impl Unified {
                 let _ = hub.change_variables(&mut w, update).await?;
                 Ok(Json(json!({"id":id,"settings_revision":w.settings_revision,"variables":w.settings.variables,
                     "connections":w.settings.connections,"generation":target.generation,"sandbox_id":target.sandbox_id})).into_response())
+            }
+            (&Method::POST, ["v1", "sandboxes", id, "renew"]) => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Renewal {
+                    sandbox_id: Uuid,
+                    generation: u64,
+                    expires_at: chrono::DateTime<chrono::Utc>,
+                    seconds: u64,
+                }
+                self.dev_permit(true, Network::Offline)?;
+                if req.uri().query().is_some() || self.caller.is_some() && self.principal.is_none()
+                {
+                    return Err(Fault(FORBIDDEN, "Use your own browser account for renewal"));
+                }
+                let project = Uuid::parse_str(id).map_err(|_| invalid())?;
+                let data: Renewal = presets::json_body(req, 1024).await?;
+                let _guard = hub
+                    .workspace_lock(project)?
+                    .try_lock_owned()
+                    .map_err(|_| Fault::conflict("Sandbox busy"))?;
+                let w = hub.read(owner, project).await?;
+                self.dev_permit(true, w.settings.network)?;
+                if w.sandbox != Some(data.sandbox_id)
+                    || w.generation != data.generation
+                    || !w.settings.vm()
+                    || !w.ready
+                {
+                    return Err(Fault::conflict("Running desktop or deadline changed"));
+                }
+                let image = self.workspace_image(hub, &w.settings).await?;
+                let store = self.store()?;
+                let runtime = store
+                    .runtime_profiles()
+                    .await
+                    .map_err(|_| internal())?
+                    .into_iter()
+                    .find(|p| p.id == image.profile() && p.availability == Availability::Available)
+                    .ok_or(Fault(UNAVAILABLE, "Runtime is not ready"))?;
+                let expires = store
+                    .renew_vm(
+                        &w.charge_scope(),
+                        data.sandbox_id,
+                        w.generation,
+                        data.expires_at,
+                        data.seconds,
+                        runtime.max_ttl_seconds,
+                    )
+                    .await
+                    .map_err(|e| match e.code {
+                        goldenhoop_protocol::ErrorCode::Conflict => {
+                            Fault::conflict("Running desktop or deadline changed")
+                        }
+                        goldenhoop_protocol::ErrorCode::QuotaExceeded => Fault(
+                            StatusCode::TOO_MANY_REQUESTS,
+                            "Maximum run lifetime reached",
+                        ),
+                        _ => vm::fault(e),
+                    })?;
+                Ok(Json(json!({"id":w.id,"generation":w.generation,"sandbox_id":w.sandbox,"expires_at":expires})).into_response())
             }
             (&Method::POST, ["v1", "sandboxes", id, "lifecycle"]) => {
                 let id = Uuid::parse_str(id).map_err(|_| invalid())?;

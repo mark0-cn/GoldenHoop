@@ -26,6 +26,13 @@ struct Input {
     allow_hosts: std::collections::BTreeSet<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Cancel {
+    project: Uuid,
+    retries: u32,
+}
+
 impl Unified {
     pub(super) async fn disk_route(
         &self,
@@ -56,9 +63,9 @@ impl Unified {
             );
         }
         self.dev_permit(true, Network::Offline)?;
-        let (raw, retry) = match rest {
-            [raw] => (raw, false),
-            [raw, "retry"] if req.method() == Method::POST => (raw, true),
+        let raw = match rest {
+            [raw, "retry" | "cancel"] if req.method() == Method::POST => raw,
+            [raw] => raw,
             _ => return Err(invalid()),
         };
         let id: Uuid = raw.parse().map_err(|_| invalid())?;
@@ -81,8 +88,13 @@ impl Unified {
         };
         let store = self.store()?;
         store.append_audit(&audit).await.map_err(vm::fault)?;
+        let cancelling = matches!(rest, [_, "cancel"]);
         let result = match *req.method() {
-            Method::POST if retry => self
+            Method::POST if cancelling => self
+                .cancel_disk(hub, registry, owner, id, req)
+                .await
+                .map(|v| (StatusCode::ACCEPTED, Json(v)).into_response()),
+            Method::POST if matches!(rest, [_, "retry"]) => self
                 .resume_disk(hub, registry, owner, id)
                 .await
                 .map(|v| (StatusCode::ACCEPTED, Json(v)).into_response()),
@@ -99,7 +111,7 @@ impl Unified {
             _ => Err(invalid()),
         };
         let result = match result {
-            Ok(r) => registry
+            Ok(r) if !cancelling => registry
                 .enqueue_disk(id)
                 .await
                 .map(|_| r)
@@ -119,6 +131,29 @@ impl Unified {
             .await
             .map_err(vm::fault)?;
         result
+    }
+
+    async fn cancel_disk(
+        &self,
+        hub: &Hub,
+        registry: &Registry,
+        owner: Uuid,
+        id: Uuid,
+        req: Request<Body>,
+    ) -> Result<CopyView, Fault> {
+        let expected: Cancel = presets::json_body(req, 512).await?;
+        let task = registry
+            .task(owner, id)
+            .map_err(vm::fault)?
+            .ok_or_else(missing)?;
+        if task.project != expected.project || task.retries != expected.retries {
+            return Err(Fault::conflict("Disk attempt changed"));
+        }
+        let _guard = hub.workspace_lock(task.project)?.lock_owned().await;
+        registry
+            .cancel_copy(owner, id, expected.project, expected.retries)
+            .await
+            .map_err(vm::fault)
     }
 
     async fn queue_disk(
@@ -328,6 +363,11 @@ impl Unified {
             .map_err(vm::fault)?
             .ok_or_else(missing)?;
         let _guard = hub.workspace_lock(task.project)?.lock_owned().await;
+        // Resuming cancellation can only finish cleanup. It must still
+        // work if the original template has since been unassigned.
+        if task.cancelling() {
+            return registry.retry_copy(owner, id).map_err(vm::fault);
+        }
         let image = registry
             .version_info(&qemu::environment(task.image))
             .map_err(vm::fault)?;

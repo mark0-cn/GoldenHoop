@@ -191,16 +191,24 @@ export function mountTools(host,before,client,active,storage=null){
   function render(){
     const view=info.view;
     upload.hidden=!info.windows||!info.upload_limit;
-    points.hidden=info.can_snapshot===false;
+    const reasons={
+      project_disk:"你有快照权限。当前桌面挂载了独立项目盘，原生快照无法同时回滚两块盘。需要运行中打快照，请新建桌面，选择「删除临时数据」。",
+      working_disk:"你有快照权限。当前是独立工作盘，请先停止并保留磁盘，再从沙箱设置中创建个人磁盘快照。",
+      retained:"你有快照权限。当前桌面使用保留模式，请新建临时桌面使用原生快照。",
+      permission:"此镜像尚未授予你快照权限，请联系管理员。",
+      disabled:"当前节点未启用原生快照。"
+    };
+    points.hidden=false;
+    points.title=reasons[info.snapshot_reason]||"原生快照";
     form.hidden=!view.native;
     name.placeholder="例如，安装 Office 前";
     hint.textContent=info.can_snapshot?
       "保存当前磁盘、内存和设备状态，画面会短暂停顿。此实例到期或被删除后，快照也会删除。":
-      "仅支持已获快照权限的临时桌面。保留整机磁盘的桌面请先停止，再创建磁盘快照。";
+      reasons[info.snapshot_reason]||"当前环境不支持原生快照，请核实保存方式和镜像授权。";
     bar.firstChild.textContent="当前实例 · "+view.points.length+" 个快照";
     list.replaceChildren();
     if(!view.native){
-      list.append(node("p",info.can_snapshot?"当前磁盘或运行状态不支持原生快照，请稍后刷新。":"这台桌面无法创建原生快照。","gh-empty"));
+      if(info.can_snapshot)list.append(node("p","当前磁盘或运行状态不支持原生快照，请稍后刷新。","gh-empty"));
       return;
     }
     if(!view.points.length)list.append(node("p","还没有快照。可在安装软件或修改设置前创建一个。","gh-empty"));

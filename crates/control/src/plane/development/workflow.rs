@@ -18,6 +18,7 @@ use std::collections::BTreeSet;
 mod integration;
 mod large;
 mod library;
+mod shares;
 pub(in crate::plane) use integration::is_integration;
 mod projects;
 mod transfers;
@@ -308,6 +309,9 @@ impl<'a> Context<'a> {
             UploadStart { spec } => self.begin_upload(id, spec).await,
             UploadFinish { upload } => self.finish_upload(upload).await,
             FileDelete { file } => self.delete_file(file).await,
+            FileShare { files, recipient } => self.share_versions(id, files, recipient).await,
+            ShareRevoke { share } => self.revoke_version(share).await,
+            ShareSave { share, path } => self.save_version(id, share, path).await,
             FileMove { file, path } => self.move_file(file, path).await,
             ArtifactPublish {
                 file,
@@ -387,6 +391,16 @@ pub(in crate::plane) async fn handle(
     }
     let role = c.role().await?;
     match (req.method(), path) {
+        (&Method::GET, ["shares"]) if integration.is_none() => {
+            Ok(Json(c.shares(role).await?).into_response())
+        }
+        (&Method::GET, ["share-recipients"]) if integration.is_none() => {
+            c.write(role)?;
+            Ok(Json(c.share_recipients().await?).into_response())
+        }
+        (&Method::GET, ["shares", raw]) if integration.is_none() => {
+            c.shared_download(canonical(raw)?).await
+        }
         (&Method::POST, ["copies"]) if integration.is_none() => {
             c.write(role)?;
             let _slot = engine.inbound.try_acquire().map_err(|_| busy())?;

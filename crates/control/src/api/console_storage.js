@@ -54,10 +54,79 @@ async function history(ctx,api,id){
   ctx.openPanel("使用记录 · "+api.title(id),table(["时间","操作","操作人","结果"],items.map(i=>[
     date(i.at),verbs[i.action]||i.action,i.actor===api.home.actor?"我":short(i.actor),status[i.detail]||i.detail||"—"])));
 }
+async function sharePicker(ctx,api,space,files){
+  const active=ctx.panels.guard();
+  const list=await ctx.request("v1/workflow/"+ctx.uuid(space)+"/share-recipients");
+  if(!active())return;
+  const members=list.items.sort((a,b)=>a.label.localeCompare(b.label));
+  if(!members.length)return ctx.openPanel("共享文件",element("p","没有其他已激活的账号。"));
+  const recipient=select("共享给",[["","请选择同事"],...members.map(m=>[m.id,m.label])]);
+  const filter=finder("筛选同事","按邮箱筛选");
+  filter.label.hidden=members.length<7;
+  filter.input.oninput=()=>{
+    const term=filter.input.value.trim().toLowerCase();
+    for(const opt of recipient.input.options)opt.hidden=!!opt.value&&!opt.text.toLowerCase().includes(term);
+    if(recipient.input.selectedOptions[0]?.hidden)recipient.input.value="";
+  };
+  filter.input.onkeydown=e=>{if(e.key==="Enter")e.preventDefault()};
+  const picked=group("flow-items",...files.map(f=>group("row",element("strong",f.path),element("small",f.version+" · "+formatSize(f.size)))));
+  const hint=element("p","对方将在「我的文件」收到这次选中的版本，可下载或另存。你可以随时撤销共享，已下载或另存的副本仍会保留。","flow-info");
+  let next="",key;
+  const form=ctx.form([picked,filter.label,recipient.label,hint],"确认共享",async()=>{
+    const to=ctx.uuid(recipient.input.value);
+    if(to!==next){key=ctx.key();next=to}
+    const result=await api.call(space,"file_share",{recipient:to,files:files.map(f=>f.id)},key);
+    ctx.check(result.recipient===to&&result.shares?.length===files.length,"请刷新核对共享结果。");
+    await ctx.panels.close();await ctx.refresh();ctx.notice("已共享 "+files.length+" 个文件版本，可在「我共享的」中撤销。");
+  });
+  ctx.openPanel("共享文件",form);
+}
+
+function sharedTable(ctx,api,space,items,sent){
+  const {button,panels,openPanel,check,refresh,notice}=ctx;
+  const rows=items.map(f=>{
+    const actions=group("actions");
+    if(sent)actions.append(button("撤销共享",async()=>{
+      if(!await ctx.confirmAction("将从 "+f.peer+" 的「我的文件」中移除「"+f.path+"」。已下载和另存的副本会保留。","撤销共享"))return;
+      const receipt=await api.call(space,"share_revoke",{share:f.id});
+      check(receipt.revoked===f.id,"请刷新核对撤销结果。");
+      await refresh();notice("已撤销共享。");
+    },"danger"));
+    else{
+      actions.append(button("下载",()=>api.download({...f,space,shared:true})));
+      if(api.allowed(space))actions.append(button("另存到我的文件",()=>{
+        const path=field("文件名",f.path);
+        const key=ctx.key();
+        openPanel("另存为独立副本",ctx.form([path,element("small","保存后占用你的项目空间。即使分享人撤销，副本也会保留。")],"另存",async()=>{
+          const result=await api.call(space,"share_save",{share:f.id,path:path.input.value.trim()},key);
+          check(result.space===space&&result.sha256===f.sha256,"未能核对另存结果。");
+          api.viewState("files").tab="all";api.viewState("files").query="";api.folder="";
+          await panels.close();await refresh();notice("已另存 "+result.path);
+        }));
+      }));
+    }
+    return [group("wb-title",element("strong",f.path),element("small",f.version+" · "+formatSize(f.size))),f.peer,date(f.created),actions];
+  });
+  return table(["文件 / 版本",sent?"共享给":"分享人","共享时间","操作"],rows,"没有匹配的共享文件。");
+}
+
 export async function storageView(ctx,api){
   const {button,form,check,panels,openPanel,notice,confirmAction}=ctx;
   const id=api.space(),writable=api.allowed(id),mine=api.project.role==="owner";
-  const [data,inventory]=await Promise.all([api.list(id),ctx.inventory()]);
+  // Stored versions outlive the machine they came from. A stale viewer
+  // or transient runtime failure must not take the file browser down.
+  let unavailable=false;
+  const optionalRuntime=async(operation,fallback)=>{
+    try{return await operation}
+    catch(e){
+      if(ctx.login.aborted||e.status===401)throw e;
+      unavailable=true;
+      return fallback;
+    }
+  };
+  const sharing=!!api.home.file_sharing&&mine&&!api.home.bound;
+  const [data,inventory,shares]=await Promise.all([api.list(id),optionalRuntime(ctx.inventory(),{rows:[]}),
+    sharing?ctx.request("v1/workflow/"+ctx.uuid(id)+"/shares").catch(e=>{if(ctx.login.aborted||e.status===401)throw e;return null}):null]);
   const active=api.filter(inventory.rows).filter(r=>r.box&&r.state==="running"&&!r.unassigned&&(!r.viewer||r.work?.vm?.desktop_tools));
   const actions=group("actions");
   const head=group("section-title flow-head",group("wb-title",element("h2","项目文件"),element("small",
@@ -85,7 +154,9 @@ export async function storageView(ctx,api){
   const box=group("flow-storage",input);
   const view=api.viewState("files");
   const search=finder("搜索项目文件","文件名、版本、提交号",view.query);
-  const strip=filters(ctx,"文件分类",[["all","全部文件"],["build","构建制品"],["result","测试结果"]],view.tab,
+  const strip=filters(ctx,"文件分类",[["all","全部文件"],["build","构建制品"],["result","测试结果"],
+    ...(sharing&&api.project.personal?[["received","收到的共享",shares?.received.length]]:[]),
+    ...(sharing?[["sent","我共享的",shares?.sent.length]]:[])],view.tab,
     value=>{view.tab=value;api.folder="";render()});
   function resetFilter(){view.tab="all";view.query=search.input.value="";strip.apply("all")}
   const crumbs=group("flow-path");
@@ -160,6 +231,7 @@ export async function storageView(ctx,api){
     const targets=api.writable().filter(([space])=>space!==id);
     batch.replaceChildren(element("strong","已选 "+selected.size+" 个文件"),button("发送到沙箱",()=>api.choose(id,[...selected.values()])),
       button("创建测试任务",()=>api.choose(id,[...selected.values()],true),"primary"),
+      ...(sharing&&writable&&[...selected.values()].every(f=>f.kind!=="folder")?[button("共享",()=>sharePicker(ctx,api,id,[...selected.values()]))]:[]),
       button("移动",()=>place(null)),button("复制到项目",()=>place(targets)),button("下载",async()=>{for(const f of selected.values())await api.download(f)}),
       button("删除",async()=>{
         if(!await confirmAction("将删除已选择的 "+selected.size+" 个文件版本。已送达沙箱的副本不受影响。","删除所选"))return;
@@ -204,6 +276,14 @@ export async function storageView(ctx,api){
     }
     view.query=search.input.value;
     const text=view.query.trim().toLowerCase();
+    const shared=sharing&&["sent","received"].includes(tab);
+    if(writable)drop.hidden=shared;
+    if(shared){
+      selected.clear();selectedFiles();
+      const items=shares?.[tab].filter(f=>[f.path,f.version,f.peer].join(" ").toLowerCase().includes(text));
+      area.replaceChildren(items?sharedTable(ctx,api,id,items,tab==="sent"):group("flow-note","暂时无法读取共享列表。",button("重试",()=>ctx.refresh())));
+      return;
+    }
     const files=[],dirs=new Map();
     for(const f of data.items){
       if(text&&!([f.path,f.version,f.commit].join(" ").toLowerCase().includes(text)))continue;
@@ -227,6 +307,7 @@ export async function storageView(ctx,api){
       const caption=group("wb-title",label,element("small",[kinds[f.kind],f.kind==="build"?f.version:null,f.commit, f.run?"任务 "+short(f.run):null].filter(Boolean).join(" · ")));
       if(!folder){
         if(writable&&api.home.execute)tools.append(button("发送到沙箱",()=>api.choose(id,[f]),"wb-link"),button("测试",()=>api.choose(id,[f],true),"wb-link"));
+        if(sharing&&writable)tools.append(button("共享",()=>sharePicker(ctx,api,id,[f]),"wb-link"));
         tools.append(button("下载",()=>api.download(f)));
       }
       if(f.id){
@@ -263,9 +344,10 @@ export async function storageView(ctx,api){
   }
   let retained;
   if(ctx.access?.personal){
-    const items=await Promise.all(active.map(r=>ctx.optional(ctx.collection("v1/artifacts?sandbox_id="+ctx.uuid(r.box.id)))));
+    const items=await Promise.all(active.map(r=>optionalRuntime(ctx.optional(ctx.collection("v1/artifacts?sandbox_id="+ctx.uuid(r.box.id))),[])));
     retained=items.flatMap(x=>x||[]);
-  }else retained=await ctx.optional(ctx.collection("v1/artifacts"));
+  }else retained=await optionalRuntime(ctx.optional(ctx.collection("v1/artifacts")),[]);
+  if(unavailable)out.push(group("flow-note",element("small","部分沙箱状态暂不可用，项目文件仍可访问。"),button("重新检查沙箱",()=>ctx.refresh())));
   const available=(retained||[]).filter(f=>f.state==="available");
   if(available.length){
     const legacy=element("details",null,"flow-attachments");

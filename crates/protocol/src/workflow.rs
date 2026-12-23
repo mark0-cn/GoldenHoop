@@ -2,6 +2,7 @@
 //! always refer to immutable bytes. A path is a presentation name, not a disk path.
 use crate::WorkspaceNetwork;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use uuid::Uuid;
 
 /// The web console and SDKs hash bounded chunks independently. Only missing
@@ -239,6 +240,17 @@ pub enum Command {
     },
     FileDelete {
         file: Uuid,
+    },
+    FileShare {
+        files: BTreeSet<Uuid>,
+        recipient: Uuid,
+    },
+    ShareRevoke {
+        share: Uuid,
+    },
+    ShareSave {
+        share: Uuid,
+        path: String,
     },
     StorageDistribute {
         plan: Plan,

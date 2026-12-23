@@ -26,7 +26,7 @@ export function workspaceUI(source){
   const {request,button,post,notice,panels,openPanel,login,check,confirmAction,until,operations,environmentNames,uuid}=ctx;
   let active=null,requested=null,filter="current",query="",generation=0;
   const templateFilter={query:"",kind:"all",family:""},starterFilter={query:"",kind:"dev",family:""};
-  let lastCatalog=null,catalogAt=0;
+  let lastCatalog=null,catalogAt=0,memberFilter="";
   const can=(permission)=>ctx.access?.administrator || ctx.access?.permissions?.includes(permission);
   const admin=()=>ctx.access?.administrator===true;
   const grant=()=>ctx.access?.personal||ctx.access?.global_access!==false;
@@ -61,7 +61,7 @@ export function workspaceUI(source){
     }
     return "base";
   }
-  async function inventory({history=false}={}){
+  async function inventory({history=false,includeMembers=false}={}){
     const personal=ctx.access?.personal;
     const global=grant()&&!personal;
     const current=ctx.health.shared_control&&ctx.health.current_inventory===1&&global&&admin()&&!history;
@@ -81,8 +81,11 @@ export function workspaceUI(source){
             const box=await optional(request("v1/sandboxes/"+uuid(b.sandbox_id)));
             if(box&&box.id===b.sandbox_id)boxes.push(box);
           }
-          if(b.desktop_workspace_id&&can("execute")){
-            const d=await optional(request("v1/workspaces/"+uuid(b.desktop_workspace_id)+"/desktop"));
+          if(b.desktop_workspace_id&&b.sandbox_id&&b.state==="running"&&can("execute")){
+            // A concurrent stop can invalidate the viewer between the two reads.
+            // Keep the workspace row and never attach a stale desktop.
+            const d=await optional(request("v1/workspaces/"+uuid(b.desktop_workspace_id)+"/desktop"))
+              .catch(e=>{if(e.status===409)return null;throw e});
             // The scoped endpoint returns a live WorkspaceDesktop, while
             // the administrator list returns lifecycle rows with a phase.
             // Never attach a stale or mismatched physical generation.
@@ -115,14 +118,28 @@ export function workspaceUI(source){
       if(b.desktop_workspace_id)accounts.add(b.desktop_workspace_id);
       const box=byId.get(b.sandbox_id);
       const desktop=attached.get(b.sandbox_id)||anchor.get(b.desktop_workspace_id);
-      const state=b.state==="unavailable"&&box?.cleanup==="complete"?"terminated":b.state;
+      const state=box?.cleanup==="complete"&&["unavailable","running"].includes(b.state)?"terminated":b.state;
       const w={...info,id:b.id,sandbox:b.sandbox_id,ready:state==="running"};
       const job=diskTasks.find(t=>t.project===b.id&&pendingCopy(t));
       const brokenDisk=b.generation===0&&b.persistence==="machine"&&diskTasks.some(t=>t.project===b.id&&t.phase==="failed");
       const name=info.vm?.title&&b.name==="qemu-"+(info.vm.version_id||"").replaceAll("-","")+"-"+short(b.id)?info.vm.title+" · "+short(b.id):b.name;
       rows.push({id:b.id,name,environment:b.environment,mode:b.persistence,job,brokenDisk,unassigned:info.vm?.can_use===false||b.persistence==="memory"&&info.vm?.restricted&&!info.vm.can_snapshot,
-        state,desktop,box,work:w,binding:b,graphical:b.desktop,vm:!!info.vm,viewer:info.vm?.managed===false,
+        state,desktop,box,work:w,binding:b,graphical:b.desktop,
+        clockOffset:logical.server_now?Date.parse(logical.server_now)-Date.now():0,vm:!!info.vm,viewer:info.vm?.managed===false,
         expires:box?.expires_at||info.expires_at,resources:box?.resources,network:info.settings.network});
+    }
+    if(current&&includeMembers)for(const info of logical.current.members||[]){
+      const b=info.binding;
+      const desktop=anchor.get(b.desktop_workspace_id)||attached.get(b.sandbox_id);
+      const box=byId.get(desktop?.sandbox_id||b.sandbox_id);
+      if(b.sandbox_id)represented.add(b.sandbox_id);
+      if(box)represented.add(box.id);
+      if(b.desktop_workspace_id)accounts.add(b.desktop_workspace_id);
+      const state=info.preparing||box?.state==="running"&&!info.ready?"preparing":desktop?cleanState(desktop):box?.state||b.state;
+      rows.push({id:b.id,binding:b,ownerId:info.owner,member:info.label||"账号 "+short(info.owner),name:b.name,
+        environment:b.environment,mode:b.persistence,state,desktop,box,graphical:b.desktop,
+        work:{vm:info.vm},vm:!!info.vm,viewer:info.vm?.managed===false,network:info.network,
+        resources:box?.resources,expires:box?.expires_at||info.expires_at});
     }
     for(const proj of projects||[]){
       const box=byId.get(proj.active_sandbox);
@@ -300,7 +317,16 @@ export function workspaceUI(source){
         element("small","配置 "+r.box.profile+" · "+r.box.image)]:[]));
     openPanel("沙箱设置 · "+r.name,info,options,ids);
   }
+  function inspectMember(r){
+    const vm=r.work.vm;
+    openPanel("用户沙箱 · "+r.name,group("wb-stack",group("row",element("strong",r.member),badge(r.state)),
+      element("span",vm?.title?[vm.title,vm.image_version].filter(Boolean).join(" · "):environmentNames[r.environment]||r.environment),
+      element("span",[vm?.project_mib?"项目盘 "+bytes(vm.project_mib*2**20):storageNames[r.mode],netNames[r.network],r.box?.profile].filter(Boolean).join(" · ")),
+      element("code","沙箱 ID "+r.id),r.box?element("code","运行实例 "+r.box.id):null,
+      r.expires&&r.box?element("small","到期 "+date(r.expires)):null));
+  }
   function quick(r) {
+    if(r.member)return group("actions wb-quick",button("查看详情",()=>inspectMember(r)));
     const actions=group("actions wb-quick");
     const add=(label,fn,kind)=>{
       const b=button(label,fn,kind);
@@ -329,6 +355,7 @@ export function workspaceUI(source){
   }
   function sandboxRow(r){
     const name=button(ctx.flow?.name(r)||r.name,()=>{
+      if(r.member)return inspectMember(r);
       if(r.job||r.unassigned||r.brokenDisk)return config(r);
       if(r.state==="running")return go(r.id,r.desktop?"desktop":can("execute")?"terminal":"editor");
       if(eligible()&&r.binding&&r.state==="stopped")return act(r,"open");
@@ -343,8 +370,9 @@ export function workspaceUI(source){
     sub.title=[environmentNames[r.environment]||r.environment,r.id].join(" · ");
     const identity=group("wb-identity",labelFor(vm?.os==="windows"?"windows":r.viewer?"desktop":r.environment),
       group("wb-title",name,sub));
-    const state=r.job?group("wb-title",r.job.phase==="attention"?element("span","需要处理","badge bad"):element("span","磁盘处理中","badge waiting in-progress")):r.brokenDisk?group("wb-title",element("span","准备失败","badge bad")):vmSignals(r,true)||group("wb-title",badge(r.state));
+    const state=r.job?group("wb-title",r.job.phase==="attention"?element("span","需要处理","badge bad"):element("span",r.job.phase==="cancelling"?"正在取消":r.job.phase==="queued"?"排队中":"磁盘处理中","badge waiting in-progress")):r.brokenDisk?group("wb-title",element("span","准备失败","badge bad")):vmSignals(r,true)||group("wb-title",badge(r.state));
     if(r.box?.reason&&!retired.has(r.state))state.append(element("small",r.box.reason,"error"));
+    if(r.member)identity.lastElementChild.append(element("small","使用人 · "+r.member,"sandbox-owner"));
     if(ctx.flow){
       const scope=ctx.flow.linkFor(r);
       if(scope&&!ctx.flow.filtered&&scope.space!==ctx.flow.home.personal)identity.lastElementChild.append(element("small","项目 · "+ctx.flow.title(scope.space)));
@@ -412,13 +440,21 @@ export function workspaceUI(source){
   async function list(scope){
     if(!ctx.health.shared_control)return ctx.legacySandboxes();
     if(scope)filter=scope;
-    const {rows:all,quota,limited,diskTasks,current}=await inventory({history:filter==="history"});
-    const rows=ctx.flow?ctx.flow.filter(all):all;
+    const {rows:all,quota,limited,diskTasks,current}=await inventory({history:filter==="history",includeMembers:true});
+    const population=ctx.flow?ctx.flow.filter(all):all;
+    const owners=new Map(population.filter(r=>r.ownerId).map(r=>[r.ownerId,r.member]));
+    const user=select("使用人",[["","全部用户"],["self","我的沙箱"],...owners]);
+    user.input.required=false;
+    user.label.className="member-select";
+    if(!owners.size||memberFilter!=="self"&&!owners.has(memberFilter))memberFilter="";
+    user.input.value=memberFilter;
+    user.input.onchange=()=>{memberFilter=user.input.value;return ctx.refresh()};
+    const rows=population.filter(r=>!memberFilter||(memberFilter==="self"?!r.member:r.ownerId===memberFilter));
     login.throwIfAborted();
     const interim=rows.filter(r=>!retired.has(r.state));
     // A slow image registry must not delay terminal or desktop access.
     // A listing hint never grants access. The dialog rechecks the catalog.
-    const showStarter=!interim.length&&eligible()&&filter==="current"&&!query;
+    const showStarter=!memberFilter&&!interim.length&&eligible()&&filter==="current"&&!query;
     let catalog=lastCatalog;
     const pending=eligible()&&(showStarter||Date.now()-catalogAt>60000)?readCatalog().catch(()=>null):null;
     const controls=group("sandbox-toolbar");
@@ -428,9 +464,10 @@ export function workspaceUI(source){
       ["asleep","已停止 / 休眠",r=>["hibernated","stopped","paused"].includes(r.state)],
       ["desktop","含桌面",r=>r.graphical&&!retired.has(r.state)],["history","已回收",r=>retired.has(r.state)]
     ];
-    const input=finder("查找沙箱","名称、环境或 ID",query);
+    const input=finder("查找沙箱",owners.size?"使用人、名称、环境或 ID":"名称、环境或 ID",query);
     const choose=value=>{
       const needHistory=current&&value==="history";
+      if(value==="history")memberFilter="";
       const returning=filter==="history"&&value!=="history";
       filter=value;
       if(needHistory||returning||(!interim.length&&filter==="current"&&!query))return ctx.refresh();
@@ -440,7 +477,7 @@ export function workspaceUI(source){
     const display=()=>{
       const selected=tabs.find(t=>t[0]===filter)||tabs[0];
       choices.apply(filter);
-      const found=rows.filter(r=>selected[2](r)&&matchesEnvironment(query,r.name,r.id,r.binding?.sandbox_id,r.environment,environmentNames[r.environment],r.work?.vm?.title,
+      const found=rows.filter(r=>selected[2](r)&&matchesEnvironment(query,r.name,r.member,r.id,r.binding?.sandbox_id,r.environment,environmentNames[r.environment],r.work?.vm?.title,
         r.work?.vm?.image_version,...Object.entries(r.work?.settings?.labels||{}).flat()));
       let result;
       if(found.length){
@@ -448,7 +485,7 @@ export function workspaceUI(source){
         result.classList.add("wb-list");
         result.querySelector("table").setAttribute("aria-label","沙箱列表");
       }else{
-        const first=!interim.length&&!query&&filter==="current";
+        const first=!memberFilter&&!interim.length&&!query&&filter==="current";
         if(first&&eligible()){
           const title=group("section-title",element("h2","快速开始"),element("small","选择环境，核对配置后再启动。"));
           if(current||rows.length)title.append(button("查看已回收",()=>choose("history"),"wb-link"));
@@ -465,7 +502,7 @@ export function workspaceUI(source){
           result=group("box wb-empty",icon("box"),element("h2","暂无可查看的沙箱"),element("p","请检查项目筛选和当前访问权限。"));
         }else{
           result=group("box wb-empty",icon("search"),element("h2","没有匹配的沙箱"),
-            button("查看全部",()=>{query=input.input.value="";return choose("current")}));
+            button("查看全部",()=>{query=input.input.value="";if(memberFilter){memberFilter="";filter="current";return ctx.refresh()}return choose("current")}));
         }
       }
       render.replaceChildren(result);
@@ -473,10 +510,12 @@ export function workspaceUI(source){
       render.dataset.live=String(!!interim.length);
     };
     input.input.oninput=()=>{query=input.input.value.trim();display()};
-    controls.append(choices.node,input.label);
+    controls.append(choices.node);
+    if(owners.size)controls.append(user.label);
+    controls.append(input.label);
     const out=[];
     if(limited)out.push(element("p",can("write")?"仅显示此次授权的运行实例。实例更换后需重新授权。":"仅显示已授权的运行实例，文件按只读方式打开。","inline-note"));
-    const disks=taskList(ctx,diskTasks,"list",rows);
+    const disks=memberFilter&&memberFilter!=="self"?null:taskList(ctx,diskTasks,"list",rows);
     if(disks)out.push(disks);
     display();
     if(!showStarter&&(interim.length||rows.length||current||query||filter!=="current")){
