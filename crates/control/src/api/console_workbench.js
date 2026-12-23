@@ -26,7 +26,7 @@ export function workspaceUI(source){
   const {request,button,post,notice,panels,openPanel,login,check,confirmAction,until,operations,environmentNames,uuid}=ctx;
   let active=null,requested=null,filter="current",query="",generation=0;
   const templateFilter={query:"",kind:"all",family:""},starterFilter={query:"",kind:"dev",family:""};
-  let lastCatalog=null,catalogAt=0,memberFilter="";
+  let lastCatalog=null,catalogAt=0,memberFilter="",catalogScope="";
   const can=(permission)=>ctx.access?.administrator || ctx.access?.permissions?.includes(permission);
   const admin=()=>ctx.access?.administrator===true;
   const grant=()=>ctx.access?.personal||ctx.access?.global_access!==false;
@@ -136,7 +136,7 @@ export function workspaceUI(source){
       if(box)represented.add(box.id);
       if(b.desktop_workspace_id)accounts.add(b.desktop_workspace_id);
       const state=info.preparing||box?.state==="running"&&!info.ready?"preparing":desktop?cleanState(desktop):box?.state||b.state;
-      rows.push({id:b.id,binding:b,ownerId:info.owner,member:info.label||"账号 "+short(info.owner),name:b.name,
+      rows.push({id:b.id,space:info.space,binding:b,ownerId:info.owner,member:info.label||"账号 "+short(info.owner),name:b.name,
         environment:b.environment,mode:b.persistence,state,desktop,box,graphical:b.desktop,
         work:{vm:info.vm},vm:!!info.vm,viewer:info.vm?.managed===false,network:info.network,
         resources:box?.resources,expires:box?.expires_at||info.expires_at});
@@ -280,7 +280,7 @@ export function workspaceUI(source){
       if(eligible()&&!r.viewer)add("环境变量",()=>vars(r));
       if(eligible()&&!r.viewer)add("保存为模板",()=>publishPreset(ctx,r));
       if(eligible()&&r.mode==="machine"&&!r.unassigned&&!r.job&&r.work.vm?.can_snapshot&&r.state==="stopped"&&r.binding.generation>0){
-        if(admin())add("保存为新版本",()=>saveDisk(ctx,r,"save_version"),"primary");
+        if(r.work.vm.can_maintain??admin())add("保存为新版本",()=>saveDisk(ctx,r,"save_version"),"primary");
         add("创建个人快照",()=>saveDisk(ctx,r,"snapshot"));
       }
       if(eligible()&&(r.mode!=="memory"||r.vm)){
@@ -340,11 +340,13 @@ export function workspaceUI(source){
       if(can("execute")&&(!r.viewer||hasViewer(r)))add(hasViewer(r)?"桌面":"终端",()=>hasViewer(r)?ctx.desktopAction(r.desktop,"connect",!!r.work?.vm?.desktop_tools):go(r.id),"terminal-action");
       if(r.viewer&&ctx.flow&&r.work?.vm?.desktop_tools&&eligible())add("文件",()=>ctx.flow.filesFor(r));
       else if(!r.viewer)add("文件",()=>go(r.id,"editor"));
+      if(r.viewer&&r.binding&&r.work&&ctx.flow?.teams&&eligible())add("共享",()=>ctx.flow.teams.offer("desktop",r.id,r.name,r.binding.generation,r.work.space||ctx.flow.home.personal),"team-share");
+      else if(!r.viewer&&ctx.flow?.teams&&eligible()&&r.work&&r.mode!=="machine")add("共享",async()=>{const mod=await import("./configs.js");return mod.publishPreset(ctx,r)},"team-share");
     }else if(eligible()&&r.state==="hibernated")add("唤醒",()=>act(r,"resume"),"terminal-action");
     else if(eligible()&&r.state==="stopped"){
       add("启动",()=>act(r,"open"),"terminal-action");
       if(r.mode==="machine"&&r.work?.vm?.can_snapshot&&r.binding.generation>0)
-        add(admin()?"保存为新版本":"打快照",()=>saveDisk(ctx,r,admin()?"save_version":"snapshot"));
+        add((r.work.vm.can_maintain??admin())?"保存为新版本":"打快照",()=>saveDisk(ctx,r,(r.work.vm.can_maintain??admin())?"save_version":"snapshot"));
     }
     else if(can("write")&&r.state==="paused")add("继续",()=>ctx.changeBox(r.box,"resume"),"terminal-action");
     else if(eligible()&&r.state==="preparing")add("继续准备",()=>act(r,"open"));
@@ -410,10 +412,12 @@ export function workspaceUI(source){
     return actions;
   }
   async function readCatalog(){
-    const data=await request("v1/sandboxes/catalog");
+    const path=ctx.flow?.catalog()||"v1/sandboxes/catalog";
+    const data=await request(path);
     login.throwIfAborted();
     if(!Array.isArray(data.environments))throw new Error("模板列表暂不可用，请重新加载。");
-    lastCatalog=data;catalogAt=Date.now();return data;
+    if(path===(ctx.flow?.catalog()||"v1/sandboxes/catalog")){lastCatalog=data;catalogAt=Date.now();catalogScope=path}
+    return data;
   }
   function usage(quota){
     const summary=group("wb-usage usage-strip",group("usage-title",icon("activity"),element("strong","共享配额")));
@@ -455,6 +459,7 @@ export function workspaceUI(source){
     // A slow image registry must not delay terminal or desktop access.
     // A listing hint never grants access. The dialog rechecks the catalog.
     const showStarter=!memberFilter&&!interim.length&&eligible()&&filter==="current"&&!query;
+    if(catalogScope!==(ctx.flow?.catalog()||"v1/sandboxes/catalog")){lastCatalog=null;catalogAt=0;memberFilter=""}
     let catalog=lastCatalog;
     const pending=eligible()&&(showStarter||Date.now()-catalogAt>60000)?readCatalog().catch(()=>null):null;
     const controls=group("sandbox-toolbar");
@@ -515,7 +520,7 @@ export function workspaceUI(source){
     controls.append(input.label);
     const out=[];
     if(limited)out.push(element("p",can("write")?"仅显示此次授权的运行实例。实例更换后需重新授权。":"仅显示已授权的运行实例，文件按只读方式打开。","inline-note"));
-    const disks=memberFilter&&memberFilter!=="self"?null:taskList(ctx,diskTasks,"list",rows);
+    const disks=memberFilter&&memberFilter!=="self"?null:taskList(ctx,ctx.flow?.filtered?diskTasks.filter(t=>(t.space||ctx.flow.home.personal)===ctx.flow.space()):diskTasks,"list",rows);
     if(disks)out.push(disks);
     display();
     if(!showStarter&&(interim.length||rows.length||current||query||filter!=="current")){
@@ -755,6 +760,7 @@ export function workspaceUI(source){
     const saved=await optional(savedTemplates(ctx,catalog));
     login.throwIfAborted();
     const picker=templatePicker(catalog);
+    if(ctx.flow?.teams)return ctx.flow.teams.environment(catalog,picker,saved);
     if(!saved?.length)return [picker];
     const custom=group("saved-template-groups",...saved);
     custom.id="saved-templates";
@@ -834,6 +840,6 @@ export function workspaceUI(source){
   }
   unload=e=>{if(active?.dirty()){e.preventDefault();e.returnValue=true}};
   window.addEventListener("beforeunload",unload);
-  Object.assign(ctx,{go,toList,can,admin,exec,refreshIfHome,config,act,connect,devTools,versions,vars,hasViewer,inventory,launch,optional});
+  Object.assign(ctx,{go,toList,approveNavigation,can,admin,exec,refreshIfHome,config,act,connect,devTools,versions,vars,hasViewer,inventory,launch,optional});
   return {context:ctx,inspectDisk:job=>inspectDisk(ctx,job),list,inventory,recovery,storage,archives,volumes,templates,images,network:()=>networkPage(ctx),connections:()=>connectionPage(ctx),preferences,account,integrations,installer:()=>agentInstaller(ctx),detail,create:launch,approveNavigation,leaveUnless,mounted,dispose};
 }

@@ -35,7 +35,8 @@ pub struct BootDefaults {
     pub memory_mib: u64,
 }
 impl BootDefaults {
-    pub(super) fn validate(self) -> Result<()> {
+    /// Require settings that the Windows runtime can represent exactly.
+    pub fn validate(self) -> Result<()> {
         use goldenhoop_protocol::capacity::{MAX_CPU_MILLIS, MAX_MEMORY_MIB};
         if !(1000..=MAX_CPU_MILLIS).contains(&self.cpu_millis)
             || !self.cpu_millis.is_multiple_of(1000)

@@ -75,11 +75,19 @@ fn names(data: &[u8]) -> Result<Vec<String>> {
 
 impl Machine {
     fn fixed(&self, op: Op) -> Result<(i64, Vec<u8>)> {
+        self.guest_process(r"C:\Windows\System32\cmd.exe", &op.args(), b"N\r\n")
+    }
+    pub(super) fn guest_process(
+        &self,
+        program: &'static str,
+        args: &[String],
+        stdin: &[u8],
+    ) -> Result<(i64, Vec<u8>)> {
         let pid = self.guest(
             "guest-exec",
             Some(json!({
-                "path":r"C:\Windows\System32\cmd.exe","arg":op.args(),
-                "capture-output":true,"input-data":STANDARD.encode(b"N\r\n")
+                "path":program,"arg":args,
+                "capture-output":true,"input-data":STANDARD.encode(stdin)
             })),
         )?["pid"]
             .as_u64()

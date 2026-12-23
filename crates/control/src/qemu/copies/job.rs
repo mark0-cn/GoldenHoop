@@ -36,20 +36,25 @@ impl Registry {
     // actual owner and the pinned version before any write to the cluster.
     async fn permitted_copy(&self, j: &Job) -> Result<bool> {
         let image = self.selected(&environment(j.view.image), true)?;
-        if j.actor == self.cluster.config.installation {
+        if j.actor == self.cluster.config.installation && j.view.space.is_none() {
             return Ok(true);
         }
         let Some(db) = self.copies.authority.get() else {
             return Ok(false);
         };
-        if !image.admin_only || j.view.action == CopyAction::SaveVersion {
+        if !image.admin_only {
             return Ok(false);
         }
         let sha = image.sha256.as_deref().ok_or_else(missing)?;
-        Ok(db
-            .disk_grant(j.view.image, sha, j.actor)
-            .await?
-            .is_some_and(|g| g.can_use && g.can_snapshot))
+        db.copy_allowed(
+            j.view.project,
+            j.view.space,
+            j.view.image,
+            sha,
+            j.actor,
+            j.view.action == CopyAction::SaveVersion,
+        )
+        .await
     }
     pub(super) async fn reconcile_copy(&self, id: Uuid) -> Result<bool> {
         let mut job = self.job(id)?;

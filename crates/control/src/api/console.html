@@ -67,11 +67,14 @@
     <a class="brand" href="#sandboxes" aria-label="GoldenHoop 沙箱首页"><span class="mark" aria-hidden="true"></span>GoldenHoop</a>
     <button id="navToggle" type="button" aria-controls="navigation sessionInfo" aria-expanded="false">菜单</button>
     <nav id="navigation" aria-label="主导航">
+      <div id="projectNav" hidden></div>
       <span class="nav-group">工作台</span>
+      <a href="#team-home" id="teamHome" data-icon="home" hidden>项目首页</a>
       <a href="#sandboxes" data-icon="box">沙箱</a>
       <a href="#templates" data-icon="layers">模板库</a>
       <a href="#jobs" data-icon="tasks">任务中心</a>
       <a href="#files" data-icon="folder">存储</a>
+      <a href="#team" id="teamNav" data-icon="people" hidden>成员与权限</a>
       <span class="nav-group" id="toolsLabel">接入与管理</span>
       <a href="#skill" data-icon="plug">Agent 接入</a>
       <a href="#overview" id="adminNav" data-icon="settings" hidden>系统管理</a>
@@ -93,6 +96,7 @@
         <button type="button" id="create" class="primary" hidden>＋ 新建沙箱</button>
       </div>
     </header>
+    <div id="spaceActions" hidden></div>
     <div id="sections" class="workbench-sections" role="navigation" aria-label="当前栏目" hidden></div>
     <div id="notice" role="status" aria-live="polite"></div>
     <section id="content"></section>

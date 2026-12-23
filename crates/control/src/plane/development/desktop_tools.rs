@@ -14,6 +14,10 @@ fn failed(reason: &str) -> Fault {
         "busy" => Fault::conflict("Desktop operation in progress or changed"),
         "changed" => Fault::conflict("Desktop instance changed"),
         "exists" => Fault::conflict("Desktop file already exists"),
+        "drive" => Fault(UNAVAILABLE, "Windows data disk not mounted"),
+        "non_empty" => Fault::conflict("Data disk folder not empty"),
+        "file_busy" => Fault::conflict("Windows data disk file busy"),
+        "stale" => Fault::conflict("Windows data disk file changed"),
         "filename" => Fault(
             StatusCode::UNPROCESSABLE_ENTITY,
             "Windows cannot preserve this file name",
@@ -83,6 +87,7 @@ pub(super) struct Access<'a> {
     pub(super) snapshot: bool,
     snapshot_reason: Option<&'static str>,
     pub(super) windows: bool,
+    pub(super) drive: Option<Uuid>,
 }
 
 impl Access<'_> {
@@ -91,6 +96,44 @@ impl Access<'_> {
         let t = self.target;
         let result = match verb {
             "status" => r.invoke(t, desktop::Request::Inspect).await,
+            "drive" | "drive_upload" if self.windows && r.upload_limit() > 0 => {
+                let serial = self.drive.ok_or_else(|| failed("drive"))?;
+                if verb == "drive_upload" {
+                    let file = file_info(req.headers(), r.upload_limit())?;
+                    let mut fields = req.headers().get_all("x-gh-folder").iter();
+                    let raw = fields.next().ok_or_else(invalid)?;
+                    let folder =
+                        String::from_utf8(STANDARD.decode(raw.as_bytes()).map_err(|_| invalid())?)
+                            .map_err(|_| invalid())?;
+                    if fields.next().is_some() || !desktop::drive::valid_folder(&folder) {
+                        return Err(invalid());
+                    }
+                    r.transfer_drive(t, serial, folder, file, req.into_body())
+                        .await
+                } else {
+                    let op: desktop::DriveOp = presets::json_body(req, 4096).await?;
+                    if !op.valid() {
+                        return Err(invalid());
+                    }
+                    if let desktop::DriveOp::Download { path, stamp } = op {
+                        let stream = r
+                            .export_drive(t, serial, path, stamp)
+                            .await
+                            .map_err(vm::fault)?;
+                        return Ok((
+                            [
+                                (header::CONTENT_TYPE, "application/octet-stream"),
+                                (header::CACHE_CONTROL, "no-store"),
+                                (header::CONTENT_DISPOSITION, "attachment"),
+                                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                            ],
+                            stream,
+                        )
+                            .into_response());
+                    }
+                    r.invoke(t, desktop::Request::Drive { serial, op }).await
+                }
+            }
             "list" if self.windows && r.upload_limit() > 0 => {
                 r.invoke(t, desktop::Request::ListFiles).await
             }
@@ -177,7 +220,24 @@ impl Access<'_> {
             Reply::Started { job } if verb == "snapshots" => {
                 Ok((StatusCode::ACCEPTED, Json(job)).into_response())
             }
-            res @ Reply::Uploaded { .. } if verb == "files" => Ok(Json(res).into_response()),
+            res @ Reply::Uploaded { .. } if matches!(verb, "files" | "drive_upload") => {
+                Ok(Json(res).into_response())
+            }
+            Reply::Directory(list)
+                if verb == "drive"
+                    && desktop::drive::valid_drive(&list.drive)
+                    && list.entries.iter().all(|e| {
+                        desktop::drive::valid_leaf(&e.name) && desktop::drive::valid_stamp(&e.stamp)
+                    }) =>
+            {
+                Ok(Json(
+                    json!({"sandbox_id":t.sandbox,"upload_limit":r.upload_limit(),"volume":list}),
+                )
+                .into_response())
+            }
+            Reply::Changed if verb == "drive" => {
+                Ok(Json(json!({"sandbox_id":t.sandbox,"changed":true})).into_response())
+            }
             Reply::Files { names }
                 if verb == "list" && names.iter().all(|name| desktop::export_name(name)) =>
             {
@@ -225,7 +285,7 @@ impl Unified {
         if image.spec.managed {
             return Err(missing());
         }
-        let rights = self.disk_permissions(&image).await?;
+        let rights = self.disk_permissions(&image, w.space).await?;
         if image.admin_only && !rights.as_ref().is_some_and(|g| g.can_use) {
             return Err(missing());
         }
@@ -265,6 +325,13 @@ impl Unified {
             snapshot,
             snapshot_reason,
             windows: image.spec.os == Guest::Windows,
+            drive: if w.settings.project_mib.is_some() && image.spec.os == Guest::Windows {
+                registry
+                    .drive_serial(w.id, actor, sid, &stored.request)
+                    .ok()
+            } else {
+                None
+            },
         })
     }
 
@@ -279,6 +346,8 @@ impl Unified {
             (&Method::GET, [id, "files"]) => (*id, "list"),
             (&Method::POST, [id, "snapshots"]) => (*id, "snapshots"),
             (&Method::PUT, [id, "files"]) => (*id, "files"),
+            (&Method::POST, [id, "drive"]) => (*id, "drive"),
+            (&Method::PUT, [id, "drive"]) => (*id, "drive_upload"),
             _ => return Err(invalid()),
         };
         let sid = Uuid::parse_str(raw).map_err(|_| invalid())?;
@@ -327,7 +396,7 @@ impl Unified {
             sandbox_id: Some(sid),
             action: if verb == "list" {
                 AuditAction::Read
-            } else if verb == "files" {
+            } else if matches!(verb, "drive" | "drive_upload" | "files") {
                 AuditAction::Write
             } else {
                 AuditAction::Sandbox
@@ -336,7 +405,11 @@ impl Unified {
             http_status: None,
         };
         store.append_audit(&audit).await.map_err(vm::fault)?;
-        let limit = Duration::from_secs(if verb == "files" { 1800 } else { 60 });
+        let limit = Duration::from_secs(if matches!(verb, "drive_upload" | "files") {
+            1800
+        } else {
+            90
+        });
         let result = tokio::time::timeout(limit, access.perform(req, verb))
             .await
             .unwrap_or_else(|_| Err(failed("operation")));

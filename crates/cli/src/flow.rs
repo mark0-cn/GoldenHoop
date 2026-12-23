@@ -8,6 +8,27 @@ use serde_json::Value;
 pub(super) enum Action {
     /// List available personal and shared projects.
     Spaces,
+    /// Show roles, available versions and the current project revision.
+    Team { space: Uuid },
+    /// Inspect launchable environments in this exact team scope.
+    Catalog { space: Uuid },
+    /// Apply a reviewed team change document with its expected revision.
+    TeamApply {
+        space: Uuid,
+        config: PathBuf,
+        #[arg(long)]
+        key: String,
+    },
+    /// Submit a manual or verification plan for pickup by another member.
+    Submit {
+        space: Uuid,
+        plan: Uuid,
+        assignee: Uuid,
+        #[arg(long = "input")]
+        inputs: Vec<Uuid>,
+        #[arg(long)]
+        key: String,
+    },
     /// List file versions, plans and run summaries.
     List {
         space: Uuid,
@@ -151,6 +172,28 @@ async fn report(
 pub(super) async fn run(client: &Client, action: Action) -> CliResult<u8> {
     let value: Value = match action {
         Action::Spaces => client.project_spaces().await?,
+        Action::Team { space } => client.project_team(space).await?,
+        Action::Catalog { space } => client.project_catalog(space).await?,
+        Action::TeamApply { space, config, key } => {
+            client.team_change(space, &read(config)?, &key).await?
+        }
+        Action::Submit {
+            space,
+            plan,
+            assignee,
+            inputs,
+            key,
+        } => {
+            client
+                .test_submit(
+                    space,
+                    plan,
+                    assignee,
+                    (!inputs.is_empty()).then_some(inputs),
+                    &key,
+                )
+                .await?
+        }
         Action::List { space, after } => client.storage_list(space, after).await?,
         Action::Apply { space, config, key } => {
             client

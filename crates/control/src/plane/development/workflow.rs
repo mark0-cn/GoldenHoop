@@ -19,6 +19,7 @@ mod integration;
 mod large;
 mod library;
 mod shares;
+mod team;
 pub(in crate::plane) use integration::is_integration;
 mod projects;
 mod transfers;
@@ -309,7 +310,12 @@ impl<'a> Context<'a> {
             UploadStart { spec } => self.begin_upload(id, spec).await,
             UploadFinish { upload } => self.finish_upload(upload).await,
             FileDelete { file } => self.delete_file(file).await,
-            FileShare { files, recipient } => self.share_versions(id, files, recipient).await,
+            FileShare { files, recipient } => self.share_versions(id, files, recipient, None).await,
+            ShareVersions {
+                files,
+                recipient,
+                hours,
+            } => self.share_versions(id, files, recipient, Some(hours)).await,
             ShareRevoke { share } => self.revoke_version(share).await,
             ShareSave { share, path } => self.save_version(id, share, path).await,
             FileMove { file, path } => self.move_file(file, path).await,
@@ -328,6 +334,15 @@ impl<'a> Context<'a> {
                 self.import_artifact(id, artifact, path, version, commit)
                     .await
             }
+            DriveImport {
+                sandbox_id,
+                path,
+                stamp,
+                save_as,
+            } => {
+                self.import_drive(id, sandbox_id, path, stamp, save_as)
+                    .await
+            }
             StorageImport {
                 sandbox_id,
                 path,
@@ -339,7 +354,12 @@ impl<'a> Context<'a> {
                     .await
             }
             TestPlanCreate { plan } => self.create_plan(id, plan).await,
-            TestRun { plan_id, inputs } => self.run_plan(id, plan_id, inputs).await,
+            TestRun { plan_id, inputs } => self.run_plan(id, plan_id, inputs, None).await,
+            TestSubmit {
+                plan_id,
+                assignee,
+                inputs,
+            } => self.run_plan(id, plan_id, inputs, Some(assignee)).await,
             TestRetryFailed { run } => self.retry(id, run).await,
             TestResults { run, compare } => self.report(run, compare).await,
             StorageDistribute { mut plan } => {
@@ -384,13 +404,22 @@ pub(in crate::plane) async fn handle(
         }
         return Ok(Json(personal.home().await?).into_response());
     }
+    if integration.is_none() && req.method() == Method::GET && rest == ["teams"] {
+        return Ok(Json(personal.team_index().await?).into_response());
+    }
     let (space, path) = rest.split_first().ok_or_else(invalid)?;
     let c = Context::new(user, root, hub, canonical(space)?);
     if integration.as_ref().is_some_and(|t| t.space != c.space) {
         return Err(denied());
     }
+    if integration.is_none() && path.first() == Some(&"team") {
+        return c.team_route(req, &path[1..]).await;
+    }
     let role = c.role().await?;
     match (req.method(), path) {
+        (&Method::GET, ["received", grant]) if integration.is_none() => {
+            c.received(canonical(grant)?).await
+        }
         (&Method::GET, ["shares"]) if integration.is_none() => {
             Ok(Json(c.shares(role).await?).into_response())
         }
@@ -528,6 +557,33 @@ pub(in crate::plane) async fn handle(
         _ => Err(invalid()),
     }
 }
+/// Team defaults are never persisted back to the shared registry. Launch,
+/// testing and offline disk preparation resolve the same version-scoped map.
+pub(super) async fn boot_map(
+    hub: &Hub,
+    space: Option<Uuid>,
+) -> R<std::collections::BTreeMap<Uuid, goldenhoop_control::qemu::BootDefaults>> {
+    let mut map = std::collections::BTreeMap::new();
+    if let Some(project) = space {
+        let rows:Vec<(String,String)>=sqlx::query_as("SELECT image,boot_defaults FROM flow_images WHERE space=$1 AND boot_defaults IS NOT NULL")
+           .bind(project.to_string()).fetch_all(&hub.db).await?;
+        for (id, spec) in rows {
+            let value: goldenhoop_control::qemu::BootDefaults = decode(&spec)?;
+            value.validate().map_err(vm::fault)?;
+            map.insert(uuid(&id)?, value);
+        }
+    }
+    Ok(map)
+}
+pub(super) async fn require_space(user: &Unified, hub: &Hub, id: Uuid, write: bool) -> R<()> {
+    let c = Context::new(user, user, hub, id);
+    let role = c.role().await?;
+    if write {
+        c.write(role)?
+    }
+    Ok(())
+}
+
 pub(super) async fn validate_launch(
     user: &Unified,
     hub: &Hub,
@@ -554,7 +610,7 @@ pub(super) async fn validate_launch(
             || !w.settings.temporary
             || !hub.qemu.as_ref().is_some_and(|v| v.native_enabled())
             || !user
-                .disk_permissions(&hub.approved_vm(&w.settings, true)?)
+                .disk_permissions(&hub.approved_vm(&w.settings, true)?, w.space)
                 .await?
                 .is_some_and(|g| g.can_use && g.can_snapshot))
     {

@@ -5,7 +5,7 @@ import {element,group,field,select,table} from "./ui.js";
 const presets="v1/sandbox-presets";
 const connections="v1/sandbox-connections";
 
-function overview(ctx,d){
+export function overview(ctx,d){
   const summary=group("wb-stack",element("strong",(ctx.environmentNames[d.environment]||d.environment)+(d.desktop?" · 图形桌面":"")),
     element("small",({files:"保留项目",temporary:"临时使用",memory:"休眠"})[d.persistence]+" · "+
       ({offline:"离线",allowlist:"默认白名单",public:"开放公网"})[d.network]));
@@ -22,43 +22,107 @@ export async function publishPreset(ctx,r){
   const catalog=await ctx.request(presets);
   if(!current())return;
   const s=r.work.settings;
+  const scoped=ctx.flow?.teams;
+  const groups=scoped?ctx.flow.writable().filter(([id])=>id!==ctx.flow.home.personal):[];
+  const preferred=r.work.space||ctx.flow?.teamId();
+  const project=groups.length?select("保存到",[["mine","个人空间 · 仅自己"],...groups.map(([id,title])=>[id,"项目 · "+title]),...(catalog.can_publish_team?[["site","全站模板 · 所有用户"]]:[])]):null;
+  if(project&&groups.some(([id])=>id===preferred))project.input.value=preferred;
   const choices=catalog.items.filter(t=>!t.team||catalog.can_publish_team);
   const selected=select("保存为",[["new","新建模板"],...choices.map(t=>[t.id,"更新"+(t.team?"团队":"个人")+"模板 · "+t.name])]);
-  const name=field("模板名称",r.name,"text",{maxLength:60});
+  const name=field("模板名称",scoped&&/^[a-z0-9-]+-[a-f0-9]{8}$/i.test(r.name)?(ctx.environmentNames[r.environment]||r.environment)+" · 配置":r.name,"text",{maxLength:60});
   const scope=select("谁可以使用",catalog.can_publish_team?[["mine","仅自己"],["team","团队成员"]]:[["mine","仅自己"]]);
   const picked=()=>choices.find(t=>t.id===selected.input.value);
+  const target=()=>project&&!["site","mine"].includes(project.input.value)?project.input.value:null;
+  const includeVars=ctx.teamCheck?.("包含核对过的普通变量和标签",false);
+  const includeStartup=ctx.teamCheck?.("包含启动命令",false);
+  const review=group("box wb-stack template-review");
+  let teamData=null,epoch=0;
+  async function scopes(){
+    const seq=++epoch;
+    const id=target();teamData=null;
+    selected.input.disabled=!!id;
+    if(id){
+      try{const data=await scoped.load(id);if(seq!==epoch||ctx.login.aborted)return;teamData=data}
+      catch(e){if(seq===epoch)info.textContent=ctx.userMessage(e);return}
+    }
+    const possible=id?teamData.templates.filter(t=>teamData.manage||t.creator===ctx.flow.home.actor):
+      choices.filter(t=>!project||t.team===(project.input.value==="site"));
+    const unique=new Map();
+    for(const t of possible)if(!unique.has(t.id))unique.set(t.id,t);
+    selected.input.replaceChildren(new Option("新建模板","new"),...[...unique.values()].map(t=>new Option("更新 · "+t.name+" · 第 "+t.version+" 版",t.id)));
+    selected.input.disabled=false;update();
+  }
   const info=element("p",null,"inline-note");
   const update=()=>{
-    const prev=picked();
+    const prev=target()?teamData?.templates.find(t=>t.id===selected.input.value):picked();
     name.label.hidden=scope.label.hidden=!!prev;
     name.input.disabled=scope.input.disabled=!!prev;
+    if(project)scope.label.hidden=scope.input.disabled=true;
+    if(scoped){
+      const dest=project?project.input.selectedOptions[0]?.text:scope.input.value==="team"?"全站模板":"仅自己";
+      info.textContent=dest+" · 保存运行配置，不包含项目文件、缓存、系统盘修改和凭据。";
+      const current=definitionForSave();
+      review.replaceChildren(overview(ctx,current));
+      if(prev){
+        const diff=Object.keys(current).filter(k=>JSON.stringify(current[k])!==JSON.stringify(prev.definition[k]));
+        review.prepend(element("small","相对第 "+prev.version+" 版 · "+diff.length+" 项配置变化"));
+      }
+      const submit=info.closest("form")?.querySelector("button.primary");
+      if(submit)submit.textContent=target()?teamData?.abilities.publish_templates?"发布到项目":"提交审核":"保存配置模板";
+      return;
+    }
     const team=prev?prev.team:scope.input.value==="team";
     info.textContent=(team?"团队可查看下列配置和普通变量，请先核对。":"仅你可查看下列配置。")+"不会包含项目文件、缓存和凭据引用。";
   };
   selected.input.onchange=scope.input.onchange=update;
-  update();
   const definition={environment:r.environment,desktop:r.graphical,persistence:r.mode,network:s.network,ttl_seconds:s.ttl_seconds,
     cpu_millis:s.cpu_millis,memory_mib:s.memory_mib,prefer_warm:s.prefer_warm===true,working_directory:s.working_directory,variables:{...s.template_variables,...s.variables},
     labels:s.labels||{},startup:s.startup||"",allow_hosts:r.work.extra_hosts||[]};
   if(s.display)definition.resolution=s.display;
   if(r.mode==="memory"){definition.idle_seconds=s.idle_seconds;definition.retention_seconds=s.retention_seconds}
   else if(r.work.retained_workspace_mib)definition.workspace_mib=r.work.retained_workspace_mib;
+  function definitionForSave(){
+    if(!scoped)return definition;
+    const copy={...definition};
+    if(!includeVars.input.checked){copy.variables={};copy.labels={}}
+    if(!includeStartup.input.checked)copy.startup="";
+    return copy;
+  }
+  if(scoped){
+    includeVars.label.hidden=!Object.keys(definition.variables).length&&!Object.keys(definition.labels).length;
+    includeStartup.label.hidden=!definition.startup;
+    includeVars.input.onchange=includeStartup.input.onchange=update;
+    if(project)project.input.onchange=scopes;
+  }
   const draft=ctx.key();
-  const form=ctx.form([selected,name,scope,info,group("box",overview(ctx,definition))],"保存模板",async()=>{
+  const fields=[...(project?[project]:[]),selected,name,scope,info,...(scoped?[includeVars.label,includeStartup.label,review]:[group("box",overview(ctx,definition))])];
+  const form=ctx.form(fields,"保存模板",async()=>{
+    if(target()){
+      ctx.check(teamData?.id===target()&&!selected.input.disabled,"请等待项目配置加载完成。");
+      const prev=teamData.templates.find(t=>t.id===selected.input.value);
+      const title=prev?.name||name.input.value.trim();
+      ctx.check(title,"请输入模板名称。");
+      const publish=teamData.abilities.publish_templates;
+      if((includeVars.input.checked||includeStartup.input.checked)&&!await ctx.confirmAction("请确认已检查全部变量和命令。它们将对项目审核人或使用者可见。","保存到项目"))return;
+      return scoped.change(teamData,{action:"template",template:prev?.id||null,title,expected_version:prev?.version||0,
+         definition:definitionForSave(),publish},{message:publish?"配置已发布到 "+teamData.name:"已提交 "+teamData.name+" 审核。"});
+    }
     const prev=picked();
     const body={name:prev?.name||name.input.value.trim(),expected_version:prev?.version||0,
-      team:prev?prev.team:scope.input.value==="team",definition};
+      team:prev?prev.team:project?project.input.value==="site":scope.input.value==="team",definition:definitionForSave()};
     ctx.check(body.name,"请填写模板名称。");
     if(body.team&&!await ctx.confirmAction("团队成员都能查看这些普通变量和启动命令。确认已移除敏感内容？","发布到团队"))return;
     const still=ctx.panels.guard();
     await ctx.operations.run("保存模板",()=>ctx.request(presets+"/"+(prev?.id||draft),{method:"PUT",body}));
     if(still())await ctx.panels.back();
   });
-  ctx.openPanel("保存为模板",form);
+  ctx.openPanel(scoped?"保存配置模板":"保存为模板",form);
+  update();if(project)await scopes();
 }
 
 export async function savedTemplates(ctx,catalog){
   const list=await ctx.request(presets);
+  if(ctx.flow?.teams&&!list.items.length)return [group("box empty","暂无个人或全站配置模板。")];
   if(!list.items.length)return [element("h2","我的模板与团队模板"),group("box empty",list.can_publish?"在沙箱设置中选择「保存为模板」，即可复用环境、资源和普通变量。":"还没有可用的自定义模板。")];
   const use=t=>ctx.launch(t.definition.persistence==="memory"?"desktop":t.definition.persistence==="temporary"?"temporary":"develop",
     {...t.definition,presetName:t.name+" · 第 "+t.version+" 版"});
@@ -85,7 +149,8 @@ export async function savedTemplates(ctx,catalog){
   for(const team of [false,true]){
     const entries=list.items.filter(t=>t.team===team);
     if(!entries.length)continue;
-    const section=element("h2",team?"团队模板":"我的模板");
+    if(ctx.flow?.teams&&!entries.length)continue;
+    const section=element("h2",team?ctx.flow?.teams?"全站模板":"团队模板":"我的模板");
     const grid=group("template-catalog");
     for(const t of entries){
       const open=ctx.button("使用模板",()=>use(t),"primary");

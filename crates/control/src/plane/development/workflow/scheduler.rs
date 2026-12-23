@@ -35,6 +35,9 @@ pub(super) fn start(app: Weak<Config>, root: Unified, limit: Arc<Semaphore>) {
                 let config = config.clone();
                 work.spawn(async move {
                     if let Some(hub) = config.dev.as_ref() {
+                        if team::purge_due(hub).await.is_err() {
+                            eprintln!("Project reclamation deferred");
+                        }
                         let _ = library::sweep(hub).await;
                     }
                 });
@@ -51,6 +54,7 @@ pub(super) fn start(app: Weak<Config>, root: Unified, limit: Arc<Semaphore>) {
 async fn due(db: &AnyPool, n: usize) -> R<Vec<String>> {
     Ok(sqlx::query_scalar(
         "SELECT id FROM flow_steps WHERE state NOT IN ('passed','failed','cancelled','delivered')
+        AND EXISTS(SELECT 1 FROM flow_runs r WHERE r.id=flow_steps.run AND NOT r.awaiting)
         AND due<=$1 AND (claim IS NULL OR lease<=$1) ORDER BY due,ordinal LIMIT $2",
     )
     .bind(now())
@@ -73,7 +77,7 @@ async fn claim(db: &AnyPool, id: &str) -> R<Option<Work>> {
     // Lock the run while granting a slot, so two consumers cannot both take
     // the last slot of a plan with an explicit concurrency limit.
     let Some(row)=sqlx::query("SELECT r.auth,r.spec,r.space,s.record,s.revision FROM flow_steps s JOIN flow_runs r ON s.run=r.id
-        WHERE s.id=$1 AND s.state NOT IN ('passed','failed','cancelled','delivered')
+        WHERE s.id=$1 AND NOT r.awaiting AND s.state NOT IN ('passed','failed','cancelled','delivered')
         AND s.due<=$2 AND (s.claim IS NULL OR s.lease<=$2) FOR UPDATE OF r,s SKIP LOCKED")
        .bind(id).bind(now()).fetch_optional(&mut *tx).await? else{return Ok(None)};
     let step: Step = decode(row.try_get("record")?)?;

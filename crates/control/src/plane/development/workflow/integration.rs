@@ -35,7 +35,7 @@ pub(super) async fn authenticate(hub: &Hub, headers: &HeaderMap) -> R<Option<Tic
     if nonce.len() != 64 || !nonce.bytes().all(|v| v.is_ascii_hexdigit()) {
         return Err(unauthorized());
     }
-    let row=sqlx::query("SELECT space,plan,verifier FROM flow_integrations WHERE id=$1 AND revoked IS NULL AND expires>$2")
+    let row=sqlx::query("SELECT i.space,i.plan,i.verifier FROM flow_integrations i JOIN flow_spaces s ON s.id=i.space AND s.lifecycle='active' WHERE i.id=$1 AND i.revoked IS NULL AND i.expires>$2")
        .bind(id.to_string()).bind(now()).fetch_optional(&hub.db).await?.ok_or_else(unauthorized)?;
     let check: String = row.try_get("verifier")?;
     if !bool::from(check.as_bytes().ct_eq(digest(value.as_bytes()).as_bytes())) {

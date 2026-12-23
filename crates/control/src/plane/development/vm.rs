@@ -111,8 +111,9 @@ impl Unified {
     pub(super) async fn disk_permissions(
         &self,
         image: &model::Image,
+        space: Option<Uuid>,
     ) -> Result<Option<goldenhoop_store::DiskGrant>, Fault> {
-        if self.caller.is_none() {
+        if self.caller.is_none() && space.is_none() {
             return Ok(Some(goldenhoop_store::DiskGrant {
                 user_id: self.id,
                 can_use: true,
@@ -121,6 +122,27 @@ impl Unified {
         }
         // Only the browser login path binds a stable principal to an enumerated
         // resource scope. A service API key cannot impersonate a recipient.
+        if let Some(team) = space
+            && self.caller.is_none()
+        {
+            let db = self.store()?.development_catalog().map_err(fault)?;
+            let mask = goldenhoop_store::team::image_rights(
+                &mut *db.acquire().await?,
+                team,
+                self.id,
+                image.id,
+                image.sha256.as_deref().ok_or_else(missing)?,
+            )
+            .await
+            .map_err(fault)?;
+            return Ok((mask & goldenhoop_store::team::USE != 0).then_some(
+                goldenhoop_store::DiskGrant {
+                    user_id: self.id,
+                    can_use: true,
+                    can_snapshot: mask & goldenhoop_store::team::SNAPSHOT != 0,
+                },
+            ));
+        }
         let Some(owner) = self.principal.filter(|_| {
             self.caller
                 .as_ref()
@@ -129,7 +151,8 @@ impl Unified {
             return Ok(None);
         };
         self.store()?
-            .disk_grant(
+            .project_disk_grant(
+                space,
                 image.id,
                 image.sha256.as_deref().ok_or_else(missing)?,
                 owner,
@@ -141,10 +164,14 @@ impl Unified {
         &self,
         hub: &Hub,
         s: &Settings,
+        space: Option<Uuid>,
     ) -> Result<model::Image, Fault> {
         let image = hub.approved_vm(s, true)?;
         if image.admin_only {
-            let grant = self.disk_permissions(&image).await?.ok_or_else(missing)?;
+            let grant = self
+                .disk_permissions(&image, space)
+                .await?
+                .ok_or_else(missing)?;
             if !grant.can_use || s.memory && !grant.can_snapshot {
                 return Err(missing());
             }
@@ -160,9 +187,14 @@ impl Unified {
         }
         Ok(image)
     }
-    pub(super) async fn check_environment(&self, hub: &Hub, s: &Settings) -> Result<(), Fault> {
+    pub(super) async fn check_environment(
+        &self,
+        hub: &Hub,
+        s: &Settings,
+        space: Option<Uuid>,
+    ) -> Result<(), Fault> {
         if s.vm() {
-            let image = self.workspace_image(hub, s).await?;
+            let image = self.workspace_image(hub, s, space).await?;
             if image.admin_only && s.machine {
                 return Err(Fault(
                     FORBIDDEN,
@@ -183,7 +215,7 @@ impl Unified {
         if w.pending_disk.is_some() {
             return Err(Fault::conflict("Disk request awaiting reconciliation"));
         }
-        let image = self.workspace_image(hub, &w.settings).await?;
+        let image = self.workspace_image(hub, &w.settings, w.space).await?;
         let member = self.dev_member()?;
         if w.sandbox.is_none() && w.settings.prefer_warm {
             self.try_warm(hub, w).await?

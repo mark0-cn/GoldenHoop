@@ -149,6 +149,17 @@ function userMessage(error) {
   if (error.name==="TimeoutError") return "服务响应超时。请刷新查看进度，已提交的操作可能仍在执行。";
   if (error instanceof TypeError && /fetch/i.test(error.message)) return "连接中断。请检查网络，刷新核对操作结果。";
   const known=[
+    [/Project has active or retained/i,"仍有在用资源。请查看项目删除清单，处理完成后重试。"],
+    [/Windows data disk not mounted/i,"尚未确认 GH-Projects 数据盘已挂载，请启动 Windows 后重新检查。"],
+    [/Windows data disk file changed/i,"文件或目录已变化，请刷新列表再操作。"],
+    [/Data disk folder not empty/i,"文件夹里还有内容，请先移走或删除其中的文件。"],
+    [/Windows data disk file busy/i,"Windows 未完成操作。请检查文件是否被占用、盘内剩余空间和文件名。"],
+    [/Project image still linked/i,"这个版本仍有关联项目，须先解除项目引用。回收站内的项目也会保留引用。"],
+    [/Project image still in use/i,"项目中还有沙箱或保留盘使用这个版本，请先处理关联资源。"],
+    [/Project sandbox limit/i,"当前项目的运行名额已用完。请先释放环境或联系项目负责人调整。"],
+    [/Project name already used/i,"你已拥有同名项目，请检查回收站或更换名称。"],
+    [/Another member is responsible/i,"任务已交给其他成员，请刷新确认。"],
+    [/The project changed or is busy/i,"项目已更新，请刷新后核对再操作。"],
     [/CI requires an offline/i,"流水线需要使用新建的离线环境，并在成功后自动释放。"],
     [/desktop screenshot/i,"请检查桌面截屏权限和当前实例状态。"],
     [/workflow trigger/i,"流水线授权已过期或已被撤销。"],
@@ -288,7 +299,7 @@ function detail(title, value) {
   return button(title, () => openPanel(title, element("pre", JSON.stringify(value, null, 2))));
 }
 
-async function request(path, { method="GET", body, key, stream=false, signal, partHash, desktopFile=false,projectChunk=false } = {}) {
+async function request(path, { method="GET", body, key, stream=false, signal, partHash, desktopFile=false,driveFolder=null,projectChunk=false } = {}) {
   const url = new URL(path, root);
   check(token && url.origin === root.origin && url.pathname.startsWith(root.pathname), "无效的服务地址。");
   const headers = { Authorization:"Bearer " + token };
@@ -296,7 +307,9 @@ async function request(path, { method="GET", body, key, stream=false, signal, pa
     check(method==="PUT"&&/^v1\/workflow\/[a-f0-9-]{36}\/uploads\/[a-f0-9-]{36}\/\d+$/.test(path)&&body instanceof Blob,"项目分片地址无效。");
     headers["Content-Type"]="application/octet-stream";
   }else if(desktopFile){
-    check(method==="PUT"&&/^v1\/desktop-tools\/[a-f0-9-]{36}\/files$/.test(path)&&body instanceof File,"文件或桌面无效。");
+    const valid=driveFolder===null?/^v1\/desktop-tools\/[a-f0-9-]{36}\/files$/:/^v1\/desktop-tools\/[a-f0-9-]{36}\/drive$/;
+    check(method==="PUT"&&valid.test(path)&&body instanceof File,"文件或桌面无效。");
+    if(driveFolder!==null)headers["X-GH-Folder"]=btoa(String.fromCharCode(...new TextEncoder().encode(driveFolder)));
     headers["Content-Type"]="application/octet-stream";
     headers["X-GH-File-Size"]=String(body.size);
     headers["X-GH-File-Name"]=btoa(String.fromCharCode(...new TextEncoder().encode(body.name)));
@@ -2176,6 +2189,8 @@ const views = {
   projects:()=>center().view(),files:()=>workbench.storage(),
   archives:()=>workbench.archives(),volumes:()=>workbench.volumes(),images:()=>workbench.images(),
   network:()=>workbench.network(),connections:()=>workbench.connections(),client:()=>workbench.preferences(),sandbox:()=>workbench.detail(),
+  team:()=>workbench.context.flow.teamPage(),
+  "team-home":()=>workbench.context.flow.teamPage(true),
   jobs:()=>health.workflow&&access?.personal?workbench.context.flow.tests():jobs.view(),
   "test-runs":()=>workbench.context.flow.tests(),
   overview, sandboxes:()=>workbench.list(location.hash==="#workspaces"?"desktop":undefined),
@@ -2187,7 +2202,7 @@ let intervalSeconds = 0;
 let timer;
 function schedule() {
   clearTimeout(timer);
-  if (!token || !["#overview","#projects","#files","#jobs","#test-runs","#cluster","#workspaces","#sandboxes","#snapshots","#pools","#skill","#images","#archives",""].includes(location.hash)) return;
+  if (!token || !["#overview","#projects","#team-home","#files","#jobs","#test-runs","#cluster","#workspaces","#sandboxes","#snapshots","#pools","#skill","#images","#archives",""].includes(location.hash)) return;
   const busy=content.querySelector(".in-progress,[data-pending=true]");
   const live=content.querySelector("[data-live=true]");
   const delay=busy?3000:live?10000:intervalSeconds*1000;
@@ -2218,6 +2233,8 @@ async function refresh(quiet=false) {
   if (!quiet) {
     create.hidden = true;
     content.setAttribute("aria-busy","true");
+    // An old page may contain controls with the same names but another scope.
+    content.inert=true;
   }
   byId("notice").textContent="";
   try {
@@ -2284,6 +2301,7 @@ async function refresh(quiet=false) {
     }
   } finally {
     if (view === activeView) {
+      content.inert=false;
       content.removeAttribute("aria-busy");
       schedule();
     }
@@ -2324,7 +2342,7 @@ async function enterConsole(login,resuming=false){
       check(access&&!access.administrator,"账号权限校验失败，请重新登录。");
       if(!resuming)accountModule.remember(login.resume);
       access.personal=true;
-      if(!["sandboxes","sandbox","templates","files","archives","client","",...(health.workflow?["snapshots","jobs","test-runs"]:[])].includes(location.hash.slice(1).split("/")[0])){
+      if(!["sandboxes","sandbox","templates","files","archives","client","",...(health.workflow?["snapshots","jobs","test-runs","team","team-home"]:[])].includes(location.hash.slice(1).split("/")[0])){
         history.replaceState(null,"","#sandboxes");
       }
       const remaining=Date.parse(login.expires_at)-Date.now();

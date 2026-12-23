@@ -43,15 +43,23 @@ impl Context<'_> {
             if !image.spec.managed {
                 spec.desktop = true
             }
-            if let Some(defaults) = defaults {
+            if let Some(defaults) = boot_map(self.hub, Some(self.space))
+                .await?
+                .get(&image.id)
+                .copied()
+                .or(defaults)
+            {
                 spec.cpu_millis.get_or_insert(defaults.cpu_millis);
                 spec.memory_mib.get_or_insert(defaults.memory_mib);
             }
         }
         let mut w = Workspace::from_launch(self.actor, spec)?;
+        w.space = (self.actor != self.space).then_some(self.space);
         w.extra_hosts
             .retain(|h| !self.hub.defaults.borrow().domains.contains(h));
-        self.user.check_environment(self.hub, &w.settings).await?;
+        self.user
+            .check_environment(self.hub, &w.settings, w.space)
+            .await?;
         if w.settings.display.is_some()
             && !w.settings.vm()
             && !self.hub.displays.contains(&w.settings.environment)
@@ -88,7 +96,7 @@ impl Context<'_> {
             }
             let w = w.ok_or_else(gone)?;
             let image = self.hub.approved_vm(&w.settings, true)?;
-            let rights = self.user.disk_permissions(&image).await?;
+            let rights = self.user.disk_permissions(&image, w.space).await?;
             if image.admin_only && !rights.as_ref().is_some_and(|r| r.can_use) {
                 return Err(denied());
             }
@@ -229,7 +237,9 @@ impl Context<'_> {
         {
             return Err(busy());
         }
-        self.user.check_environment(self.hub, &w.settings).await?;
+        self.user
+            .check_environment(self.hub, &w.settings, w.space)
+            .await?;
         self.user.check_display(config, &w.settings)?;
         let opened = if w.ready {
             Ok(())

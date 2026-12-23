@@ -18,7 +18,7 @@ export function createProject(ctx,api){
   ctx.openPanel("新建项目空间",element("p","文件、构建版本和测试记录独立保存。只有你主动邀请的成员能访问。"),
     ctx.form([name],"创建项目",async()=>{
       const result=await api.call(api.home.personal,"project_create",{name:name.input.value.trim()});
-      await api.finish("项目已创建。",result.space,"files");
+      await api.finish("项目已创建。",result.space,api.teams?"team-home":"files");
     }));
 }
 function manage(ctx,api,d){
@@ -31,7 +31,7 @@ function manage(ctx,api,d){
     await api.call(id,"project_update",{quota_mib:number(quota),retention_days:number(days)});
     await api.finish("已更新项目存储策略。",id);
   });
-  if(p.personal){ctx.openPanel("我的文件 · 存储策略",settings);return}
+  if(p.personal||api.teams){ctx.openPanel(api.title(id)+" · 存储策略",settings);return}
   const type=select("成员类型",[["email","团队账号"],...(ctx.admin()?[["key_id","已签发的 API 密钥 ID"]]:[])]);
   const address=field("账号邮箱或密钥 ID","","email",{placeholder:"已激活的账号邮箱"});
   type.input.onchange=()=>{address.input.type=type.input.value==="email"?"email":"text";address.input.value="";address.input.placeholder=type.input.value==="email"?"已激活的账号邮箱":"只填 ID，不要填写令牌"};
@@ -54,7 +54,7 @@ async function history(ctx,api,id){
   ctx.openPanel("使用记录 · "+api.title(id),table(["时间","操作","操作人","结果"],items.map(i=>[
     date(i.at),verbs[i.action]||i.action,i.actor===api.home.actor?"我":short(i.actor),status[i.detail]||i.detail||"—"])));
 }
-async function sharePicker(ctx,api,space,files){
+export async function sharePicker(ctx,api,space,files,collect=null){
   const active=ctx.panels.guard();
   const list=await ctx.request("v1/workflow/"+ctx.uuid(space)+"/share-recipients");
   if(!active())return;
@@ -71,13 +71,35 @@ async function sharePicker(ctx,api,space,files){
   filter.input.onkeydown=e=>{if(e.key==="Enter")e.preventDefault()};
   const picked=group("flow-items",...files.map(f=>group("row",element("strong",f.path),element("small",f.version+" · "+formatSize(f.size)))));
   const hint=element("p","对方将在「我的文件」收到这次选中的版本，可下载或另存。你可以随时撤销共享，已下载或另存的副本仍会保留。","flow-info");
+  if(collect)hint.textContent="确认后先在「"+api.title(space)+"」保存所选文件的版本，再发送给选中的同事。不会共享整块数据盘。"+hint.textContent;
   let next="",key;
-  const form=ctx.form([picked,filter.label,recipient.label,hint],"确认共享",async()=>{
-    const to=ctx.uuid(recipient.input.value);
-    if(to!==next){key=ctx.key();next=to}
-    const result=await api.call(space,"file_share",{recipient:to,files:files.map(f=>f.id)},key);
-    ctx.check(result.recipient===to&&result.shares?.length===files.length,"请刷新核对共享结果。");
-    await ctx.panels.close();await ctx.refresh();ctx.notice("已共享 "+files.length+" 个文件版本，可在「我共享的」中撤销。");
+  const recent=api.teams?.quickRecipients(members,recipient);
+  const hours=select("有效期",[["24","1 天"],["168","7 天"],["720","30 天"],["8760","1 年"]]);
+  hours.input.value="168";
+  const extra=api.teams?group("flow-items",...members.map(m=>{
+    const c=checkField(m.label);c.input.value=m.id;return c.label;
+  })):null;
+  const multi=element("details",null,"flow-attachments");
+  if(extra)multi.append(element("summary","同时共享给其他成员"),extra);
+  const form=ctx.form([picked,...(recent?[recent]:[]),filter.label,recipient.label,...(api.teams?[multi,hours]:[]),hint],"确认共享",async()=>{
+    const users=new Set([ctx.uuid(recipient.input.value),...Array.from(extra?.querySelectorAll("input:checked")||[],b=>ctx.uuid(b.value))]);
+    if(collect){
+      files=await collect();
+      collect=null;
+      ctx.check(files.length&&files.every(f=>f.id),"尚未保存可共享的版本。");
+    }
+    const targets=Array.from(users);
+    const fingerprint=JSON.stringify([targets,hours.input.value]);
+    if(next!==fingerprint){next=fingerprint;key=targets.map(()=>ctx.key())}
+    let count=0;
+    for(const [i,to] of targets.entries()){
+      try{
+        const result=await api.call(space,api.teams?"share_versions":"file_share",{recipient:to,files:files.map(f=>f.id),...(api.teams?{hours:Number(hours.input.value)}:{})},key[i]);
+        ctx.check(result.recipient===to&&result.shares?.length===files.length,"请刷新核对共享结果。");
+        api.teams?.remember(to);count++;
+      }catch(e){throw new Error("已完成 "+count+"/"+targets.length+" 人。"+ctx.userMessage(e))}
+    }
+    await ctx.panels.close();await ctx.refresh();ctx.notice("已将 "+files.length+" 个文件版本共享给 "+count+" 人，可在「我共享的」中撤销。");
   });
   ctx.openPanel("共享文件",form);
 }
@@ -105,7 +127,7 @@ function sharedTable(ctx,api,space,items,sent){
         }));
       }));
     }
-    return [group("wb-title",element("strong",f.path),element("small",f.version+" · "+formatSize(f.size))),f.peer,date(f.created),actions];
+    return [group("wb-title",element("strong",f.path),element("small",f.version+" · "+formatSize(f.size))),f.peer,group("wb-title",element("span",date(f.created)),f.expires?element("small","到期 "+date(f.expires)):null),actions];
   });
   return table(["文件 / 版本",sent?"共享给":"分享人","共享时间","操作"],rows,"没有匹配的共享文件。");
 }
@@ -124,9 +146,12 @@ export async function storageView(ctx,api){
       return fallback;
     }
   };
-  const sharing=!!api.home.file_sharing&&mine&&!api.home.bound;
+  const team=api.teams&&api.teamId()?await api.teams.load(id):null;
+  const sharing=!!api.home.file_sharing&&(mine||!!team)&&!api.home.bound;
+  const canShare=items=>sharing&&writable&&(mine||team?.abilities.share_files||items.every(f=>team?.requests.some(r=>r.actor===api.home.actor&&r.object===f.id&&r.purpose==="share"&&r.phase==="approved")));
   const [data,inventory,shares]=await Promise.all([api.list(id),optionalRuntime(ctx.inventory(),{rows:[]}),
     sharing?ctx.request("v1/workflow/"+ctx.uuid(id)+"/shares").catch(e=>{if(ctx.login.aborted||e.status===401)throw e;return null}):null]);
+  const received=(shares?.objects||[]).filter(s=>!s.sent),sent=(shares?.objects||[]).filter(s=>s.sent);
   const active=api.filter(inventory.rows).filter(r=>r.box&&r.state==="running"&&!r.unassigned&&(!r.viewer||r.work?.vm?.desktop_tools));
   const actions=group("actions");
   const head=group("section-title flow-head",group("wb-title",element("h2","项目文件"),element("small",
@@ -145,18 +170,27 @@ export async function storageView(ctx,api){
   const project=button("项目管理",()=>{
     const choices=group("project-actions");
     if(!api.home.bound&&api.home.write)choices.append(button("新建项目",()=>createProject(ctx,api)));
-    if(mine&&!api.home.bound&&writable)choices.append(button(api.project.personal?"存储策略":"项目成员与策略",()=>manage(ctx,api,data)));
+    if(team)choices.append(button("项目设置",()=>api.teams.settings(id)),button("成员与权限",async()=>{await panels.close();location.hash="team"}));
+    if(mine&&!api.home.bound&&writable)choices.append(button(api.project.personal||team?"存储策略":"项目成员与策略",()=>manage(ctx,api,data)));
     choices.append(button("使用记录",()=>history(ctx,api,id)));
     openPanel("项目管理 · "+api.title(id),element("p","文件原始大小 "+formatSize(data.logical_bytes)+"，去重后占用 "+formatSize(data.stored_bytes)+"。"),choices);
   });
   if(writable)actions.append(browse,add);
   actions.append(project);
+  if(team)project.textContent="存储管理";
   const box=group("flow-storage",input);
   const view=api.viewState("files");
+  const focus=location.hash.startsWith("#files/"+id+"/")?location.hash.split("/")[2]:null;
+  const focused=focus&&data.items.find(item=>item.id===focus);
+  if(focus){
+    const match=focused;
+    check(match,"文件版本不存在或已撤销。");
+    api.folder="";view.tab="all";view.query=match.path;
+  }
   const search=finder("搜索项目文件","文件名、版本、提交号",view.query);
   const strip=filters(ctx,"文件分类",[["all","全部文件"],["build","构建制品"],["result","测试结果"],
-    ...(sharing&&api.project.personal?[["received","收到的共享",shares?.received.length]]:[]),
-    ...(sharing?[["sent","我共享的",shares?.sent.length]]:[])],view.tab,
+    ...(sharing&&api.project.personal?[["received","收到的共享",(shares?.received.length||0)+received.length]]:[]),
+    ...(sharing?[["sent","我共享的",(shares?.sent.length||0)+sent.length]]:[])],view.tab,
     value=>{view.tab=value;api.folder="";render()});
   function resetFilter(){view.tab="all";view.query=search.input.value="";strip.apply("all")}
   const crumbs=group("flow-path");
@@ -220,6 +254,7 @@ export async function storageView(ctx,api){
       if(await confirmAction("删除「"+f.path+"」"+(folder?"":" 的这个版本")+"？已分发的副本不受影响。","删除"))
         await save("file_delete",{file:f.id},"已删除。");
     },"danger"));
+    if(api.teams&&!folder)row.append(ctx.copyButton("复制版本链接",api.teams.linkTo("files",id,f.id)),element("small","链接只供已有权限的成员使用。"));
     openPanel(f.path,element("p",kinds[f.kind]+" · "+formatSize(f.size)+" · "+date(f.created_at)),
       element("small","创建人 "+(f.actor===api.home.actor?"我":short(f.actor))+" · "+(f.expires_at?"保留至 "+date(f.expires_at):"长期保留")),
       f.source?element("code","来源 "+f.source):null,f.commit?element("code","提交 "+f.commit):null,row,
@@ -231,7 +266,7 @@ export async function storageView(ctx,api){
     const targets=api.writable().filter(([space])=>space!==id);
     batch.replaceChildren(element("strong","已选 "+selected.size+" 个文件"),button("发送到沙箱",()=>api.choose(id,[...selected.values()])),
       button("创建测试任务",()=>api.choose(id,[...selected.values()],true),"primary"),
-      ...(sharing&&writable&&[...selected.values()].every(f=>f.kind!=="folder")?[button("共享",()=>sharePicker(ctx,api,id,[...selected.values()]))]:[]),
+      ...(canShare([...selected.values()])&&[...selected.values()].every(f=>f.kind!=="folder")?[button("共享",()=>sharePicker(ctx,api,id,[...selected.values()]))]:[]),
       button("移动",()=>place(null)),button("复制到项目",()=>place(targets)),button("下载",async()=>{for(const f of selected.values())await api.download(f)}),
       button("删除",async()=>{
         if(!await confirmAction("将删除已选择的 "+selected.size+" 个文件版本。已送达沙箱的副本不受影响。","删除所选"))return;
@@ -281,11 +316,15 @@ export async function storageView(ctx,api){
     if(shared){
       selected.clear();selectedFiles();
       const items=shares?.[tab].filter(f=>[f.path,f.version,f.peer].join(" ").toLowerCase().includes(text));
-      area.replaceChildren(items?sharedTable(ctx,api,id,items,tab==="sent"):group("flow-note","暂时无法读取共享列表。",button("重试",()=>ctx.refresh())));
+      const objects=(tab==="sent"?sent:received).filter(s=>[s.title,s.peer].join(" ").toLowerCase().includes(text));
+      area.replaceChildren();
+      if(objects.length)area.append(api.teams.sharedObjects(objects,id));
+      if(items?.length||!objects.length)area.append(items?sharedTable(ctx,api,id,items,tab==="sent"):group("flow-note","暂时无法读取共享列表。",button("重试",()=>ctx.refresh())));
       return;
     }
     const files=[],dirs=new Map();
     for(const f of data.items){
+      if(focus&&f.id!==focus&&view.query===focused?.path)continue;
       if(text&&!([f.path,f.version,f.commit].join(" ").toLowerCase().includes(text)))continue;
       if(tab!=="all"){if(f.kind===tab)files.push(f);continue}
       const prefix=api.folder?api.folder+"/":"";
@@ -306,8 +345,13 @@ export async function storageView(ctx,api){
       label.title=f.path;
       const caption=group("wb-title",label,element("small",[kinds[f.kind],f.kind==="build"?f.version:null,f.commit, f.run?"任务 "+short(f.run):null].filter(Boolean).join(" · ")));
       if(!folder){
-        if(writable&&api.home.execute)tools.append(button("发送到沙箱",()=>api.choose(id,[f]),"wb-link"),button("测试",()=>api.choose(id,[f],true),"wb-link"));
-        if(sharing&&writable)tools.append(button("共享",()=>sharePicker(ctx,api,id,[f]),"wb-link"));
+        if(writable&&api.home.execute)tools.append(button("发送到沙箱",()=>api.choose(id,[f]),"wb-link"),button(team?"提交测试":"测试",()=>api.choose(id,[f],true),"wb-link"));
+        if(canShare([f]))tools.prepend(button("共享",()=>sharePicker(ctx,api,id,[f]),"team-share"));
+        else if(team&&writable){
+          const pending=team.requests.some(r=>r.actor===api.home.actor&&r.object===f.id&&r.purpose==="share"&&r.phase==="pending");
+          if(pending)tools.append(element("small","共享待审批"));
+          else tools.prepend(button("申请共享",()=>api.teams.change(team,{action:"request",purpose:"share",object:f.id},{message:"已提交共享申请。"}),"team-share"));
+        }
         tools.append(button("下载",()=>api.download(f)));
       }
       if(f.id){
@@ -333,9 +377,9 @@ export async function storageView(ctx,api){
   const volumes=api.filter(inventory.rows).filter(r=>r.work?.vm?.project_mib);
   if(volumes.length){
     const rows=volumes.map(r=>[api.name(r),formatSize(r.work.vm.project_mib*2**20),r.state==="running"?"已挂载":"已保留",
-      !r.unassigned&&ctx.can("execute")&&r.state==="running"?button("进入桌面",()=>ctx.go(r.id,"desktop")):!r.unassigned&&r.state==="stopped"&&ctx.can("execute")&&ctx.can("write")?button("启动桌面",()=>ctx.act(r,"open")):"—"]);
-    out.push(group("flow-stack",element("h2","Windows 项目盘"),element("small","项目盘跟随各自的沙箱。进入 Windows 后打开 GH-Projects 盘，删除沙箱也会删除该盘。"),
-      table(["沙箱","项目盘容量","状态","操作"],rows)));
+      r.member?"仅使用人可操作":!r.unassigned&&ctx.can("execute")&&r.state==="running"?group("actions",api.teams&&r.work.vm.desktop_tools?button("打开文件",()=>api.drive(r),"primary"):null,button("进入桌面",()=>ctx.go(r.id,"desktop"))):!r.unassigned&&r.state==="stopped"&&ctx.can("execute")&&ctx.can("write")?button("启动桌面",()=>ctx.act(r,"open")):"—"]);
+    out.push(group("flow-stack",element("h2",api.teams?"沙箱数据盘 · GH-Projects":"Windows 项目盘"),element("small","数据盘归各自的沙箱使用。停止后保留，删除沙箱时一并删除。只共享你选中的文件版本。"),
+      table(["沙箱","数据盘容量","状态","操作"],rows)));
   }
   if(active.length&&writable&&api.home.execute){
     const entries=active.map(r=>[api.name(r),r.viewer?"Windows 公共桌面":"工作目录",

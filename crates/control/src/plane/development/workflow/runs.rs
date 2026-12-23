@@ -1,6 +1,6 @@
 //! Persist exact inputs and per-target outcomes. Labels, project names and
-//! dashboard filters have no effect on authority. Templates start only as
-//! the submitting principal, never as the project owner or a teammate.
+//! dashboard filters have no effect on authority. Pending transfers do
+//! not run until a named member accepts and independently passes admission.
 use super::*;
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -210,7 +210,7 @@ fn basic(plan: &Plan) -> R<()> {
 }
 
 impl Context<'_> {
-    async fn validate_plan(&self, p: &Plan) -> R<Definition> {
+    pub(super) async fn validate_plan(&self, p: &Plan) -> R<Definition> {
         self.rights(true, true)?;
         if self.bound() && !matches!(p.mode, Mode::Deliver | Mode::Verify) {
             return Err(denied());
@@ -259,8 +259,11 @@ impl Context<'_> {
             return Err(invalid());
         }
         self.validate_plan(&plan).await?;
+        let mut tx = writer(self.db()).await?;
+        self.lock_space(&mut tx).await?;
         sqlx::query("INSERT INTO flow_plans(id,space,owner,title,created,spec) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING")
-          .bind(id.to_string()).bind(self.space.to_string()).bind(self.actor.to_string()).bind(&plan.name).bind(now()).bind(encode(&plan)?).execute(self.db()).await?;
+          .bind(id.to_string()).bind(self.space.to_string()).bind(self.actor.to_string()).bind(&plan.name).bind(now()).bind(encode(&plan)?).execute(&mut *tx).await?;
+        tx.commit().await?;
         Ok(json!({"plan_id":id,"name":plan.name,"targets":plan.targets.len()}))
     }
     pub(super) async fn run_plan(
@@ -268,6 +271,7 @@ impl Context<'_> {
         id: Uuid,
         plan: Uuid,
         inputs: Option<Vec<Uuid>>,
+        assignee: Option<Uuid>,
     ) -> R<Value> {
         let raw: Option<String> =
             sqlx::query_scalar("SELECT spec FROM flow_plans WHERE id=$1 AND space=$2 AND owner=$3")
@@ -280,7 +284,21 @@ impl Context<'_> {
         if let Some(files) = inputs {
             p.inputs = files
         }
-        self.queue(id, p, Some(plan), None).await
+        if let Some(who) = assignee
+            && (self.bound()
+                || who == self.actor
+                || self.actor == self.space
+                || !matches!(p.mode, Mode::Manual | Mode::Verify)
+                || p.targets
+                    .iter()
+                    .any(|t| !matches!(t, Target::Template { .. }))
+                || !p.argv.is_empty())
+        {
+            return Err(bad(
+                "Submit only manual or verification tasks in new project environments",
+            ));
+        }
+        self.enqueue(id, p, Some(plan), None, assignee).await
     }
 
     pub(super) async fn queue(
@@ -289,6 +307,16 @@ impl Context<'_> {
         plan: Plan,
         plan_id: Option<Uuid>,
         previous: Option<Uuid>,
+    ) -> R<Value> {
+        self.enqueue(id, plan, plan_id, previous, None).await
+    }
+    async fn enqueue(
+        &self,
+        id: Uuid,
+        plan: Plan,
+        plan_id: Option<Uuid>,
+        previous: Option<Uuid>,
+        assignee: Option<Uuid>,
     ) -> R<Value> {
         if let Ok((owner, _, _)) = self.definition(id).await {
             if owner != self.actor {
@@ -300,6 +328,9 @@ impl Context<'_> {
         let caps = self.root.store()?.budget().await.map_err(vm::fault)?;
         let mut tx = writer(self.db()).await?;
         self.lock_space(&mut tx).await?;
+        if let Some(who) = assignee {
+            self.require_tester(&mut tx, who).await?;
+        }
         let active: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM flow_steps c JOIN flow_runs r ON r.id=c.run
            WHERE r.actor=$1 AND c.state NOT IN ('passed','failed','cancelled','delivered')",
@@ -312,9 +343,9 @@ impl Context<'_> {
         {
             return Err(quota());
         }
-        sqlx::query("INSERT INTO flow_runs(id,space,actor,plan,previous,created,spec,auth) VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
+        sqlx::query("INSERT INTO flow_runs(id,space,actor,plan,previous,created,spec,auth,assignee,awaiting,submitted_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$3)")
           .bind(id.to_string()).bind(self.space.to_string()).bind(self.actor.to_string()).bind(plan_id.map(|v|v.to_string()))
-          .bind(previous.map(|v|v.to_string())).bind(now()).bind(encode(&def)?).bind(encode(&Identity::of(self.user))?)
+          .bind(previous.map(|v|v.to_string())).bind(now()).bind(encode(&def)?).bind(encode(&Identity::of(self.user))?).bind(assignee.map(|u|u.to_string())).bind(assignee.is_some())
           .execute(&mut *tx).await?;
         for f in &def.files {
             let n=sqlx::query("INSERT INTO flow_pins(run,file_id) SELECT $1,id FROM flow_files WHERE space=$2 AND id=$3 AND path=$4")
@@ -331,7 +362,9 @@ impl Context<'_> {
         }
         tx.commit().await?;
         self.hub.engine()?.notify.notify_one();
-        Ok(json!({"run":id,"queued":plan.targets.len(),"plan_id":plan_id}))
+        Ok(
+            json!({"run":id,"queued":if assignee.is_none(){plan.targets.len()}else{0},"awaiting":assignee.is_some(),"assignee":assignee,"plan_id":plan_id}),
+        )
     }
     async fn steps(&self, id: Uuid) -> R<Vec<Step>> {
         sqlx::query_scalar::<_, String>(
@@ -346,7 +379,7 @@ impl Context<'_> {
     }
     pub(super) async fn retry(&self, id: Uuid, run: Uuid) -> R<Value> {
         let (owner, plan_id, def) = self.definition(run).await?;
-        if self.actor != owner {
+        if self.actor != owner && !self.assigned(run).await? {
             return Err(denied());
         }
         let mut plan = def.plan;
@@ -372,7 +405,11 @@ impl Context<'_> {
         note: String,
     ) -> R<Value> {
         self.rights(true, true)?;
-        if self.definition(run).await?.0 != self.actor {
+        let author = self.definition(run).await?.0;
+        let delegate = author != self.actor;
+        if delegate
+            && (!matches!(decision, Decision::Pass | Decision::Fail) || !self.assigned(run).await?)
+        {
             return Err(denied());
         }
         if (step.is_none() && decision != Decision::Cancel)
@@ -382,12 +419,38 @@ impl Context<'_> {
             return Err(invalid());
         }
         let mut tx = writer(self.db()).await?;
+        self.lock_space(&mut tx).await?;
+        let latest: Option<(Option<String>, Option<i64>)> = sqlx::query_as(
+            "SELECT assignee,accepted FROM flow_runs WHERE space=$1 AND id=$2 FOR UPDATE",
+        )
+        .bind(self.space.to_string())
+        .bind(run.to_string())
+        .fetch_optional(&mut *tx)
+        .await?;
+        let (assignee, accepted) = latest.ok_or_else(gone)?;
+        if delegate && (assignee != Some(self.actor.to_string()) || accepted.is_none()) {
+            return Err(denied());
+        }
+        if !delegate
+            && matches!(decision, Decision::Pass | Decision::Fail)
+            && assignee.is_some_and(|a| a != self.actor.to_string())
+        {
+            return Err(Fault::conflict(
+                "Another member is responsible for this test",
+            ));
+        }
         let current: Vec<String> = sqlx::query_scalar(
             "SELECT record FROM flow_steps WHERE run=$1 ORDER BY ordinal FOR UPDATE",
         )
         .bind(run.to_string())
         .fetch_all(&mut *tx)
         .await?;
+        if decision == Decision::Cancel {
+            sqlx::query("UPDATE flow_runs SET awaiting=false WHERE id=$1 AND awaiting")
+                .bind(run.to_string())
+                .execute(&mut *tx)
+                .await?;
+        }
         let mut selected = 0;
         for item in current {
             let s: Step = decode(&item)?;
@@ -434,6 +497,9 @@ impl Context<'_> {
     pub(super) async fn report(&self, id: Uuid, compare: Option<Uuid>) -> R<Value> {
         let (owner, plan, def) = self.definition(id).await?;
         let rows = self.steps(id).await?;
+        let (assignee,accepted,assignment_revision,submitter,awaiting):(Option<String>,Option<i64>,i64,String,bool)=sqlx::query_as("SELECT assignee,accepted,assignment_revision,coalesce(submitted_by,actor),awaiting FROM flow_runs WHERE id=$1 AND space=$2")
+            .bind(id.to_string()).bind(self.space.to_string()).fetch_one(self.db()).await?;
+        let delegate = self.assigned(id).await?;
         let mut diff = vec![];
         if let Some(other) = compare {
             self.definition(other).await?;
@@ -447,7 +513,7 @@ impl Context<'_> {
         let terminal = rows.iter().all(|s| s.state.terminal());
         let count = |phase: Stage| rows.iter().filter(|s| s.state == phase).count();
         Ok(
-            json!({"run":id,"name":def.plan.name,"mode":def.plan.mode,"owner":owner,"mine":owner==self.actor,
+            json!({"run":id,"name":def.plan.name,"mode":def.plan.mode,"owner":owner,"mine":owner==self.actor,"assignee":assignee,"submitted_by":submitter,"awaiting":awaiting,"accepted":accepted,"assignment_revision":assignment_revision,"delegate":delegate,
             "plan_id":plan,"inputs":def.files,"output_paths":def.plan.outputs,"steps":rows,"terminal":terminal,"diff":diff,
             "passed":count(Stage::Passed),"failed":count(Stage::Failed),"cancelled":count(Stage::Cancelled),
             "delivered":count(Stage::Delivered),"held":count(Stage::Held),"manual":count(Stage::Manual),
@@ -462,7 +528,7 @@ impl Context<'_> {
             plans.push(json!({"id":r.try_get::<String,_>("id")?,"name":r.try_get::<String,_>("title")?,
                 "created_at":r.try_get::<i64,_>("created")?,"plan":spec}))
         }
-        let rows=sqlx::query("SELECT r.id,r.actor,r.created,r.plan,r.previous,r.spec::jsonb->'plan'->>'name' AS name,
+        let rows=sqlx::query("SELECT r.id,r.actor,r.created,r.plan,r.previous,r.assignee,r.accepted,r.assignment_revision,coalesce(r.submitted_by,r.actor) AS submitter,r.awaiting,r.spec::jsonb->'plan'->>'name' AS name,
               r.spec::jsonb->'plan'->>'mode' AS mode,s.state,count(*) AS amount,
               min(nullif(left(s.record::jsonb->>'reason',512),'')) FILTER (WHERE s.state='failed') AS failure FROM flow_runs r JOIN flow_steps s ON s.run=r.id
               WHERE r.space=$1 GROUP BY r.id,s.state ORDER BY r.created DESC,r.id,s.state")
@@ -472,7 +538,10 @@ impl Context<'_> {
             let id: String = r.try_get("id")?;
             if jobs.last().is_none_or(|j| j["id"] != id) {
                 jobs.push(json!({"id":id,"created_at":r.try_get::<i64,_>("created")?,"name":r.try_get::<String,_>("name")?,
-                    "mine":r.try_get::<String,_>("actor")?==self.actor.to_string(),"mode":r.try_get::<String,_>("mode")?,
+                    "mine":r.try_get::<String,_>("actor")?==self.actor.to_string(),
+                    "actor":r.try_get::<String,_>("actor")?,"submitted_by":r.try_get::<String,_>("submitter")?,"awaiting":r.try_get::<bool,_>("awaiting")?,"assignee":r.try_get::<Option<String>,_>("assignee")?,
+                    "accepted":r.try_get::<Option<i64>,_>("accepted")?,"assignment_revision":r.try_get::<i64,_>("assignment_revision")?,
+                    "mode":r.try_get::<String,_>("mode")?,
                     "plan_id":r.try_get::<Option<String>,_>("plan")?,"previous":r.try_get::<Option<String>,_>("previous")?,
                     "counts":{},"total":0,"terminal":true}))
             }

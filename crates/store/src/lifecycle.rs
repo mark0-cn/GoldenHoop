@@ -116,8 +116,9 @@ async fn validate_private_review(
     let record: serde_json::Value = decode(&data)?;
     let memory = record["settings"]["memory"] == true;
     if review.is_some() && owner != installation {
-        let grant = crate::disk_access::grant(
+        let grant = crate::team::grant(
             tx,
+            crate::team::scope(&record)?,
             qemu::version(env).ok_or_else(denied)?,
             digest,
             owner.parse().map_err(|_| denied())?,

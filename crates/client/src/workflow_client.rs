@@ -24,6 +24,86 @@ impl Client {
         }
         Ok(v)
     }
+    /// Read an explicit team scope, including the caller's current grants.
+    pub async fn project_team(&self, space: Uuid) -> Result<Value> {
+        let reply: Value = self
+            .get(&format!("v1/workflow/{}/team", valid(space)?))
+            .await?;
+        if reply["id"] != space.to_string()
+            || reply["revision"].as_i64().is_none_or(|n| n < 0)
+            || !reply["state"].is_string()
+        {
+            return Err(Error::Protocol("team identity mismatch"));
+        }
+        Ok(reply)
+    }
+    /// List the environments the caller can start within this project.
+    pub async fn project_catalog(&self, space: Uuid) -> Result<Value> {
+        let reply: Value = self
+            .get(&format!("v1/sandboxes/catalog?space={}", valid(space)?))
+            .await?;
+        if reply["space"] != space.to_string() || !reply["environments"].is_array() {
+            return Err(Error::Protocol("catalog scope mismatch"));
+        }
+        Ok(reply)
+    }
+    /// Apply a single optimistic edit. Retry exactly the same input and key
+    /// on transport failure. Re-read the team on a revision conflict.
+    pub async fn team_change(
+        &self,
+        space: Uuid,
+        input: &workflow::team::Revision,
+        key: &str,
+    ) -> Result<Value> {
+        let rev = input
+            .revision
+            .checked_add(1)
+            .filter(|n| *n > 0)
+            .ok_or(Error::Protocol("invalid team revision"))?;
+        let path = format!("v1/workflow/{}/team", valid(space)?);
+        let body =
+            serde_json::to_value(input).map_err(|_| Error::Protocol("invalid team action"))?;
+        let reply: Value = Self::json(
+            self.send(Method::POST, &path, Some(body), Some(key))
+                .await?,
+        )
+        .await?;
+        if reply["space"] != space.to_string() || reply["revision"] != rev {
+            return Err(Error::Protocol("team update identity mismatch"));
+        }
+        Ok(reply)
+    }
+    /// Assign a reviewed verification plan. A receipt means pending pickup.
+    pub async fn test_submit(
+        &self,
+        space: Uuid,
+        plan_id: Uuid,
+        assignee: Uuid,
+        inputs: Option<Vec<Uuid>>,
+        key: &str,
+    ) -> Result<Value> {
+        let reply = self
+            .workflow(
+                space,
+                &Action::TestSubmit {
+                    plan_id: valid(plan_id)?,
+                    assignee: valid(assignee)?,
+                    inputs,
+                },
+                Some(key),
+            )
+            .await?;
+        if reply["assignee"] != assignee.to_string()
+            || reply["awaiting"] != true
+            || reply["run"]
+                .as_str()
+                .and_then(|s| s.parse::<Uuid>().ok())
+                .is_none_or(|v| v.is_nil())
+        {
+            return Err(Error::Protocol("invalid test submission receipt"));
+        }
+        Ok(reply)
+    }
     /// Apply an action within a single project. Supply a stable request key
     /// for writes. A run ID means submitted, not necessarily successful.
     pub async fn workflow(&self, space: Uuid, action: &Action, key: Option<&str>) -> Result<Value> {

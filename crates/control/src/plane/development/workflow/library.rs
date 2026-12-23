@@ -116,12 +116,13 @@ impl Context<'_> {
         Ok(json!(entry))
     }
     pub(super) async fn lock_space(&self, tx: &mut Tx<'_>) -> R<Uuid> {
-        let owner: String =
-            sqlx::query_scalar("SELECT owner FROM flow_spaces WHERE id=$1 FOR UPDATE")
-                .bind(self.space.to_string())
-                .fetch_optional(&mut **tx)
-                .await?
-                .ok_or_else(gone)?;
+        let owner: String = sqlx::query_scalar(
+            "SELECT owner FROM flow_spaces WHERE id=$1 AND lifecycle='active' FOR UPDATE",
+        )
+        .bind(self.space.to_string())
+        .fetch_optional(&mut **tx)
+        .await?
+        .ok_or_else(gone)?;
         if owner != self.actor.to_string() {
             let role: Option<String> =
                 sqlx::query_scalar("SELECT role FROM flow_members WHERE space=$1 AND subject=$2")
@@ -725,7 +726,7 @@ pub(super) async fn sweep(hub: &Hub) -> R<()> {
         .bind(now())
         .execute(db)
         .await?;
-    sqlx::query("DELETE FROM flow_files f WHERE f.expires<=$1 AND NOT EXISTS (SELECT 1 FROM flow_pins p WHERE p.file_id=f.id)")
+    sqlx::query("DELETE FROM flow_files f WHERE f.expires<=$1 AND EXISTS(SELECT 1 FROM flow_spaces p WHERE p.id=f.space AND p.lifecycle='active') AND NOT EXISTS (SELECT 1 FROM flow_pins p WHERE p.file_id=f.id)")
         .bind(now()).execute(db).await?;
     sqlx::query("DELETE FROM flow_mounts m WHERE NOT EXISTS(SELECT 1 FROM workspaces w WHERE w.id=m.workspace AND w.owner=m.actor)")
         .execute(db).await?;

@@ -11,8 +11,16 @@ impl Context<'_> {
         Ok(())
     }
     pub(super) async fn role(&self) -> R<Role> {
-        let row=sqlx::query("SELECT s.owner,m.role FROM flow_spaces s LEFT JOIN flow_members m ON s.id=m.space AND m.subject=$1 WHERE s.id=$2")
+        let row=sqlx::query("SELECT s.owner,m.role,s.lifecycle FROM flow_spaces s LEFT JOIN flow_members m ON s.id=m.space AND m.subject=$1 WHERE s.id=$2 AND s.lifecycle IN ('active','archived')")
           .bind(self.actor.to_string()).bind(self.space.to_string()).fetch_optional(self.db()).await?.ok_or_else(gone)?;
+        if row.try_get::<&str, _>("lifecycle")? == "archived" {
+            if row.try_get::<String, _>("owner")? != self.actor.to_string()
+                && row.try_get::<Option<String>, _>("role")?.is_none()
+            {
+                return Err(gone());
+            }
+            return Ok(Role::Reader);
+        }
         if row.try_get::<String, _>("owner")? == self.actor.to_string() {
             return Ok(Role::Owner);
         }
@@ -37,9 +45,9 @@ impl Context<'_> {
     }
     pub(super) async fn home(&self) -> R<Value> {
         let rows = sqlx::query(
-            "SELECT s.id,s.title,s.owner,s.quota,s.retention,m.role FROM flow_spaces s
+            "SELECT s.id,s.title,s.owner,s.quota,s.retention,m.role,m.team_role,s.lifecycle,s.revision,s.run_quota FROM flow_spaces s
             LEFT JOIN flow_members m ON s.id=m.space AND m.subject=$1
-            WHERE s.owner=$1 OR m.subject=$1 ORDER BY s.created,s.id",
+            WHERE (s.owner=$1 OR m.subject=$1) AND s.lifecycle IN ('active','archived') ORDER BY s.created,s.id",
         )
         .bind(self.actor.to_string())
         .fetch_all(self.db())
@@ -54,7 +62,9 @@ impl Context<'_> {
                 row.try_get("role")?
             };
             spaces.push(json!({"id":id,"name":row.try_get::<String,_>("title")?,"personal":id==self.actor.to_string(),
-                "role":role,"quota_mib":row.try_get::<Option<i64>,_>("quota")?,"retention_days":row.try_get::<Option<i64>,_>("retention")?}));
+                "role":role,"lifecycle":row.try_get::<String,_>("lifecycle")?,"revision":row.try_get::<i64,_>("revision")?,
+                 "team_role":if mine {"owner".to_owned()} else {row.try_get::<Option<String>,_>("team_role")?.unwrap_or_else(||role.clone())},
+                 "run_quota":row.try_get::<Option<i64>,_>("run_quota")?,"quota_mib":row.try_get::<Option<i64>,_>("quota")?,"retention_days":row.try_get::<Option<i64>,_>("retention")?}));
         }
         let linked:Vec<(String,String,String)>=sqlx::query_as("SELECT l.workspace,l.space,l.collect FROM flow_mounts l JOIN workspaces w ON w.id=l.workspace AND w.owner=l.actor WHERE l.actor=$1")
             .bind(self.actor.to_string()).fetch_all(self.db()).await?;
@@ -68,7 +78,7 @@ impl Context<'_> {
             json!({"actor":self.actor,"personal":self.actor,"spaces":spaces,"links":links,
            "chunk_bytes":CHUNK_BYTES,"bound":self.bound(),"write":self.rights(true,false).is_ok(),
            "execute":self.rights(true,true).is_ok(),"max_file_bytes":self.max_file().await?,
-           "file_sharing":self.share_identity(),
+           "file_sharing":self.share_identity(),"teams":1,
            "desktop_files":self.hub.qemu.as_ref().is_some_and(|q|q.upload_limit()>0)}),
         )
     }
@@ -83,7 +93,7 @@ impl Context<'_> {
         let mut tx = writer(self.db()).await?;
         let _ = self.lock_space(&mut tx).await?;
         let count: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM flow_spaces WHERE owner=$1 AND id<>$2 AND id<>owner",
+            "SELECT count(*) FROM flow_spaces WHERE owner=$1 AND id<>$2 AND id<>owner AND lifecycle<>'purged'",
         )
         .bind(self.actor.to_string())
         .bind(id.to_string())
@@ -124,7 +134,7 @@ impl Context<'_> {
         if quota_mib.is_some_and(|v| v > (i64::MAX as u64) / MIB) || retention_days == Some(0) {
             return Err(invalid());
         }
-        sqlx::query("UPDATE flow_spaces SET quota=$1,retention=$2 WHERE id=$3 AND owner=$4")
+        sqlx::query("UPDATE flow_spaces SET quota=$1,retention=$2,revision=revision+1 WHERE id=$3 AND owner=$4 AND lifecycle='active'")
             .bind(quota_mib.map(|n| n as i64))
             .bind(retention_days.map(i64::from))
             .bind(self.space.to_string())
@@ -189,6 +199,9 @@ impl Context<'_> {
         let b = store.budget().await.map_err(vm::fault)?;
         let mut tx = writer(self.db()).await?;
         self.lock_space(&mut tx).await?;
+        if role.is_none() || role == Some(Role::Reader) {
+            self.ungrant(&mut tx, who).await?;
+        }
         if let Some(r) = role {
             let others: i64 = sqlx::query_scalar(
                 "SELECT count(*) FROM flow_members WHERE space=$1 AND subject<>$2",
@@ -202,7 +215,7 @@ impl Context<'_> {
             }
             sqlx::query(
                 "INSERT INTO flow_members(space,subject,role,label) VALUES($1,$2,$3,$4)
-               ON CONFLICT(space,subject) DO UPDATE SET role=excluded.role,label=excluded.label",
+               ON CONFLICT(space,subject) DO UPDATE SET role=excluded.role,label=excluded.label,team_role=NULL",
             )
             .bind(self.space.to_string())
             .bind(who.to_string())
@@ -223,17 +236,11 @@ impl Context<'_> {
             if removed.rows_affected() != 1 {
                 return Err(gone());
             }
-            for q in [
-                "DELETE FROM flow_mounts WHERE space=$1 AND actor=$2",
-                "DELETE FROM flow_uploads WHERE space=$1 AND actor=$2",
-            ] {
-                sqlx::query(q)
-                    .bind(self.space.to_string())
-                    .bind(who.to_string())
-                    .execute(&mut *tx)
-                    .await?;
-            }
         }
+        sqlx::query("UPDATE flow_spaces SET revision=revision+1 WHERE id=$1")
+            .bind(self.space.to_string())
+            .execute(&mut *tx)
+            .await?;
         tx.commit().await?;
         self.event(
             "membership",

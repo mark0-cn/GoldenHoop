@@ -9,7 +9,8 @@ from uuid import uuid4
 from playwright.sync_api import expect
 
 
-def workbench_flows(browser, assets, origin, token):
+def workbench_flows(browser, assets, origin, token, *, team_only=False):
+    from team_browser import Team
     desktop_tool_flows(browser, assets, origin)
     reconnect_window(browser, assets, origin)
     instance, logical, physical = (str(uuid4()) for _ in range(3))
@@ -35,6 +36,7 @@ def workbench_flows(browser, assets, origin, token):
     vm_id=str(uuid4())
     vm_ref="qemu-"+vm_id.replace("-","")
     other_vm=str(uuid4())
+    team=Team(instance,principal,[vm_id,other_vm])
     demo=dict(name=vm_ref,title="Generic QEMU",profile="kubernetes-qemu-console",
               image=vm_ref+"@sha256:"+"3"*64,ready=True,qemu=True,desktop=True,managed=False,
               os="linux",machine=True,hibernate=False,online_resize=False)
@@ -276,6 +278,8 @@ def workbench_flows(browser, assets, origin, token):
                 can_snapshot=True,view=dict(upload=True,native=True,job=None,points=[
                     dict(name="安装前",id=pairid,bytes=720000000,created_at=1797930000)]))
             responses["/v1/desktop-tools/"+physical+"/files"]=dict(sandbox_id=physical,names=["中文 报告(1).txt","app.exe"])
+            if flags.get("teams") and team.answer(route,path,responses):
+                return
             if path=="/v1/workflow/"+instance+"/uploads/"+pairid+"/0":
                 assert req.method=="PUT" and req.post_data_buffer==b"sample"
                 return route.fulfill(status=204)
@@ -416,6 +420,12 @@ def workbench_flows(browser, assets, origin, token):
             assert page.evaluate("document.documentElement.scrollWidth<=innerWidth"), (width,page.url)
         page.set_viewport_size({"width":1366,"height":925})
     try:
+        if team_only:
+            flags.update(flow=True,show_vm=True,review=True,private=True,state="running",teams=True)
+            connect()
+            team.check(page,fits)
+            assert not issues, issues
+            return
         flags["policy_checks"]=True
         connect()
         page.evaluate("location.hash='settings'")
@@ -1053,8 +1063,11 @@ def workbench_flows(browser, assets, origin, token):
         fits()
         page.locator("#close").click()
         page.evaluate("location.hash='templates'")
+        expect(main.locator(".template-entry").first).to_be_visible()
         main.locator('[data-filter="windows"]').click()
         main.get_by_label("搜索模板",exact=True).fill("v5.4.3")
+        expect(main.locator(".template-entry")).to_have_count(1)
+        expect(main.locator(".template-entry")).to_contain_text("v5.4.3")
         flags["retired"]=True
         main.locator(".template-entry").get_by_text("使用模板").click()
         expect(page.locator(".activity")).to_contain_text("所选模板已下线")
@@ -1099,6 +1112,8 @@ def workbench_flows(browser, assets, origin, token):
         page.evaluate("location.hash='files'")
         expect(main.locator(".flow-results")).to_contain_text("sample.txt")
         expect(main).to_contain_text("部分沙箱状态暂不可用")
+        flags.update(teams=True, revoked=False, stale=False, fleet=False, retired=False)
+        team.check(page,fits)
         assert token not in page.evaluate("JSON.stringify(history.state)+JSON.stringify(localStorage)+JSON.stringify(sessionStorage)")
         assert not issues, issues
     finally:

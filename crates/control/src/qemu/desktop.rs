@@ -1,6 +1,8 @@
 //! Narrow control-to-node protocol for offline guest uploads and QEMU snapshots.
 //! No guest paths, executable names, host paths or monitor commands come from clients.
 use super::*;
+pub mod drive;
+pub use drive::{DriveEntry, DriveListing, DriveOp};
 use goldenhoop_runtime::RuntimeHandle;
 #[cfg(unix)]
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -91,6 +93,15 @@ pub struct Upload {
 pub enum Request {
     Inspect,
     ListFiles,
+    Drive {
+        serial: Uuid,
+        op: DriveOp,
+    },
+    DriveUpload {
+        serial: Uuid,
+        folder: String,
+        file: Upload,
+    },
     ConfigurePointer,
     Mount {
         slot: Slot,
@@ -162,6 +173,8 @@ pub enum Reply {
     Status(View),
     Prepared,
     Descriptor,
+    Directory(DriveListing),
+    Changed,
     Files {
         names: Vec<String>,
     },
@@ -361,16 +374,42 @@ impl Registry {
     /// drain the body through EOF to observe the verified guest digest.
     #[cfg(unix)]
     pub async fn export_file(&self, target: Target, name: String) -> Result<axum::body::Body> {
-        use sha2::{Digest, Sha256};
         if !export_name(&name) || self.upload_limit() == 0 {
             return Err(invalid("Invalid public desktop file name"));
         }
-        let mut socket = self
-            .connect(&Message {
-                target,
-                request: Request::Export { name },
-            })
-            .await?;
+        self.export_body(target, Request::Export { name }).await
+    }
+    /// Read a previously listed entry from the same live data disk. The
+    /// caller must consume the complete stream to observe verification.
+    #[cfg(unix)]
+    pub async fn export_drive(
+        &self,
+        target: Target,
+        serial: Uuid,
+        path: String,
+        stamp: String,
+    ) -> Result<axum::body::Body> {
+        let op = DriveOp::Download { path, stamp };
+        if serial.is_nil() || !op.valid() || self.upload_limit() == 0 {
+            return Err(invalid("Invalid data disk file"));
+        }
+        self.export_body(target, Request::Drive { serial, op })
+            .await
+    }
+    #[cfg(not(unix))]
+    pub async fn export_drive(
+        &self,
+        _: Target,
+        _: Uuid,
+        _: String,
+        _: String,
+    ) -> Result<axum::body::Body> {
+        Err(node_error())
+    }
+    #[cfg(unix)]
+    async fn export_body(&self, target: Target, request: Request) -> Result<axum::body::Body> {
+        use sha2::{Digest, Sha256};
+        let mut socket = self.connect(&Message { target, request }).await?;
         let Reply::Sending { bytes } = response(&mut socket).await? else {
             return Err(unavailable("Public desktop file unavailable"));
         };
@@ -443,6 +482,44 @@ impl Registry {
         file: Upload,
         body: axum::body::Body,
     ) -> Result<Reply> {
+        self.transfer_body(target, file, body, None).await
+    }
+    /// Publish a named file on one checked drive. Existing destinations
+    /// are never replaced, including on a retry after losing the response.
+    #[cfg(unix)]
+    pub async fn transfer_drive(
+        &self,
+        target: Target,
+        serial: Uuid,
+        folder: String,
+        file: Upload,
+        body: axum::body::Body,
+    ) -> Result<Reply> {
+        if serial.is_nil() || !drive::valid_folder(&folder) || !drive::valid_leaf(&file.name) {
+            return Err(invalid("Invalid data disk destination"));
+        }
+        self.transfer_body(target, file, body, Some((serial, folder)))
+            .await
+    }
+    #[cfg(not(unix))]
+    pub async fn transfer_drive(
+        &self,
+        _: Target,
+        _: Uuid,
+        _: String,
+        _: Upload,
+        _: axum::body::Body,
+    ) -> Result<Reply> {
+        Err(node_error())
+    }
+    #[cfg(unix)]
+    async fn transfer_body(
+        &self,
+        target: Target,
+        file: Upload,
+        body: axum::body::Body,
+        disk: Option<(Uuid, String)>,
+    ) -> Result<Reply> {
         use futures_util::TryStreamExt;
         use sha2::{Digest, Sha256};
         if !valid_file(&file.name) || self.upload_limit() == 0 || file.bytes > self.upload_limit() {
@@ -453,7 +530,14 @@ impl Registry {
         let mut s = self
             .connect(&Message {
                 target,
-                request: Request::Upload(file),
+                request: match disk {
+                    Some((serial, folder)) => Request::DriveUpload {
+                        serial,
+                        folder,
+                        file,
+                    },
+                    None => Request::Upload(file),
+                },
             })
             .await?;
         match response(&mut s).await? {

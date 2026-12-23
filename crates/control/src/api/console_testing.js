@@ -33,13 +33,14 @@ function section(title,...items){
 }
 export async function planDialog(ctx,api,id,files=[],test=false,chosen=null,skip=null){
   const {check,button,openPanel,form}=ctx,guard=ctx.panels.guard();
-  const [inventory,catalog,project]=await Promise.all([ctx.inventory(),ctx.request("v1/sandboxes/catalog"),files.length?null:api.list(id)]);
+  const [inventory,catalog,project,team]=await Promise.all([ctx.inventory(),ctx.request(api.catalog(id)),files.length?null:api.list(id),
+    test&&api.teams&&api.teamId()===id?api.teams.load(id):null]);
   if(!guard())return;
   const inputs=files.length?null:picker(project.items);
   const fileList=()=>inputs?inputs.selected():files;
   const targets=[];
   const live=group("flow-items"),templates=group("flow-items");
-  for(const row of inventory.rows.filter(r=>!r.unassigned&&r.state==="running"&&r.box?.id&&r.box.id!==skip)){
+  for(const row of inventory.rows.filter(r=>!r.member&&(!r.work?.space||r.work.space===id)&&!r.unassigned&&r.state==="running"&&r.box?.id&&r.box.id!==skip)){
     if(row.viewer&&!row.work?.vm?.desktop_tools)continue;
     const option=checkField(api.name(row),row.id===chosen?.id);
     option.label.append(element("small",short(row.box.id)+" · "+(row.viewer?"仅桌面":"支持命令")));
@@ -87,13 +88,18 @@ export async function planDialog(ctx,api,id,files=[],test=false,chosen=null,skip
   const summaryRow=element("p",null,"flow-info");summaryRow.setAttribute("role","status");
   const dataNode=inputs?inputs.node:group("flow-selection",...files.map(f=>element("span",f.path+" · "+formatSize(f.size))));
   const submitAction=select("提交方式",[["run","保存计划并立即运行"],["save","只保存测试计划"]]);
+  const testers=(team?.members||[]).filter(m=>m.id!==api.home.actor&&team.roles?.[m.role]?.process_tests&&!m.label.startsWith("API ·"));
+  const owner=select("测试负责人",[["","我自己 · 提交后立即运行"],...testers.map(m=>[m.id,m.label+" · "+api.teams.role(m.role)])]);
+  owner.input.required=false;
+  const waiting=element("small","交给同事的任务领取后才启动。对方需要具备目标镜像和网络权限，资源计入对方及项目配额。");
+  const handoff=group("flow-stack",owner.label,waiting);
   const advanced=element("details",null,"flow-attachments");
   advanced.append(element("summary","更多分发设置"),group("flow-stack",title.label,destination.label,count.label));
   const fields=[section("输入文件 · "+api.title(id),dataNode),
     section("目标环境",groupBox,group("actions",selectAll,clear),picked),
     group("flow-pair",network.label,ttl.label),snapshot.label,advanced];
   if(test){fields.unshift(title);advanced.querySelector(".flow-stack").prepend(destination.label)}
-  if(test)fields.push(section("测试与回收",mode.label,modeHelp,command,outputs.label,frame.label,release.label,hold.label,submitAction.label));
+  if(test)fields.push(section("测试与回收",mode.label,modeHelp,command,outputs.label,frame.label,release.label,hold.label,submitAction.label,handoff));
   fields.push(summaryRow);
   const keys=new Map();
   const stable=k=>{if(!keys.has(k))keys.set(k,ctx.key());return keys.get(k)};
@@ -116,6 +122,12 @@ export async function planDialog(ctx,api,id,files=[],test=false,chosen=null,skip
     if(test){
       const saved=await api.call(id,"test_plan_create",{plan},stable(fingerprint));
       if(submitAction.input.value==="save"){await api.finish("测试计划已保存。",id,api.route());return}
+      if(!handoff.hidden&&owner.input.value){
+        const to=ctx.uuid(owner.input.value);
+        const receipt=await api.call(id,"test_submit",{plan_id:saved.plan_id,assignee:to},stable("submit"+to+fingerprint));
+        check(receipt.awaiting&&receipt.assignee===to,"未确认任务负责人，请刷新。");
+        await api.finish("已提交给 "+owner.input.selectedOptions[0].text+"，等待领取。",id,api.route());return;
+      }
       await api.call(id,"test_run",{plan_id:saved.plan_id},stable("run"+fingerprint));
     }else await api.call(id,"storage_distribute",{plan},stable(fingerprint));
     await api.finish("已提交 "+targets.length+" 个目标。离开页面后仍会继续处理。",id,api.route());
@@ -137,6 +149,9 @@ export async function planDialog(ctx,api,id,files=[],test=false,chosen=null,skip
     }));
     live.hidden=pick.input.value!=="sandbox";templates.hidden=!live.hidden;
     network.label.hidden=ttl.label.hidden=release.label.hidden=!newVm;
+    handoff.hidden=!testers.length||submitAction.input.value!=="run"||rows.some(t=>t.target.kind!=="template")||!["manual","verify"].includes(mode.input.value);
+    if(handoff.hidden)owner.input.value="";
+    waiting.hidden=!owner.input.value;
     destination.label.hidden=win;
     if(win)destination.input.value="";
     count.label.hidden=rows.length<2;
@@ -168,7 +183,7 @@ export async function planDialog(ctx,api,id,files=[],test=false,chosen=null,skip
 async function reportDialog(ctx,api,id,run,all){
   const {button,openPanel,form,confirmAction,panels,notice}=ctx;
   const guard=panels.guard();
-  const [report,inventory,catalog]=await Promise.all([api.call(id,"test_results",{run}),ctx.inventory(),ctx.request("v1/sandboxes/catalog")]);
+  const [report,inventory,catalog]=await Promise.all([api.call(id,"test_results",{run}),ctx.inventory(),ctx.request(api.catalog(id))]);
   if(!guard())return;
   const index=new Map(catalog.environments.map(t=>[t.name,t]));
   const files=new Map(all.items.map(f=>[f.id,f]));
@@ -196,7 +211,7 @@ async function reportDialog(ctx,api,id,run,all){
         await panels.close();ctx.go(role.id,role.desktop?"desktop":"terminal");
       }));
     }
-    if(can&&t.state==="manual")controls.append(button("提交结论",()=>human(t),"primary"));
+    if((can&&(!report.assignee||report.assignee===api.home.actor)||report.delegate)&&t.state==="manual")controls.append(button("提交结论",()=>human(t),"primary"));
     if(can&&["held","manual"].includes(t.state)&&t.snapshot&&role)controls.append(button("恢复初始快照",async()=>{
       if(await confirmAction("恢复会丢失初始快照之后的文件和运行状态。恢复后进入人工测试。","确认恢复"))await decide(t,"restore");
     }));
@@ -226,7 +241,8 @@ async function reportDialog(ctx,api,id,run,all){
       group("wb-title",stateLabel(t.state),element("small",why)),elapsed,controls];
   });
   const tools=group("actions",button("下载报告",()=>downloadBlob(new Blob([JSON.stringify(report,null,2)],{type:"application/json"}),"test-"+run+".json")),ctx.copyButton("复制任务 ID",run));
-  if(can&&report.failed)tools.append(button("仅重试失败项",async()=>{
+  if(api.teams)tools.append(ctx.copyButton("复制任务链接",api.teams.linkTo(api.route(),id,run)));
+  if((can||report.delegate)&&report.failed)tools.append(button("仅重试失败项",async()=>{
     if(!await confirmAction("重新提交 "+report.failed+" 个已失败的目标，已通过的环境保持不变。","提交重试"))return;
     await api.call(id,"test_retry_failed",{run});await api.finish("已提交失败项。",id,api.route());
   }));
@@ -257,11 +273,18 @@ export async function runIndex(ctx,api){
   const jobs=group("flow-runs");
   const controls=group("actions",link("管理文件","files"));
   if(can)controls.append(button("发送到沙箱",()=>api.choose(id,[])),button("创建测试任务",()=>api.choose(id,[],true),"primary"));
-  const review=r=>r.mine&&!!(r.counts.manual||r.counts.held);
+  const team=api.teams&&api.teamId()?await api.teams.load(id):null;
+  const review=r=>!r.terminal&&(r.assignee===api.home.actor&&!r.accepted||(r.assignee?r.assignee===api.home.actor:r.mine)&&!!(r.counts.manual||r.counts.held));
+  const owner=r=>team?.members?.find(m=>m.id===r.assignee)?.label;
   const running=r=>!r.terminal&&!review(r);
   const info=d.runs.length?d.runs.filter(review).length+" 项待处理 · "+d.runs.filter(running).length+" 项进行中":"选择项目中的文件，分发到已有沙箱或新建的测试环境。";
   const summaryBox=group("section-title flow-head",group("wb-title",element("h2","任务记录"),element("small",info)),controls);
   const view=api.viewState("runs");
+  const object=location.hash.split("/");
+  if(object[1]===id&&object[2]){
+    ctx.check(d.runs.some(t=>t.id===object[2]),"找不到这个任务或没有项目权限。");
+    view.query=object[2];view.tab="all";
+  }
   const search=finder("搜索分发与测试","任务名称、类型或 ID",view.query);
   const options=[["all","全部",()=>true],["review","待处理",review],["active","进行中",running],
     ["failed","有失败",r=>!!r.counts.failed],["done","已完成",r=>r.terminal]];
@@ -275,10 +298,10 @@ export async function runIndex(ctx,api){
     progress.setAttribute("aria-label",r.name+" 完成进度");
     const detail=()=>reportDialog(ctx,api,id,r.id,d);
     const pending=review(r);
-    const [label,tone]=pending?[r.counts.manual?"待确认":"保留现场","waiting"]:!r.terminal?["进行中","working"]:
+    const [label,tone]=r.awaiting||(!r.terminal&&r.assignee&&!r.accepted)?["待领取","waiting"]:pending?[r.counts.manual?"待确认":"保留现场","waiting"]:!r.terminal?["进行中","working"]:
       r.counts.failed?["有失败","bad"]:r.counts.cancelled?["已取消",""]:r.counts.delivered?["已送达","good"]:["已通过","good"];
     progress.dataset.tone=tone;
-    const action=pending&&can?"处理任务":"查看报告";
+    const action=r.awaiting?"查看任务":pending&&can?"处理任务":"查看报告";
     const state=r.counts.failed?button(label,detail,"badge "+tone):element("span",label,"badge "+tone);
     let cell=state;
     if(r.counts.failed){
@@ -290,14 +313,23 @@ export async function runIndex(ctx,api){
       state.onkeydown=e=>{if(e.key==="Escape")tip.hidden=true};
       cell.onmouseenter=state.onfocus=()=>{tip.hidden=false};
     }
-    return [group("wb-title",button(r.name,detail,"wb-link"),element("small",modes[r.mode]+" · "+short(r.id))),
+    const ops=group("actions",button(action,detail,pending&&can?"terminal-action":""));
+    if(team&&can){
+      if(r.terminal&&team.abilities.share_files)ops.append(button("共享",()=>api.teams.offer("report",r.id,r.name,1,id),"team-share"));
+      if(!r.terminal&&(team.manage||r.mine||r.assignee===api.home.actor))
+        ops.append(button(r.assignee?"转交":"指派",()=>api.teams.assign(id,r),"team-share"));
+      if(!r.terminal&&team.abilities.process_tests&&(r.awaiting||r.mode==="manual"||r.mode==="handoff")&&(!r.assignee||r.assignee===api.home.actor&&!r.accepted))
+        ops.append(button("领取",()=>api.teams.claim(id,r),"terminal-action"));
+    }
+    return [group("wb-title",button(r.name,detail,"wb-link"),element("small",modes[r.mode]+" · "+short(r.id)),
+      team?element("small",r.assignee?(r.accepted?"已领取 · ":"待领取 · ")+(owner(r)||short(r.assignee)):r.terminal?"已结束":"尚未指派"):null),
       cell,
       group("wb-title",group("run-progress",progress,element("span",progress.value+" / "+r.total)),element("small",summary(r.counts))),
-      date(r.created_at),button(action,detail,pending&&can?"terminal-action":"")];
+      date(r.created_at),ops];
   }
   function draw(){
     const test=options.find(row=>row[0]===view.tab)?.[2]||options[0][2];
-    const visible=d.runs.filter(r=>test(r)&&matchesEnvironment(view.query,r.name,modes[r.mode],r.id));
+    const visible=d.runs.filter(r=>test(r)&&matchesEnvironment(view.query,r.name,modes[r.mode],r.id,owner(r)));
     // Surface human decisions first, preserving the server's chronological order within each group.
     const priority=r=>review(r)?0:r.terminal?2:1;
     visible.sort((a,b)=>priority(a)-priority(b));

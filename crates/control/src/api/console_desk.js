@@ -198,6 +198,9 @@ export function sandboxDesk(ctx,current,preferred){
   const run=r.state==="running"&&r.box?.state==="running";
   if(run&&!r.viewer&&can("execute"))action.append(linkedButton(ctx,"连接 Agent","plug",()=>ctx.connect(r),"terminal-action"));
   action.append(linkedButton(ctx,"设置","settings",()=>ctx.config(r)));
+  if(run&&r.viewer&&ctx.flow?.teams&&r.work&&!r.unassigned&&can("write")&&r.binding)action.append(linkedButton(ctx,"共享","share",()=>ctx.flow.teams.offer("desktop",r.id,r.name,r.binding.generation,r.work.space||ctx.flow.home.personal),"team-share"));
+  if(run&&r.viewer&&r.work?.vm?.project_mib&&ctx.flow?.teams&&!r.unassigned&&can("execute"))action.append(linkedButton(ctx,"数据盘","folder",()=>ctx.flow.drive(r)));
+  if(run&&!r.viewer&&r.work&&ctx.flow?.teams&&can("write"))action.append(button("保存配置模板",async()=>{const mod=await import("./configs.js");return mod.publishPreset(ctx,r)}));
   if(run&&ctx.flow&&can("write")&&r.work&&!r.unassigned)action.append(button("文件与存储",()=>ctx.flow.filesFor(r)));
   if(run&&can("write")){
     if(r.mode==="machine")action.append(button("停止并保留磁盘",()=>ctx.act(r,"close")));
@@ -228,7 +231,7 @@ export function sandboxDesk(ctx,current,preferred){
   }else if(projectHint)node.append(projectHint);
   async function extendLease(){
     const original=r,guard=ctx.panels.guard();
-    const catalog=await ctx.request("v1/sandboxes/catalog");
+    const catalog=await ctx.request(ctx.flow?.catalog(r.work?.space||null)||"v1/sandboxes/catalog");
     if(!alive||!guard())return;
     const entry=catalog.environments.find(e=>e.name===original.environment);
     check(entry?.ready,"此模板当前不可用，请核对授权。");

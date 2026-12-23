@@ -12,6 +12,7 @@ use uuid::Uuid;
 mod directory;
 mod files;
 mod libvirt;
+mod project_files;
 use libvirt::Machine;
 mod boot;
 mod snapshot;
@@ -117,6 +118,12 @@ fn dispatch(message: Message, input: &mut impl Read) -> Result<Reply> {
             serial,
         } if native => vm.attach(slot, bytes, initialize, serial),
         Request::Sleep { op, point } if native && !point.is_nil() => vm.hibernate(op, point),
+        Request::Drive { serial, op } if native && op.valid() => vm.drive(serial, op),
+        Request::DriveUpload {
+            serial,
+            folder,
+            file,
+        } if native => vm.drive_upload(serial, &folder, file, input),
         Request::ListFiles => {
             if native && vm.in_progress()? {
                 return Err(BUSY);

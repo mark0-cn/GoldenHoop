@@ -40,6 +40,7 @@ fn setup() -> (tempfile::TempDir, Registry, Job) {
         target_uid: Some(Uuid::new_v4()),
         pod_uid: Some(Uuid::new_v4()),
         view: CopyView {
+            space: None,
             image_version: None,
             id: Uuid::new_v4(),
             action: CopyAction::Prepare,
@@ -151,6 +152,7 @@ async fn fenced_restore_points_and_immutable_versions() {
     point.target_uid = Some(Uuid::new_v4());
     r.commit_job(&point).unwrap();
     let mut restore = CopyOrder {
+        space: None,
         image_version: None,
         actor: j.actor,
         action: CopyAction::Restore,
@@ -236,6 +238,7 @@ fn closed_disk_history_remains_idempotent_outside_the_live_index() {
     assert!(r.task(Uuid::new_v4(), j.view.id).is_err());
     assert!(
         r.queue_copy(CopyOrder {
+            space: None,
             image_version: None,
             action: j.view.action,
             image: j.view.image,
@@ -265,6 +268,7 @@ fn a_sub_gib_disk_uses_the_same_reservation_before_and_after_cdi_padding() {
     r.set_copy_budget(plan).unwrap();
     let image = r.record(first.view.image).unwrap().image;
     let order = CopyOrder {
+        space: None,
         image_version: None,
         action: CopyAction::Prepare,
         actor: first.actor,

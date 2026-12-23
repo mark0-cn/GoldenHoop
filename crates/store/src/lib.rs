@@ -47,6 +47,7 @@ pub use rootfs_restorations::StoredRootfsRestoration;
 pub use volume_restorations::{StoredVolumeRestoration, VolumeRestorationPhase};
 mod disk_access;
 mod security;
+pub mod team;
 pub use disk_access::{DiskAccess, DiskGrant};
 pub use security::AgentGrant;
 mod sessions;
@@ -451,6 +452,10 @@ impl Store {
             backend,
         };
         if let Err(error) = store.claim_shared_postgres().await {
+            store.close().await;
+            return Err(error);
+        }
+        if let Err(error) = disk_access::migrate(&store).await {
             store.close().await;
             return Err(error);
         }

@@ -147,7 +147,8 @@ async fn authorize(hub: &Hub, ip: Ipv4Addr) -> io::Result<(Session, Arc<policy::
     if image.admin_only
         && w.owner != store.installation_id()
         && store
-            .disk_grant(
+            .project_disk_grant(
+                w.space,
                 image.id,
                 image.sha256.as_deref().ok_or_else(denied)?,
                 w.owner,

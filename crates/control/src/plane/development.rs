@@ -152,6 +152,8 @@ impl Settings {
 #[derive(Clone, Serialize, Deserialize)]
 struct Workspace {
     id: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    space: Option<Uuid>,
     owner: Uuid,
     settings: Settings,
     version: i64,
@@ -209,6 +211,7 @@ impl Workspace {
         Self {
             id: Uuid::new_v4(),
             owner,
+            space: None,
             settings,
             version: 0,
             agent_save: None,
@@ -345,7 +348,7 @@ impl Unified {
                 }
                 Method::POST => {
                     let settings: Settings = serde_json::from_value(body).map_err(|_| invalid())?;
-                    self.check_environment(hub, &settings).await?;
+                    self.check_environment(hub, &settings, None).await?;
                     if settings.memory {
                         return Err(invalid());
                     }
@@ -387,7 +390,7 @@ impl Unified {
         if rest[1..] == ["allowlist"] {
             self.dev_permit(true, Network::Allowlist)?;
             if w.settings.vm() {
-                self.workspace_image(hub, &w.settings).await?;
+                self.workspace_image(hub, &w.settings, w.space).await?;
             }
             return hub.hosts(&mut w, method, body).await;
         }
@@ -485,7 +488,7 @@ impl Unified {
             }
             (Method::PUT, []) => {
                 let settings: Settings = serde_json::from_value(body).map_err(|_| invalid())?;
-                self.check_environment(hub, &settings).await?;
+                self.check_environment(hub, &settings, w.space).await?;
                 self.check_display(config, &settings)?;
                 self.dev_permit(true, settings.network)?;
                 hub.check_connections(owner, &settings).await?;
@@ -621,7 +624,7 @@ impl Unified {
         publish: bool,
     ) -> Result<(), Fault> {
         if w.settings.vm() {
-            self.workspace_image(hub, &w.settings).await?;
+            self.workspace_image(hub, &w.settings, w.space).await?;
         }
         if let Some(sid) = w.sandbox.filter(|_| w.ready) {
             if !w.settings.startup.is_empty() && w.startup_execution.is_none() {

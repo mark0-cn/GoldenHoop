@@ -379,6 +379,7 @@ impl Registry {
         let _disk = lock(&self.disk_path(v.project).with_extension("lock"))?;
         self.check_disk_idle(v.project)?;
         let order = CopyOrder {
+            space: v.space,
             image_version: v.image_version.clone(),
             actor: owner,
             request: id,

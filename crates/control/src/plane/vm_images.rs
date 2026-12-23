@@ -86,7 +86,7 @@ struct Distribution {
     grants: Vec<goldenhoop_store::DiskGrant>,
     confirmed_clean_sha256: Option<String>,
 }
-fn reviewed(sha: &str, claim: Option<&str>) -> Result<(), ApiError> {
+pub(super) fn reviewed(sha: &str, claim: Option<&str>) -> Result<(), ApiError> {
     if qemu::digest(sha) && claim == Some(sha) {
         return Ok(());
     }
@@ -127,6 +127,7 @@ async fn handle(
             .max_staging_size()
             .saturating_sub(Registry::staging_usage(&items));
         let local = vm.local_budget(&items)?;
+        let projects = store.project_image_references().await?;
         let mut assignments = std::collections::BTreeMap::new();
         for image in items.iter().filter(|img| img.admin_only) {
             let policy = store
@@ -136,7 +137,7 @@ async fn handle(
         }
         return Ok(Json(json!({"items":items,"boot_defaults":boot_defaults,"upload_enabled":vm.uploads_enabled(),"configured_limits":vm.configured_limits(),
           "desktop_web":vm.web_configured(),"network_defaults":network_defaults,
-          "assigned_users":assignments,"clones":vm.clones_enabled(),"disk_tasks":vm.copies_enabled(),"max_bytes":vm.max_size(),"max_disk_bytes":vm.max_disk_size(),
+          "projects":projects,"assigned_users":assignments,"clones":vm.clones_enabled(),"disk_tasks":vm.copies_enabled(),"max_bytes":vm.max_size(),"max_disk_bytes":vm.max_disk_size(),
           "max_staging_bytes":vm.max_staging_size(),"remaining_staging_bytes":free_staging,
           "windows_profile":windows,"local_budget_bytes":local,"private_layers":vm.layer_counts(&items)?,"part_bytes":qemu::PART,"problem":problem})).into_response());
     }
@@ -174,6 +175,14 @@ async fn handle(
     )
     .then(|| vm.distribution_lock(id))
     .transpose()?;
+    if matches!(rest, ["retire" | "publish" | "purge" | "admin-review"])
+        && store.project_image_references().await?.contains_key(&id)
+    {
+        return Err(ApiError::new(
+            ErrorCode::Conflict,
+            "Project image still linked; remove project references first",
+        ));
+    }
     if rest == ["access"] {
         let img = vm.selected(&qemu::environment(id), true)?;
         if !img.admin_only {

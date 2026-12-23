@@ -33,7 +33,7 @@ impl Unified {
         }
         let mut next = w.settings.clone();
         next.network = change.network;
-        let image = self.workspace_image(hub, &next).await?;
+        let image = self.workspace_image(hub, &next, w.space).await?;
         if image.spec.managed || !hub.qemu.as_ref().is_some_and(|r| r.web_configured()) {
             return Err(invalid());
         }

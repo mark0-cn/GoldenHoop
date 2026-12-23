@@ -17,6 +17,16 @@ pub(super) fn tools() -> Vec<Value> {
             "",
         ),
         (
+            "project_team",
+            "Read this team's current role, policy and permitted version references. Never infer membership from a name.",
+            "space_id",
+        ),
+        (
+            "project_catalog",
+            "List effective launch choices for this exact space. Use the same storage.space on launch.",
+            "space_id",
+        ),
+        (
             "storage_list",
             "List files, build versions, reports, plans and runs in space_id. Set spec.after to the next UUID for pagination.",
             "space_id spec",
@@ -44,6 +54,11 @@ pub(super) fn tools() -> Vec<Value> {
         (
             "test_run",
             "Run one reviewed plan. spec.plan_id and optional replacement spec.inputs. Return the run id before polling.",
+            "space_id spec key",
+        ),
+        (
+            "test_submit",
+            "After explicit approval, offer a reviewed manual or verification plan. spec.plan_id, spec.assignee and optional spec.inputs. The assignee must accept before launch.",
             "space_id spec key",
         ),
         (

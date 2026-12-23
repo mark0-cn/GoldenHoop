@@ -409,8 +409,9 @@ pub(super) async fn charge(
                 .fetch_optional(&mut **tx)
                 .await
                 .map_err(db)?;
-        if template_name(&row.ok_or_else(|| conflict("Workspace no longer exists"))?)? != s.template
-        {
+        let raw = row.ok_or_else(|| conflict("Workspace no longer exists"))?;
+        crate::team::admission(tx, &raw, s.owner, id).await?;
+        if template_name(&raw)? != s.template {
             return Err(conflict("Workspace template changed"));
         }
     } else {

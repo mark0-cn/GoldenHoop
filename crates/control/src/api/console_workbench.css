@@ -625,3 +625,105 @@ input[name="image_version"]:user-invalid{border-color:#ac2828}
   .template-entry.selectable:focus-within,#navigation a[aria-current=page],.workbench-sections a[aria-current]{outline:2px solid Highlight;outline-offset:-2px}
   #shell a:focus-visible,#shell button:focus-visible{outline-color:Highlight}
 }
+
+/* Scope and membership stay visible while navigating between work areas. */
+#projectNav{display:grid;gap:8px;min-width:0;padding-block:2px 12px;border-bottom:1px solid #32514e}
+#projectNav button{display:flex;align-items:center;gap:9px;line-height:1.5;background:none;border:none;color:#ebf7f4;min-width:0;overflow-wrap:anywhere;text-align:left;padding:9px 11px;border-radius:8px;font-weight:500;white-space:normal;justify-content:flex-start}
+#projectNav button:hover{background:#254844}
+#projectNav button[aria-current=true]{background:#254844;color:#fff;font-weight:640}
+#projectNav button[aria-current=true]::after{content:"";width:6px;height:11px;border:solid #8cddc5;border-width:0 2px 2px 0;transform:rotate(45deg);margin-inline: auto 4px;flex:none}
+#projectNav button svg,.space-indicator svg,.team-share svg,#spaceActions button svg{width:17px;height:17px;flex:none}
+#projectNav .project-caption{display:flex;justify-content:space-between;flex-wrap:wrap;align-items:center;gap:4px;color:#b5cdca;font-size:12px;padding:7px 0 0 10px}
+#projectNav .new-space{font-size:12px;padding:5px;color:#ffdc86;gap:3px}
+#projectNav .project-all{font-size:13px}
+#projectNav .space-list,#projectNav .space-switch{display:grid;gap:3px;grid-template-columns:minmax(0,1fr)}
+#projectNav .space-list{max-height:clamp(126px,24dvh,330px);overflow:auto}
+#projectNav .space-list small{padding:4px 11px;color:#c4d8d4}
+#shell>aside:has(#projectNav:not([hidden])){overflow:auto;scrollbar-width:thin;overscroll-behavior:contain}
+#navigation:has(#projectNav:not([hidden])) .nav-group{padding-top:7px}
+#spaceActions,.space-indicator,#spaceActions button,.team-share,.team-image-name,.team-switcher button,.team-members button,.team-environments button,.role-row,.grant-scopes .flow-check,.team-list-action{display:flex;align-items:center;gap:8px;min-width:0;flex-wrap:wrap}
+#spaceActions{justify-content:space-between;gap:10px;border:1px solid #d4e4dd;background:#fff;padding:12px 17px;border-radius:12px;margin-block:-5px 18px}
+.space-indicator{flex:1 1 210px;gap:8px 12px}
+#spaceActions .current-space{background:transparent;color:var(--deep);font-size:18px;font-weight:670;padding:3px 0;border:0;white-space:normal;overflow-wrap:anywhere;text-align:left;justify-content:flex-start;flex-wrap:nowrap}
+#spaceActions .current-space:hover{color:var(--tone);text-decoration:underline}
+.space-role{display:inline-flex;align-items:center;border-radius:6px;color:#095b4b;background:#e2f3eb;padding:3px 9px;font-size:12px;font-weight:560}
+button.team-share{background:#e7f5ef;color:#0a5c4e;border-color:#c4e1d6;justify-content:center;padding:7px 12px;min-height:34px;gap:5px}
+button.team-share:hover{background:#d2ede2;border-color:#5b9b86}
+.team-members,.team-images,.team-environments,.grant-scopes,.team-switcher{min-width:0;container-type:inline-size}
+.team-row{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;padding-block:12px;min-width:0}
+.team-images .team-row:first-child{padding-top:0}
+.team-images .team-row:last-child{padding-bottom:0}
+.team-row+.team-row{border-top:1px solid var(--border)}
+.team-row>.wb-title,.team-image-name{flex:1 1 237px;min-width:0;overflow-wrap:anywhere}
+.team-image-name{flex-wrap:nowrap;gap:12px}
+.team-image-name>.flow-check{flex:none;background:none;padding:0}
+.team-image-name .wb-title small{max-width:none;line-height:1.6}
+#panel .team-help,.team-help{color:#49645f;font-size:13px;line-height:1.65;overflow-wrap:anywhere}
+.team-counts{display:grid;grid-template-columns:repeat(auto-fit,minmax(109px,1fr));gap:12px}
+.team-counts>.wb-title{border:1px solid var(--border);border-radius:9px;padding:10px 14px;gap:1px}
+.team-counts strong{font-size:18px;font-variant-numeric:tabular-nums}
+#panel .role-row,.role-row{border:1px solid var(--border);padding:9px 14px 14px;min-inline-size:0;margin:0;gap:8px 15px;border-radius:10px;background:white}
+.role-row legend{padding:0 5px;font-weight:630;max-width:100%;overflow-wrap:anywhere}
+.role-row>label:has(select){flex:1 1 125px;max-width:216px}
+.role-row input[type=checkbox]{width:17px;height:17px;accent-color:var(--tone);margin:0}
+.role-row .flow-check{padding:3px 2px;min-height:33px;cursor:pointer;flex-wrap:nowrap}
+.role-row .flow-check:has(:disabled){color:var(--muted);cursor:default}
+.role-row .flow-check:has(:indeterminate){background:#fff4dd}
+.role-row>button{margin-inline-start:auto}
+.team-summary,.launch-scope{padding:10px 13px;border-radius:8px;background:#eaf5f0;color:#145647;font-size:13px;line-height:1.6}
+.team-environments .section-title{align-items:center;gap:10px;flex-wrap:wrap}
+.team-environments>.quick-find{max-width:510px}
+.team-base .catalog-toolbar .quick-find,.team-base>.section-title{display:none}
+.team-base .catalog-toolbar{justify-content:flex-start}
+.quick-recipient{white-space:normal;overflow-wrap:anywhere;text-align:left}
+.quick-recipient[aria-pressed=true]{border-color:#0b6454;background:#e2f3eb;color:#114b41}
+.shared-frame{display:block;width:100%;max-height:76dvh;object-fit:contain;background:#112c29}
+@container(max-width:575px){
+ .team-row .actions{width:100%;justify-content:flex-start}
+ .team-row>.wb-title,.team-image-name{flex-basis:100%}
+ .team-environments .filter-strip{gap:4px}
+ .team-environments .filter-item{font-size:13px;padding-inline:8px}
+}
+@media(max-width:790px){
+ #projectNav,#navigation #teamNav{grid-column:1/-1}
+ #projectNav .space-switch{display:flex;flex-wrap:wrap}
+ #projectNav .space-list{grid-template-columns:repeat(auto-fit,minmax(min(168px,100%),1fr))}
+ #spaceActions{padding:10px 12px;margin:0 0 12px}
+ #spaceActions .current-space{font-size:16px}
+ #spaceActions .actions{justify-content:flex-start;gap:5px 9px}
+ #spaceActions button{font-size:13px}
+ .team-environments .actions{justify-content:flex-start}
+ .team-base .catalog-toolbar{display:flex}
+}
+@media(pointer:coarse){#projectNav button,#spaceActions button,button.team-share,.role-row .flow-check,.quick-recipient{min-height:44px}}
+.drive-location button,.drive-files .team-image-name .wb-link{white-space:normal;overflow-wrap:anywhere;text-align:left}
+.drive-files .team-image-name svg{flex:none;height:17px;width:17px}
+.drive-files .flow-drop.flow-over{background:#e4f8ed;outline:2px solid var(--tone)}
+.drive-files .term-state:empty{display:none}
+.drive-files .team-image-name{gap:8px}
+.project-dashboard{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(340px,100%),1fr));gap:16px;min-width:0}
+.project-dashboard>.box{align-content:start;min-width:0}
+.platform-image-meta summary{cursor:pointer;color:var(--deep);font-size:13px;line-height:1.6}
+.platform-image-meta[open] summary{margin-bottom:10px}
+.platform-filters>.quick-find{flex:1 1 255px}
+.platform-filters>label:not(.quick-find){font-size:13px}
+.platform-filters select{min-width:128px}
+.platform-filters{align-items:end}
+.qemu-image:has(.platform-image-meta) .wb-stack{min-width:min(280px,100%)}
+.qemu-image:has(.platform-image-meta)>.actions{max-width:660px;flex-wrap:wrap;justify-content:flex-start}
+.qemu-image:has(.platform-image-meta) strong{overflow-wrap:anywhere}
+.qemu-image:has(.platform-image-meta) .image-meta strong{color:#895809}
+#projectNav .space-list .project-item{font-size:14px}
+#panel .drive-table tr .actions{gap:6px;flex-wrap:wrap}
+@media(max-width:680px){
+ #panel .drive-table table,#panel .drive-table tbody{display:block;width:100%;min-width:0}
+ #panel .drive-table thead{position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden}
+ #panel .drive-table tbody tr{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px 5px;padding:14px 12px}
+ #panel .drive-table tbody tr+tr{border-top:1px solid var(--border)}
+ #panel .drive-table tbody td{display:block;min-width:0;padding:0;border:none}
+ #panel .drive-table tbody td:before{content:none}
+ #panel .drive-table tbody td:nth-child(2){color:var(--muted)}
+ #panel .drive-table tbody td:last-child{grid-column:1/-1}
+ #panel .drive-table tr .actions{justify-content:flex-start}
+ #panel .drive-table tr button{min-height:37px}
+}

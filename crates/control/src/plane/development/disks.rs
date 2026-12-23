@@ -9,6 +9,8 @@ use goldenhoop_protocol::{
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Input {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    space: Option<Uuid>,
     action: CopyAction,
     name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -174,12 +176,6 @@ impl Unified {
         if !registry.copies_enabled() {
             return Err(Fault(UNAVAILABLE, "Offline disk copies are not configured"));
         }
-        if p.action == CopyAction::SaveVersion && self.caller.is_some() {
-            return Err(Fault(
-                FORBIDDEN,
-                "Only the administrator can create a version",
-            ));
-        }
         let env = qemu::environment(p.image);
         let (image, defaults) = registry
             .selected_with_boot_defaults(&env, true)
@@ -199,13 +195,56 @@ impl Unified {
         {
             return Err(invalid());
         }
-        let rights = self.disk_permissions(&image).await?.ok_or_else(missing)?;
+        let space = if let Some(id) = p.project {
+            let source = hub.read(owner, id).await?;
+            if p.space.is_some() && p.space != source.space {
+                return Err(invalid());
+            }
+            source.space
+        } else if let Some(id) = p.point {
+            let prior = registry
+                .task(owner, id)
+                .map_err(vm::fault)?
+                .ok_or_else(missing)?;
+            if p.space.is_some() && p.space != prior.space {
+                return Err(invalid());
+            }
+            prior.space
+        } else {
+            p.space.filter(|s| *s != owner)
+        };
+        if let Some(id) = space {
+            workflow::require_space(self, hub, id, true).await?;
+        }
+        let rights = self
+            .disk_permissions(&image, space)
+            .await?
+            .ok_or_else(missing)?;
         if !rights.can_snapshot {
             return Err(Fault(
                 FORBIDDEN,
                 "Snapshot permission required for a saved working disk",
             ));
         }
+        if p.action == CopyAction::SaveVersion
+            && !self
+                .store()?
+                .can_prepare_version(
+                    space,
+                    image.id,
+                    image.sha256.as_deref().ok_or_else(missing)?,
+                    owner,
+                )
+                .await
+                .map_err(vm::fault)?
+        {
+            return Err(Fault(FORBIDDEN, "Image maintenance permission required"));
+        }
+        let defaults = workflow::boot_map(hub, space)
+            .await?
+            .get(&image.id)
+            .copied()
+            .or(defaults);
         let fingerprint = goldenhoop_store::fingerprint(&p).map_err(|_| invalid())?;
         let mut proposed = None;
         let (project, generation) = if p.action.creates_workspace() {
@@ -244,7 +283,8 @@ impl Unified {
                     ..Default::default()
                 },
             )?;
-            self.workspace_image(hub, &w.settings).await?;
+            w.space = space;
+            self.workspace_image(hub, &w.settings, w.space).await?;
             w.extra_hosts
                 .retain(|h| !hub.defaults.borrow().domains.contains(h));
             self.check_display(config, &w.settings)?;
@@ -252,6 +292,7 @@ impl Unified {
             // The initial record *is* the durable enqueue intent. The runtime
             // cannot mount it until the registry has acknowledged that same ID.
             w.pending_disk = Some(CopyOrder {
+                space,
                 image_version: None,
                 request: id,
                 actor: owner,
@@ -288,6 +329,7 @@ impl Unified {
             )
         };
         let order = CopyOrder {
+            space,
             image_version: p.image_version,
             request: id,
             actor: owner,
@@ -300,7 +342,11 @@ impl Unified {
         };
         let _guard = hub.workspace_lock(project)?.lock_owned().await;
         let mut w = hub.read(owner, project).await?;
-        if !w.settings.machine || w.settings.environment != env || w.retiring.is_some() {
+        if w.space != space
+            || !w.settings.machine
+            || w.settings.environment != env
+            || w.retiring.is_some()
+        {
             return Err(invalid());
         }
         // The same request can safely be repeated after the workspace reopened.
@@ -372,14 +418,25 @@ impl Unified {
             .version_info(&qemu::environment(task.image))
             .map_err(vm::fault)?;
         if !self
-            .disk_permissions(&image)
+            .disk_permissions(&image, task.space)
             .await?
             .is_some_and(|r| r.can_snapshot)
         {
             return Err(Fault(FORBIDDEN, "Snapshot permission required"));
         }
-        if task.action == CopyAction::SaveVersion && self.caller.is_some() {
-            return Err(Fault(FORBIDDEN, "Administrator required"));
+        if task.action == CopyAction::SaveVersion
+            && !self
+                .store()?
+                .can_prepare_version(
+                    task.space,
+                    image.id,
+                    image.sha256.as_deref().ok_or_else(missing)?,
+                    owner,
+                )
+                .await
+                .map_err(vm::fault)?
+        {
+            return Err(Fault(FORBIDDEN, "Image maintenance permission required"));
         }
         if task.failed() {
             let w = hub.read(owner, task.project).await?;

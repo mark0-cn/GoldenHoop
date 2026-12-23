@@ -638,6 +638,7 @@ impl Unified {
                 }
                 if config.dev.as_ref().is_some_and(|h| h.has_workflow()) {
                     health["workflow"] = json!(1);
+                    health["teams"] = json!(1);
                 }
                 if let Some(revision) = option_env!("GOLDENHOOP_BUILD_REVISION") {
                     health["build_revision"] = json!(revision);
@@ -774,6 +775,7 @@ mod tests {
     use goldenhoop_protocol::*;
     use goldenhoop_store::{Store, WorkerRegistration, WorkerRole};
     include!("workflow_checks.rs");
+    include!("team_checks.rs");
 
     async fn call(
         api: &Router,
@@ -1210,6 +1212,7 @@ mod tests {
         assert_eq!(member["owner"], id);
         assert!(member.get("settings").is_none() && member.get("variables").is_none());
         check_direct_sharing(api, store, admin, token, owner, viewer).await;
+        team_checks(api, store, admin, token, owner, viewer, other).await;
         disk_recipient_test(store, owner, other, token, viewer).await;
         let extra = Uuid::new_v4();
         let sha = "1".repeat(64);
@@ -1866,6 +1869,7 @@ mod tests {
     async fn single_authority_roundtrip() {
         let url = std::env::var("GOLDENHOOP_TEST_PLANE_URL").unwrap();
         let store = Store::open_postgres(&url).await.unwrap();
+        check_legacy_image_migration(&store, &url).await;
         let admin = Uuid::new_v4().to_string();
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("control.json");

@@ -38,6 +38,8 @@ fn enabled(name: &str, report: &AgentCapabilities, transfer: bool) -> bool {
             .any(|p| p.ready && p.capabilities.contains(&feature))
     };
     match name {
+        "project_team" | "project_catalog" => global && supported("storage_list"),
+        "test_submit" => global && supported("test_workflows"),
         "project_spaces" | "storage_list" | "test_results" => supported("storage_list"),
         "build_publish" => supported("project_files"),
         "storage_import" | "storage_distribute" => supported("storage_distribute"),
@@ -213,6 +215,25 @@ pub(super) async fn call(
     let spec = || args["spec"].clone();
     let v = match name {
         "project_spaces" => client.project_spaces().await?,
+        "project_team" => {
+            let scope = client.project_team(id("space_id")?).await?;
+            let versions=scope["images"].as_array().into_iter().flatten().map(|image|
+                json!({"id":image["id"],"title":image["title"],"available":image["available"],"version":image["version"],"rights":image["rights"]})).collect::<Vec<_>>();
+            json!({"space":scope["id"],"revision":scope["revision"],"role":scope["role"],"state":scope["state"],"abilities":scope["abilities"],"images":versions})
+        }
+        "project_catalog" => client.project_catalog(id("space_id")?).await?,
+        "test_submit" => {
+            let plan = spec();
+            client
+                .test_submit(
+                    id("space_id")?,
+                    serde_json::from_value(plan["plan_id"].clone())?,
+                    serde_json::from_value(plan["assignee"].clone())?,
+                    serde_json::from_value(plan["inputs"].clone())?,
+                    key()?,
+                )
+                .await?
+        }
         "storage_list" | "test_results" | "build_publish" | "storage_import" | "test_run"
         | "test_retry_failed" | "test_decide" => {
             let mut cmd = spec();

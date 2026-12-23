@@ -4,6 +4,7 @@ use crate::WorkspaceNetwork;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use uuid::Uuid;
+pub mod team;
 
 /// The web console and SDKs hash bounded chunks independently. Only missing
 /// chunks within the same authorization domain need to be transmitted.
@@ -211,6 +212,14 @@ pub enum Command {
     UploadFinish {
         upload: Uuid,
     },
+    /// Import only a selected file from an attached GH-Projects disk.
+    /// The stamp is returned by the listing of the same running sandbox.
+    DriveImport {
+        sandbox_id: Uuid,
+        path: String,
+        stamp: String,
+        save_as: String,
+    },
     StorageImport {
         sandbox_id: Uuid,
         path: String,
@@ -245,6 +254,11 @@ pub enum Command {
         files: BTreeSet<Uuid>,
         recipient: Uuid,
     },
+    ShareVersions {
+        files: BTreeSet<Uuid>,
+        recipient: Uuid,
+        hours: u32,
+    },
     ShareRevoke {
         share: Uuid,
     },
@@ -257,6 +271,14 @@ pub enum Command {
     },
     TestPlanCreate {
         plan: Plan,
+    },
+    /// Hold an immutable manual/verification plan until the selected
+    /// member accepts with their own launch and execution permissions.
+    TestSubmit {
+        plan_id: Uuid,
+        assignee: Uuid,
+        #[serde(default)]
+        inputs: Option<Vec<Uuid>>,
     },
     TestRun {
         plan_id: Uuid,

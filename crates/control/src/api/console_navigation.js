@@ -3,6 +3,10 @@
 import {element,group} from "./ui.js";
 
 const strokes={
+  home:"M3 10l9-8 9 8v11h-7v-7h-4v7H3z",
+  star:"M12 2l3 6 7 1-5 5 1 7-6-3-6 3 1-7-5-5 7-1z",
+  people:"M14 21v-2a5 5 0 0 0-5-5H7a5 5 0 0 0-5 5v2M12 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0M16 4a4 4 0 0 1 0 7.6M22 21v-2a5 5 0 0 0-4-4.9",
+  share:"M8 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0M22 5a3 3 0 1 1-6 0 3 3 0 0 1 6 0M22 19a3 3 0 1 1-6 0 3 3 0 0 1 6 0M8 11l8-5M8 13l8 5",
   search:"M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0zM15 15l6 6",
   windows:"M3 5l8-1v7H3z M13 3.8l8-1v8.2h-8z M3 13h8v7l-8-1z M13 13h8v8.2l-8-1z",
   next:"M5 12h14 M13 6l6 6-6 6",
@@ -45,7 +49,7 @@ export function decorate() {
   }
 }
 
-const titles={sandboxes:"沙箱",workspaces:"桌面",projects:"开发工作区",files:"存储",archives:"项目归档",snapshots:"恢复点",volumes:"持久卷",
+const titles={"team-home":"项目首页",team:"成员与权限",sandboxes:"沙箱",workspaces:"桌面",projects:"开发工作区",files:"存储",archives:"项目归档",snapshots:"恢复点",volumes:"持久卷",
   overview:"运行概览",jobs:"任务中心",evaluation:"Agent 评测",templates:"模板库",skill:"Agent 接入",keys:"API 密钥",
   users:"账号管理",cluster:"集群与节点",pools:"预热池",audit:"审计日志",settings:"实例设置",images:"镜像管理",connections:"服务凭据",network:"联网策略",client:"偏好设置",sandbox:"沙箱详情"};
 const admin=["overview","users","cluster","pools","images","network","connections","audit","settings"];
@@ -58,7 +62,9 @@ export function navigation(route,capabilities,health,emailLogin=false) {
     ["sandboxes",["sandboxes","sandbox","workspaces"]],
     ["jobs",["jobs","test-runs","evaluation"]],
     ["files",["files","snapshots","archives","volumes","projects"]],
-    ["templates",["templates"]],
+    ["templates",health.teams===1?["templates","images"]:["templates"]],
+    ["team-home",["team-home"]],
+    ["team",["team"]],
     ["skill",["skill","keys"]],
     ["overview",admin]
   ];
@@ -69,12 +75,14 @@ export function navigation(route,capabilities,health,emailLogin=false) {
   menu.querySelector("a[href='#jobs']").hidden=!!capabilities?.personal&&!health.workflow;
   menu.querySelector("a[href='#skill']").hidden=!!capabilities?.personal;
   menu.querySelector("#toolsLabel").hidden=!!capabilities?.personal;
+  const templates=menu.querySelector("a[href='#templates']");
+  if(templates)templates.lastChild.textContent=health.teams===1?"环境库":"模板库";
   for(const link of menu.querySelectorAll("a")) {
-    if(link.hash==="#"+side)link.setAttribute("aria-current","page");
+    if(link.hash.split("/")[0]==="#"+side)link.setAttribute("aria-current","page");
     else link.removeAttribute("aria-current");
   }
   const heading=document.getElementById("heading");
-  heading.textContent=side==="files"&&health.workflow?"存储":name==="test-runs"?"任务中心":titles[name];
+  heading.textContent=side==="templates"&&health.teams===1?"环境库":side==="files"&&health.workflow?"存储":name==="test-runs"?"任务中心":titles[name];
   const sectionsList=tabs.filter(k=>{
     if(k==="users")return isAdmin&&emailLogin;
     if(k==="test-runs")return !!health.workflow&&!capabilities?.personal;
@@ -85,7 +93,7 @@ export function navigation(route,capabilities,health,emailLogin=false) {
     if(k==="keys")return isAdmin;
     if(k==="volumes")return capabilities?.actions?.some(a=>a.id==="volume"&&a.authorized&&a.profiles.length);
     if(k==="archives")return !old&&(capabilities?.global_access||capabilities?.personal);
-    if(k==="images")return !old;
+    if(k==="images")return !old&&isAdmin&&(health.teams!==1||side==="templates");
     return true;
   });
   sections.hidden=sectionsList.length<2||side==="sandboxes"||(side==="overview"&&!isAdmin);
@@ -95,7 +103,7 @@ export function navigation(route,capabilities,health,emailLogin=false) {
     sections.dataset.links=fingerprint;
     sections.replaceChildren();
     if(!sections.hidden)for(const k of sectionsList){
-      const text=({jobs:health.workflow?"沙箱任务":"全部任务","test-runs":"分发与测试",files:"文件与制品",snapshots:health.workflow?"快照管理":"恢复点",skill:"接入指南",overview:"监控与配额"})[k]||titles[k];
+      const text=({templates:"项目与基础环境",images:health.teams===1?"平台镜像":"镜像管理",jobs:health.workflow?"沙箱任务":"全部任务","test-runs":"分发与测试",files:"文件与制品",snapshots:health.workflow?"快照管理":"恢复点",skill:"接入指南",overview:"监控与配额"})[k]||titles[k];
       const a=element("a",text);
       a.href="#"+k;
       sections.append(a);
@@ -105,7 +113,7 @@ export function navigation(route,capabilities,health,emailLogin=false) {
     if(link.hash==="#"+name)link.setAttribute("aria-current","page");
     else link.removeAttribute("aria-current");
   }
-  const blocked=(name==="users"&&(!emailLogin||!isAdmin))||
+  const blocked=(["team","team-home"].includes(name)&&!health.workflow)||(name==="users"&&(!emailLogin||!isAdmin))||
     (capabilities?.administrator===false&&!isAdmin&&(admin.includes(name)||name==="keys"))||
     (!health.workflow&&name==="test-runs")||(capabilities?.personal&&["evaluation","skill","volumes",...(!health.workflow?["snapshots","jobs"]:[])].includes(name));
   return {name,blocked};

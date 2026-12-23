@@ -2,6 +2,7 @@
 // Never persist the file handle, bearer or private path.
 import {element,group,bytes,date,field,select} from "./ui.js";
 import {assignments,loadTasks,taskList} from "./disks.js";
+import {finder,matchesEnvironment} from "./choices.js";
 import {imageVersionField,suggestImageMetadata,versionText} from "./versions.js";
 
 const api="v1/qemu/images";
@@ -295,9 +296,11 @@ export async function imageManager(ctx){
   const data=await request(api);
   const create=button("导入系统盘",()=>upload(ctx,data),"primary");
   create.disabled=!!data.problem||!data.upload_enabled;
-  wrap.append(group("section-title",title,create),
+  const grouped=!!ctx.flow?.teams;
+  const bulk=grouped?button("分配镜像到项目",()=>ctx.flow.teams.images.link(),"team-share"):null;
+  wrap.append(group("section-title",title,group("actions",bulk,create)),
     element("small",limits(data)),
-    element("small",data.problem?"暂不可导入 · "+data.problem:"支持 QCOW2 和 RAW。每次导入生成独立版本，确认发布后即可在模板库选用。"));
+    element("small",data.problem?"暂不可导入 · "+data.problem:"支持 QCOW2 和 RAW。每次导入生成独立版本。完成试用和检查后，可按项目分配。"));
   const profile={optimized:"Windows 加速已就绪 · 将使用兼容节点的虚拟时钟和中断优化。",
     standard:"Windows 使用标准虚拟硬件。",
     unavailable:"没有节点满足 Windows 加速要求，暂时只能导入 Linux 系统盘。"}[data.windows_profile];
@@ -313,14 +316,38 @@ export async function imageManager(ctx){
   const progress=taskList(ctx,tasks,"images");
   if(progress)wrap.append(progress);
   if(!data.items.length)wrap.append(element("p","还没有系统镜像。准备一份完整的 QEMU 系统盘即可开始。"));
+  const search=finder("搜索平台镜像","系统、版本、项目或镜像 ID");
+  const scope=select("可见范围",[["all","全部范围"],["limited","已分配项目"],["trial","仅管理员"],["public","全站可用"],["inactive","已停用"]]);
+  const filtered=[],feedback=element("small");feedback.setAttribute("role","status");
+  const draw=()=>{
+    let n=0;
+    for(const [entry,im,refs,members] of filtered){
+      const ok=({all:true,limited:refs.length>0,trial:im.admin_only&&!refs.length&&!members,public:im.phase==="published",inactive:im.phase==="retired"})[scope.input.value];
+      entry.hidden=!ok||!matchesEnvironment(search.input.value,im.spec.name,im.image_version,im.id,...refs.map(v=>v.name));
+      if(!entry.hidden)n++;
+    }
+    feedback.textContent="显示 "+n+" / "+filtered.length+" 个版本";
+  };
+  if(grouped&&data.items.length){
+    search.input.oninput=scope.input.onchange=draw;
+    wrap.append(group("sandbox-toolbar platform-filters",search.label,scope.label,feedback));
+  }
+  const launch=async config=>{
+    if(ctx.flow?.teamId()){
+      if(!await confirmAction("平台试用在管理员的个人空间进行，当前项目的授权和默认规格不变。","在个人空间试用"))return;
+      await ctx.flow.switchSpace(ctx.flow.home.personal,"images");
+    }
+    return ctx.launch("develop",config);
+  };
   for(const im of data.items){
     const url=api+"/"+uuid(im.id);
     const actions=group("actions");
     const pending=operational.has(im.phase);
     if(pending)wrap.dataset.live="true";
     const members=data.assigned_users?.[im.id]||0;
+    const refs=data.projects?.[im.id]||[];
     const version=tasks.find(j=>j.action==="save_version"&&j.result_id===im.id&&j.phase==="ready");
-    const state=element("span",im.admin_only?(members?"已指定 "+members+" 人":"仅管理员"):phases[im.phase]||"待核实","badge "+(pending?"waiting in-progress":im.phase==="published"?"good":im.phase==="failed"?"bad":"waiting"));
+    const state=element("span",im.admin_only&&ctx.flow?.teams?(refs.length?refs.length+" 个项目":members?"个人授权":"仅管理员"):im.admin_only?(members?"已指定 "+members+" 人":"仅管理员"):phases[im.phase]||"待核实","badge "+(pending?"waiting in-progress":im.phase==="published"?"good":im.phase==="failed"?"bad":"waiting"));
     const text=group("wb-stack",group("actions",element("strong",im.spec.name),state),
       group("image-meta",element("strong",versionText(im)),element("small","镜像 ID "+im.id.slice(0,8))),
       element("small",sourceLabel(im)+" · "+date(im.created_at)),
@@ -366,17 +393,31 @@ export async function imageManager(ctx){
       if(im.admin_only) {
         const canSave=data.disk_tasks&&im.spec.os==="windows";
         text.append(element("small",canSave?"试用不保留更改。要预装软件，请创建配置草稿，关机后保存为新版本。":"临时试用不保留更改。请检查系统内容和授权后再向指定用户发布。"));
-        if(canSave)actions.append(button("创建配置草稿",()=>ctx.launch("develop",{environment:"qemu-"+im.id.replaceAll("-",""),desktop:true,persistence:"machine",name:im.spec.name.slice(0,37)+" · 配置草稿 "+ctx.key().slice(0,5)}),"primary"));
-        actions.append(button(members?"管理用户权限":"发布给指定用户",()=>assignments(ctx,im,canSave)));
+        if(canSave)actions.append(button("创建配置草稿",()=>launch({environment:"qemu-"+im.id.replaceAll("-",""),desktop:true,persistence:"machine",name:im.spec.name.slice(0,37)+" · 配置草稿 "+ctx.key().slice(0,5)}),"primary"));
+        if(ctx.flow?.teams&&im.spec.os==="windows")actions.append(button("分配给项目",()=>ctx.flow.teams.images.link(null,im.id),"team-share"));
+        actions.append(button(ctx.flow?.teams?"个人授权"+(members?" · "+members+" 人":""):members?"管理用户权限":"发布给指定用户",()=>assignments(ctx,im,canSave)));
       }
       const count=data.private_layers?.[im.id];
       text.append(element("small","临时实例共用一份只读基础盘，分别保存改动。"+(Number.isSafeInteger(count)?"当前有 "+count+" 个独立写入层。":"")));
-      actions.append(button(im.admin_only?"创建试用桌面":"创建沙箱",()=>ctx.launch("develop",{environment:"qemu-"+im.id.replaceAll("-",""),desktop:true})));
-      if(!members)actions.append(button("停用",()=>op("retire","停用后仍保留磁盘，暂停从此版本创建或重新启动沙箱。","确认停用","已停止新分配")));
+      actions.append(button(im.admin_only?"创建试用桌面":"创建沙箱",()=>launch({environment:"qemu-"+im.id.replaceAll("-",""),desktop:true})));
+      if(!members&&!refs.length)actions.append(button("停用",()=>op("retire","停用后仍保留磁盘，暂停从此版本创建或重新启动沙箱。","确认停用","已停止新分配")));
     }else if(!pending&&im.phase!=="retired"&&im.phase!=="cancelling"){
       actions.append(button("取消导入",()=>op("cancel","删除此次导入的分片和未发布的磁盘？","确认删除","导入记录已清理"),"danger"));
     }
-    wrap.append(group("row qemu-image",text,actions));
+    if(grouped){
+      const info=element("details",null,"platform-image-meta");
+      info.append(element("summary","启动规格与镜像详情"),group("wb-stack",...[...text.childNodes].slice(2)));
+      const projects=group("actions");
+      for(const ref of refs)projects.append(ref.state==="active"
+        ?button(ref.name,async()=>{const t=await ctx.flow.teams.load(ref.id);ctx.flow.teams.images.grant(t,t.images.filter(v=>v.id===im.id))},"team-share")
+        :element("small",ref.name+(ref.state==="archived"?" · 归档":" · 回收站")));
+      if(refs.length)text.append(projects);
+      text.append(info);
+    }
+    const entry=group("row qemu-image",text,actions);
+    if(grouped)filtered.push([entry,im,refs,members]);
+    wrap.append(entry);
   }
+  if(grouped)draw();
   return wrap;
 }

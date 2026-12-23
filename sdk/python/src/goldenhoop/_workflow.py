@@ -68,6 +68,24 @@ def _data(reply, data, file):
     return data
 
 
+def _scope(space: str, value: Any, kind: str, revision: int | None = None) -> dict:
+    if not isinstance(value, dict) or value.get("id" if kind == "team" else "space") != space:
+        raise ProtocolError("team project identity mismatch")
+    if kind == "catalog":
+        if not isinstance(value.get("environments"), list):
+            raise ProtocolError("invalid project catalog")
+    elif (type(value.get("revision")) is not int or value["revision"] < 0
+          or revision is not None and value["revision"] != revision + 1):
+        raise ProtocolError("project revision mismatch")
+    return value
+
+
+def _team_edit(revision: int, change: dict, key: str) -> dict:
+    if type(revision) is not int or revision < 0 or not key or not isinstance(change, dict) or not change.get("action"):
+        raise ValueError("specify the team revision, action and a stable request key")
+    return {"revision": revision, "change": change}
+
+
 class WorkflowMixin:
     def project_spaces(self) -> dict:
         """Read registered projects and limits. No new sandbox is created."""
@@ -75,6 +93,31 @@ class WorkflowMixin:
         if not isinstance(home, dict) or not isinstance(home.get("spaces"), list) or home.get("chunk_bytes") != CHUNK:
             raise ProtocolError("unsupported workflow service")
         return home
+
+    def project_team(self, space: str) -> dict:
+        """Read team policy and version grants in one explicit project."""
+        value = self._request("GET", f"v1/workflow/{checked_id(space)}/team")
+        return _scope(space, value, "team")
+
+    def project_catalog(self, space: str) -> dict:
+        """Resolve usable environments under this project and account."""
+        value = self._request("GET", f"v1/sandboxes/catalog?space={checked_id(space)}")
+        return _scope(space, value, "catalog")
+
+    def team_change(self, space: str, revision: int, change: dict, *, key: str) -> dict:
+        """Apply one reviewed change. Refresh on conflict before deciding again."""
+        body = _team_edit(revision, change, key)
+        value = self._request("POST", f"v1/workflow/{checked_id(space)}/team", body, key=key)
+        return _scope(space, value, "change", revision)
+
+    def test_submit(self, space: str, plan_id: str, assignee: str, *, key: str, inputs: list[str] | None = None) -> dict:
+        """Offer a manual or verification run. Pickup is still required."""
+        reply = self.workflow(space, "test_submit", key=key, plan_id=checked_id(plan_id),
+                                    assignee=checked_id(assignee), inputs=inputs)
+        if reply.get("assignee") != assignee or reply.get("awaiting") is not True:
+            raise ProtocolError("test assignment mismatch")
+        checked_id(reply.get("run"))
+        return reply
 
     def workflow(self, space: str, action: str, *, key: str | None = None, **options) -> dict:
         """Send a project action with an explicit stable key for every mutation."""
@@ -147,6 +190,31 @@ class AsyncWorkflowMixin:
         if not isinstance(home, dict) or not isinstance(home.get("spaces"), list) or home.get("chunk_bytes") != CHUNK:
             raise ProtocolError("unsupported workflow service")
         return home
+
+    async def project_team(self, space: str) -> dict:
+        """Read team policy and version grants in one explicit project."""
+        value = await self._request("GET", f"v1/workflow/{checked_id(space)}/team")
+        return _scope(space, value, "team")
+
+    async def project_catalog(self, space: str) -> dict:
+        """Resolve usable environments under this project and account."""
+        value = await self._request("GET", f"v1/sandboxes/catalog?space={checked_id(space)}")
+        return _scope(space, value, "catalog")
+
+    async def team_change(self, space: str, revision: int, change: dict, *, key: str) -> dict:
+        """Apply one reviewed change. Refresh on conflict before deciding again."""
+        body = _team_edit(revision, change, key)
+        value = await self._request("POST", f"v1/workflow/{checked_id(space)}/team", body, key=key)
+        return _scope(space, value, "change", revision)
+
+    async def test_submit(self, space: str, plan_id: str, assignee: str, *, key: str, inputs: list[str] | None = None) -> dict:
+        """Offer a manual or verification run. Pickup is still required."""
+        reply = await self.workflow(space, "test_submit", key=key, plan_id=checked_id(plan_id),
+                                    assignee=checked_id(assignee), inputs=inputs)
+        if reply.get("assignee") != assignee or reply.get("awaiting") is not True:
+            raise ProtocolError("test assignment mismatch")
+        checked_id(reply.get("run"))
+        return reply
 
     async def workflow(self, space: str, action: str, *, key: str | None = None, **options) -> dict:
         """Send a project action with an explicit stable key for every mutation."""

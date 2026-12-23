@@ -230,7 +230,9 @@ function projectSource(ctx,onDetected) {
 export async function launchForm(ctx,preset="develop",initial={}){
   const {button,panels,notice,check,environmentNames,request}=ctx;
   const current=panels.guard();
-  const [catalog,quota]=await Promise.all([request("v1/sandboxes/catalog"),ctx.access?.personal?null:request("v1/quota").catch(()=>null)]);
+  const targetSpace=ctx.flow?.teamId();
+  if(targetSpace)check(ctx.flow.allowed(targetSpace),"当前项目只读，请先取得项目开发或测试权限。");
+  const [catalog,quota]=await Promise.all([request(ctx.flow?.catalog()||"v1/sandboxes/catalog"),ctx.access?.personal?null:request("v1/quota").catch(()=>null)]);
   if(!current())return;
   check(catalog.can_create,"此令牌没有创建沙箱的权限。");
   const options=catalog.environments;
@@ -420,6 +422,7 @@ export async function launchForm(ctx,preset="develop",initial={}){
     for(const b of shortcuts.querySelectorAll("button"))b.setAttribute("aria-pressed",String(b.dataset.preset===choice));
   }
   const chart=group("launch-body",details,group("launch-summary",summary));
+  if(ctx.flow?.teams)form.append(element("small","创建到 · "+(targetSpace?ctx.flow.title(targetSpace):"个人空间"),"launch-scope"));
   form.append(shortcuts,chart,error,actions);
   function matchDefaults(){
     const item=picked(),native=!item?.qemu&&persistence.input.value==="memory";
@@ -671,7 +674,7 @@ export async function launchForm(ctx,preset="develop",initial={}){
         submit.disabled=cancel.disabled=true;
         submit.textContent="正在提交…";
         const {submitCopy}=await import("./disks.js");
-        await submitCopy(ctx,{action:"prepare",name:spec.name||"Windows-"+replay.slice(0,8),image:picked().version_id,
+        await submitCopy(ctx,{action:"prepare",...(targetSpace?{space:targetSpace}:{}),name:spec.name||"Windows-"+replay.slice(0,8),image:picked().version_id,
           ...(spec.network!=="offline"?{network:spec.network,allow_hosts:spec.allow_hosts}:{}),
           cpu_millis:spec.cpu_millis,memory_mib:spec.memory_mib,ttl_seconds:spec.ttl_seconds},replay);
         return;

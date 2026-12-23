@@ -40,8 +40,10 @@ impl Unified {
         settings.network = Network::Offline;
         settings.startup.clear();
         settings.connections.clear();
-        self.check_environment(hub, &settings).await?;
+        self.check_environment(hub, &settings, original.space)
+            .await?;
         let mut next = Workspace::new(owner, settings);
+        next.space = original.space;
         next.retained_workspace_mib = original.retained_workspace_mib;
         next.version = 1;
         next.saved_at = Some(chrono::Utc::now().to_rfc3339());

@@ -20,11 +20,14 @@ impl Machine {
             return Err(AGENT);
         }
         let path = format!(r"C:\Users\Public\Desktop\{}", self.wire_leaf(name)?);
+        self.transmit(&path, u64::from(limit) << 20)
+    }
+    pub(super) fn transmit(&self, path: &str, limit: u64) -> Result<Reply> {
         let handle = self
             .guest("guest-file-open", Some(json!({"path":path,"mode":"rb"})))?
             .as_u64()
             .ok_or(AGENT)?;
-        let result = self.send_file(handle, u64::from(limit) << 20);
+        let result = self.send_file(handle, limit);
         let closed = self.guest("guest-file-close", Some(json!({"handle":handle})));
         let sha256 = result?;
         closed?;
@@ -94,21 +97,26 @@ impl Machine {
             return Err(AGENT);
         }
         let name = upload.name;
-        let sha256 = self.publish(&name, |path| {
-            let handle = self
-                .guest("guest-file-open", Some(json!({"path":path,"mode":"w+b"})))?
-                .as_u64()
-                .ok_or(AGENT)?;
-            let result = self.stream(reader, handle, upload.bytes);
-            let closed = self.guest("guest-file-close", Some(json!({"handle":handle})));
-            closed?;
-            result
-        })?;
+        let sha256 = self.publish(&name, |path| self.write_file(reader, path, upload.bytes))?;
         Ok(Reply::Uploaded {
             name,
             bytes: upload.bytes,
             sha256,
         })
+    }
+    pub(super) fn write_file(
+        &self,
+        reader: &mut impl Read,
+        path: &str,
+        bytes: u64,
+    ) -> Result<String> {
+        let handle = self
+            .guest("guest-file-open", Some(json!({"path":path,"mode":"w+b"})))?
+            .as_u64()
+            .ok_or(AGENT)?;
+        let result = self.stream(reader, handle, bytes);
+        self.guest("guest-file-close", Some(json!({"handle":handle})))?;
+        result
     }
     fn stream(&self, reader: &mut impl Read, handle: u64, length: u64) -> Result<String> {
         respond(Reply::Receiving).map_err(|_| UNAVAILABLE)?;

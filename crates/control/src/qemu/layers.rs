@@ -245,6 +245,31 @@ impl Registry {
         }
         Ok(d)
     }
+    /// Match a running workspace, account, image, and lease before asking
+    /// the node to inspect the volume. Never accept a disk ID from the UI.
+    pub fn drive_serial(
+        &self,
+        project: Uuid,
+        actor: Uuid,
+        sid: Uuid,
+        request: &CreateSandbox,
+    ) -> Result<Uuid> {
+        let c = claim(request)?
+            .filter(|c| c.project == project)
+            .ok_or_else(layer_changed)?;
+        let _guard = lock(&self.root().join("registry.lock"))?;
+        let d = self.owned_layer(c, sid)?;
+        if !d.initialized
+            || d.mode != Retain::Project
+            || d.actor != actor
+            || d.reference != request.image
+            || d.saving.is_some()
+            || d.point.is_some()
+        {
+            return Err(layer_changed());
+        }
+        Ok(d.serial)
+    }
     pub(super) fn retire_layer(&self, c: Claim, sid: Uuid) -> Result<()> {
         let _guard = lock(&self.root().join("registry.lock"))?;
         let path = self.layer_path(c.project);

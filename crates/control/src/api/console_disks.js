@@ -177,8 +177,8 @@ export async function submitCopy(ctx,body,id){
   }
   ctx.check(task.id===id&&task.action===body.action&&task.image===body.image,"磁盘任务身份不符，请刷新重试。");
   await ctx.panels.close();
-  const next=body.action==="save_version"?"#images":"#sandboxes";
-  if(location.hash!==next)location.hash=next;else await ctx.refresh();
+  if(body.action==="save_version"||body.action==="snapshot"||location.hash==="#sandboxes")await ctx.refresh();
+  else location.hash="sandboxes";
   ctx.notice(actions[body.action]+"已提交。可以离开页面，稍后查看进度。");
 }
 export function capture(ctx,row,action){

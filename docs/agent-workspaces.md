@@ -8,13 +8,37 @@ Choose the CLI and SDK for your server version. The client can run on Windows. B
 
 For a preconfigured QEMU system disk, see [import and retention](#qemu-disks). You can inspect a local file without transferring it.
 
+## Team projects
+
+Select a project in the sidebar or create one. Project home shows your pending tests, environments and recent builds. Star a project in its settings. A copied link to a project, file version or report requires the recipient to have access. Personal grants stay in personal space.
+
+### Assign image versions
+
+1. As platform administrator, open **Environment library → Platform images**. Review each restricted display-only Windows image and remove personal accounts, keys and automatic sign-in settings. Select projects, versions and the permission ceiling. Linking an image adds a reference to a read-only base disk.
+2. As project owner, open **Environment library → Project images** or **Members and permissions**. Select versions and choose **Batch permissions**. Grants can target roles, groups or individuals. A dash means mixed values. Unchanged fields retain their values. Snapshot access requires use access. Individual restrictions take precedence. Only permanent rights may be delegated.
+3. Invite activated accounts. Each invitation defaults to read-only. Starting a sandbox also requires developer access on the installation. Inspect each member’s effective grants and sources. Owners can configure file sharing, template publishing and test processing by role.
+4. Maintenance access covers the project’s default CPU and memory. Members with use, snapshot and maintenance rights may prepare a new version from a stopped working disk. This copies and verifies the whole disk. Only the administrator can review the new version for distribution. Removing a project reference preserves the base disk.
+5. Members can request use or snapshot access. Native live snapshots remain unavailable for guests with a separate data disk. Review individual variables and startup commands before publishing a template. Sharing a configuration confers no image, credential or file access.
+
+### Submit a build
+
+Select a file version in **Storage → Files and artifacts**. Create a manual or verification test using new environments. Choose a tester. The recipient reviews the inputs, network and outputs before accepting. Acceptance starts the run using their own permissions and quota. Reassigning a verdict for an existing instance keeps control with its original operator. Review each result and retry only confirmed failures.
+
+- Share a running Windows display for a limited time. Recipients need the corresponding image permission. The view is read-only and expires on revocation, expiry, generation change or shutdown. Hide sensitive information first.
+- Open the attached **GH-Projects** data disk in Storage to create folders, drop files, download, save, rename or delete. Only empty folders can be removed. Sharing saves the selected versions first. The disk requires a running guest, QEMU Guest Agent, Windows PowerShell and WMI. The public desktop remains a separate destination.
+- Project settings include quotas, transfer, archival and deletion. Resolve pending tests, uploads, live instances and retained disks before deletion. The project recycle bin retains data for 30 days by default. Review access and invite members again after restoring. Previous shares, integration credentials and revoked grants stay inactive.
+
+### Client access
+
+Use `goldenhoop workflow team <space>` and `goldenhoop workflow catalog <space>` to inspect your role and effective launch choices. Python and Rust support `project_team`, `project_catalog`, `team_change` and `test_submit`. TypeScript uses the equivalent camelCase names. Supply the expected revision and a stable request key with each team edit. Reload before resolving a conflict. Include `storage.space` when launching in a project, even without attachments. The server enforces the scope of service, paired and integration credentials.
+
 <a name="project-storage"></a>
 
 ## From development to test environments
 
-Create a project under **Storage** and select it in the project picker. Open the development sandbox file browser and save a file to the project. Specify a version and source revision for a build, or publish a version from an existing file. Every version has an immutable ID and checksum. Personal files are private by default. Saving from a sandbox keeps you on the current page.
+Select or create a project in the sidebar. Open the development sandbox file browser and save a file to the project. Specify a version and source revision for a build, or publish a version from an existing file. Every version has an immutable ID and checksum. Personal files are private by default. Saving from a sandbox keeps you on the current page.
 
-Space owners can select one or more versions under **Storage → Files and artifacts** and choose **Share**. Select an active account. The recipient can download the referenced versions under **My files → Shared with me**. Recipients with write access can save independent copies. Revoke access under **Shared by me**. Deleting the original version or reaching its retention deadline also ends access. Previously downloaded and saved copies remain available.
+Space owners and authorized project members can select one or more versions under **Storage → Files and artifacts** and choose **Share**. Select an active account. The recipient can download the referenced versions under **My files → Shared with me**. Recipients with write access can save independent copies. Revoke access under **Shared by me**. Deleting the original version or reaching its retention deadline also ends access. Previously downloaded and saved copies remain available.
 
 Hover over a failure badge or focus it with the keyboard to read a failure reason. Select the badge to inspect the full report.
 
@@ -30,7 +54,7 @@ Select several versions to move, download, delete or copy them to another projec
 
 Manual tests on display-only Windows desktops can opt in to a screenshot when the operator submits a verdict. This is off by default. Hide sensitive information first. The project can read the captured image. The controller reports a collection failure if the KubeVirt screenshot API is unavailable. Tests can also declare screenshot and report files in their output lists.
 
-Project owners can grant read or edit access to activated accounts. Only the administrator can share with an API key ID. Project members can see build data, logs and test outputs. Keep secrets out of files, arguments and output. Sharing never delegates a desktop or a private image grant. New operations and queued steps recheck authorization after revocation.
+Project managers can invite activated accounts and assign project roles. Only the administrator can share with an API key ID. Project members can see build data, logs and test outputs. Keep secrets out of files, arguments and output. A project invitation alone conveys no desktop control or personal image grant. New operations and queued steps recheck authorization after revocation.
 
 The storage view shows logical and deduplicated sizes. Matching 4 MiB chunks are reused within a project. Resume with the identical request key and file within 24 hours. Retention settings apply to new versions. Running inputs are pinned. Quotas charge logical versions, and background collection removes unreferenced chunks after a grace period. The Windows public desktop is visible to other Windows accounts on the same VM. Linux development sandboxes normally receive files under `/workspace/project`. Large file staging requires a compatible Linux development image and sufficient writable space. Other runtimes retain their agent-specific size limits.
 
@@ -216,9 +240,9 @@ For common creation, command, file and cleanup calls, use `from goldenhoop.compa
 
 ## Use a QEMU disk as a sandbox
 
-Select **New sandbox → Windows desktop** to choose an environment and check its image version. When multiple system groups are available, filter by **Windows system** first. You can also search the **Template library** by system, software, version or ID. **Use template** opens the configuration form. Resources are allocated only after confirmation.
+Select **New sandbox → Windows desktop** to choose an environment and check its image version. When multiple system groups are available, filter by **Windows system** first. You can also search the **Environment library** by system, software, version or ID. **Use template** opens the configuration form. Resources are allocated only after confirmation.
 
-GoldenHoop includes no operating system disk. Administrators import versions under **System management → Images**. Users launch the approved versions under **Templates** or **Sandboxes → New sandbox**.
+GoldenHoop includes no operating system disk. Administrators import versions under **Environment library → Platform images**. Users launch the approved versions under **Environment library** or **Sandboxes → New sandbox**.
 
 ### Inspect locally
 
@@ -258,7 +282,7 @@ Administrators can send the current `sha256`, `previous` and `boot_defaults` to 
 
 ### Configure a Windows desktop and share a version
 
-In **System management → Images**, choose **Administrator review** for a verified, display-only Windows disk. Check the digest. The base volume stays in place and the staging files are released. No other account is entitled to use the disk yet.
+In **Environment library → Platform images**, choose **Administrator review** for a verified, display-only Windows disk. Check the digest. The base volume stays in place and the staging files are released. No other account is entitled to use the disk yet.
 
 | Goal | Action | What survives shutdown |
 | --- | --- | --- |
@@ -270,7 +294,7 @@ In **System management → Images**, choose **Administrator review** for a verif
 2. Configure the desktop, save your files and shut down from Windows. Wait for the disk to be released. To stop from the console, save first and select **More → Stop and retain disk**.
 3. Select **Save as new version** next to the stopped draft. Use a descriptive version name. Verify the new entry with a temporary review desktop. Saving leaves the source and draft intact.
 4. Check automatic sign-in, personal files, browser sessions, certificates, credentials and licensing before sharing. Deleted data may still be recoverable. If in doubt, use a sanitized master. A private layer does not hide existing base content.
-5. Select **Assign users** on that exact version. Search by email, choose the rights and review the recipients before saving. Only active developer accounts are eligible. Promote a read-only account in **Accounts** first.
+5. Select **Personal access** on that exact version. Search by email, choose the rights and review the recipients before saving. Only active developer accounts are eligible. Promote a read-only account in **Accounts** first.
 
 | Use | Snapshots | Member access |
 | --- | --- | --- |
@@ -295,7 +319,7 @@ A working disk or a configuration draft requires a full system disk copy and ver
 
 The countdown above a running QEMU desktop shows time left. Choose **Extend** to review and confirm the new deadline. Per-run limits apply across the installation, user, image and runtime, with a 24-hour ceiling. Under **All projects** the installation administrator can filter by owner to view member sandbox status and resources. Keep the original console signed in for automatic reconnection to the same desktop run. A standalone one-time SDK link requires a new ticket from its issuer.
 
-The private NTFS data disk defaults to 16 GiB and uses sparse allocation. Windows assigns the drive letter. Deleting the sandbox also deletes its data disk. Copy important files to project storage first. Desktop transfers use the public desktop on the system disk.
+The private NTFS data disk defaults to 16 GiB and uses sparse allocation. Windows assigns the drive letter. Deleting the sandbox also deletes its data disk. Copy important files to project storage first. Desktop transfers use the public desktop on the system disk. Use the dedicated data-disk browser for files on GH-Projects.
 
 Hibernation requires snapshot access. It saves RAM, disk and device state before releasing compute. Shutting down inside Windows or letting the instance expire does not request hibernation. Waking needs the same image version, a compatible node and sufficient compute quota. Network connections may need to reconnect.
 

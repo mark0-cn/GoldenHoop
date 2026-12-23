@@ -113,7 +113,7 @@ impl Machine {
         }
         Ok(Reply::Prepared)
     }
-    fn active_layer(&self, slot: Slot, serial: Uuid) -> Result<bool> {
+    pub(super) fn active_layer(&self, slot: Slot, serial: Uuid) -> Result<bool> {
         let (_, name, depth) = slot_name(slot);
         let blocks = self.monitor("query-block", None)?;
         let target = block(&blocks, slot)?;

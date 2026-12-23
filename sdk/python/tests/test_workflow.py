@@ -20,6 +20,15 @@ class Service:
     def __call__(self, req):
         route = f"/team/v1/workflow/{self.space}"
         assert req.url.host == "example.invalid"
+        if req.url.path == "/team/v1/sandboxes/catalog":
+            assert req.url.params["space"] == self.space
+            return httpx.Response(200, json=dict(space=self.space, environments=[]))
+        if req.url.path == route+"/team":
+            if req.method == "GET":
+                return httpx.Response(200, json=dict(id=self.space, revision=7))
+            assert req.headers["idempotency-key"] == "v7"
+            assert json.loads(req.content) == dict(revision=7, change=dict(action="rename", name="Validation"))
+            return httpx.Response(200, json=dict(space=self.space, revision=8))
         if req.method == "PUT":
             assert req.url.path == f"{route}/uploads/{self.upload}/1"
             self.parts.append(req.content)
@@ -29,6 +38,9 @@ class Service:
             return httpx.Response(200, content=self.data)
         assert req.url.path == route
         body = json.loads(req.content)
+        if body["action"] == "test_submit":
+            assert body["plan_id"] == self.upload
+            return httpx.Response(200, json=dict(assignee=body["assignee"], awaiting=True, run=self.run))
         if body["action"] == "upload_start":
             assert len(body["spec"]["chunks"]) == 2
             assert req.headers["idempotency-key"] == "stable"
@@ -41,6 +53,20 @@ class Service:
 
 
 class WorkflowTests(unittest.TestCase):
+    def test_team_scope(self):
+        s = Service()
+        with Client("https://example.invalid/team/", "test-" + str(uuid4())) as c:
+            c._http._transport = httpx.MockTransport(s)
+            self.assertEqual(c.project_team(s.space)["revision"], 7)
+            self.assertEqual(c.project_catalog(s.space)["space"], s.space)
+            self.assertEqual(c.team_change(s.space, 7, dict(action="rename", name="Validation"), key="v7")["revision"],8)
+            self.assertTrue(c.test_submit(s.space, s.upload, str(uuid4()), key="submit")["awaiting"])
+            with self.assertRaises(ValueError):
+                c.team_change(s.space, 7, dict(action="rename"), key="")
+            c._http._transport = httpx.MockTransport(lambda _:httpx.Response(200,json=dict(id=str(uuid4()), revision=1)))
+            with self.assertRaises(ProtocolError):
+                c.project_team(s.space)
+
     def test_delta_and_receipt(self):
         s = Service()
         with Client("https://example.invalid/team/", "test-" + str(uuid4())) as c:

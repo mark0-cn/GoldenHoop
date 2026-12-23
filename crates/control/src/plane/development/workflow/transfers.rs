@@ -113,6 +113,54 @@ impl Context<'_> {
         };
         self.write_body(origin, body, expected).await
     }
+    pub(super) async fn import_drive(
+        &self,
+        id: Uuid,
+        sid: Uuid,
+        path: String,
+        stamp: String,
+        save_as: String,
+    ) -> R<Value> {
+        if !desktop::drive::valid_path(&path)
+            || !desktop::drive::valid_stamp(&stamp)
+            || !valid_path(&save_as)
+            || self.bound()
+        {
+            return Err(invalid());
+        }
+        let _slot = self
+            .hub
+            .engine()?
+            .inbound
+            .try_acquire()
+            .map_err(|_| busy())?;
+        let (ws, profile) = self.runtime(sid).await?;
+        let w = ws
+            .as_ref()
+            .filter(|_| profile == qemu::CONSOLE)
+            .ok_or_else(gone)?;
+        let _lock = self
+            .hub
+            .workspace_lock(w.id)?
+            .try_lock_owned()
+            .map_err(|_| busy())?;
+        let w = self.hub.read(self.actor, w.id).await?;
+        if w.space.is_some_and(|project| project != self.space) {
+            return Err(denied());
+        }
+        let access = self.user.desktop_access(self.hub, &w, sid).await?;
+        let serial = access.drive.ok_or_else(gone)?;
+        let body = access
+            .registry
+            .export_drive(access.target, serial, path, stamp)
+            .await
+            .map_err(vm::fault)?;
+        let origin = Origin::file(id, save_as, String::new(), String::new(), Some(sid));
+        let file = self.write_body(origin, body, None).await?;
+        self.event("collected", Some(file.id), &sid.to_string())
+            .await?;
+        Ok(json!(file))
+    }
     pub(super) async fn import_file(
         &self,
         id: Uuid,

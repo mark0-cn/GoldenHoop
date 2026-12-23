@@ -90,7 +90,8 @@ export type CapacityOffer={limits:CapacityLimits;remaining:CapacityLimits;fresh:
   defaults:{cpu_millis:number;memory_mib:number;pids:number;ttl_seconds:number};eligible_nodes:number|null;default_slots:number|null};
 export type ResourcePolicyReport={installation_id:Id;revision:number;policy:ResourcePolicy;automatic:CapacityLimits;
   fresh:boolean;observation:Json|null;users:{id:Id;email:string;enabled:boolean}[];templates:{id:string;name:string}[]};
-export type SandboxCatalog = {desktop_capacity?:CapacityOffer;environments:{name:string;ready:boolean;capacity?:CapacityOffer;disk_capacity?:{working_disks:number;snapshots:number;unit_mib:number;available_mib:number;copies:number}|null;desktop:boolean;hibernate:boolean;online_resize:boolean;qemu?:boolean;title?:string;os?:"linux"|"windows";managed?:boolean;machine?:boolean;
+export type ProjectTeam = {id:Id; revision:number; state:"active"|"archived"|"trashed"; role:string; name:string; images?:Json[]; templates?:Json[]; abilities?:Record<string,boolean>};
+export type SandboxCatalog = {space?:Id; desktop_capacity?:CapacityOffer;environments:{name:string;ready:boolean;capacity?:CapacityOffer;disk_capacity?:{working_disks:number;snapshots:number;unit_mib:number;available_mib:number;copies:number}|null;desktop:boolean;hibernate:boolean;online_resize:boolean;qemu?:boolean;title?:string;os?:"linux"|"windows";managed?:boolean;machine?:boolean;
     project_disk?:boolean;desktop_web?:boolean;network_default?:"offline"|"allowlist"|"public";
     admin_only?:boolean;assigned?:boolean;disk_tasks?:boolean;can_snapshot?:boolean;
     profile?:string;image?:string;image_version?:string|null;version_id?:string}[];
@@ -314,6 +315,29 @@ export class Client {
     const home=await this.request<{personal:Id;spaces:{id:Id;name:string;role:string}[];chunk_bytes:number;max_file_bytes:number}>("v1/workflow");
     check(Array.isArray(home.spaces)&&home.chunk_bytes===PROJECT_CHUNK,"Invalid project service");
     return home;
+  }
+  async projectTeam(space:Id){
+    const v=await this.request<ProjectTeam>("v1/workflow/"+id(space)+"/team");
+    check(v.id===space&&Number.isSafeInteger(v.revision)&&v.revision>=0,"Invalid team identity");
+    return v;
+  }
+  async projectCatalog(space:Id){
+    const v=await this.request<SandboxCatalog>("v1/sandboxes/catalog?space="+id(space));
+    check(v.space===space&&Array.isArray(v.environments),"Invalid project catalog");
+    return v;
+  }
+  async teamChange(space:Id,revision:number,change:Json,key:string){
+    check(!!key&&Number.isSafeInteger(revision)&&revision>=0&&typeof change.action==="string","Invalid team change");
+    const v=await this.request<Json & {space:Id;revision:number}>("v1/workflow/"+id(space)+"/team","POST",{revision,change},key);
+    check(v.space===space&&v.revision===revision+1,"Invalid project revision");
+    return v;
+  }
+  async testSubmit(space:Id,planId:Id,assignee:Id,key:string,inputs?:Id[]){
+    const v=await this.workflow<{run:Id;awaiting:boolean;assignee:Id}>(space,"test_submit",
+      {plan_id:id(planId),assignee:id(assignee),inputs:inputs?.map(v=>id(v))},key);
+    id(v.run);
+    check(v.assignee===assignee&&v.awaiting===true,"Invalid test assignment");
+    return v;
   }
   /** One reviewed action. Reuse the same key after interrupted submissions. */
   workflow<T=Json>(space:Id,action:string,options:Json={},key?:string){

@@ -69,6 +69,8 @@ enum Step {
 /// Populated by the workbench after checking the current scope and generation.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CopyOrder {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<Uuid>,
     /// Label for a new template. A personal disk never relabels the base.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_version: Option<String>,
@@ -84,6 +86,8 @@ pub struct CopyOrder {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CopyView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<Uuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_version: Option<String>,
     pub id: Uuid,
@@ -173,7 +177,8 @@ impl Job {
         if self.actor != r.actor {
             return Err(missing());
         }
-        if v.action != r.action
+        if v.space != r.space
+            || v.action != r.action
             || v.image_version != r.image_version
             || v.name != r.name
             || v.image != r.image
@@ -326,6 +331,7 @@ impl Registry {
             || j.view.action != CopyAction::Snapshot
             || j.view.phase != Step::Ready
             || j.view.image != request.image
+            || j.view.space != request.space
         {
             return Err(missing());
         }
@@ -366,7 +372,9 @@ impl Registry {
                 .chars()
                 .any(|c| c.is_control() || matches!(c, '/' | '\\'))
             || (r.action == CopyAction::Restore) != r.point.is_some()
-            || (r.action == CopyAction::SaveVersion && r.actor != cfg.installation)
+            || (r.action == CopyAction::SaveVersion
+                && r.actor != cfg.installation
+                && (r.space.is_none() || self.copies.authority.get().is_none()))
             || r.image_version.as_deref().is_some_and(|label| {
                 r.action != CopyAction::SaveVersion || !valid_image_version(label)
             })
@@ -430,6 +438,7 @@ impl Registry {
             target_uid: None,
             pod_uid: None,
             view: CopyView {
+                space: r.space,
                 image_version: r.image_version,
                 id: r.request,
                 action: r.action,

@@ -39,7 +39,7 @@ export function downloadBlob(blob,name){
 export function projectFlow(ctx){
   const {button,form,request,check,panels,openPanel,notice,login,uuid}=ctx;
   const chooser=document.getElementById("workflowScope");
-  let home,selected="",lastPage="",epoch=0;
+  let home,selected="",lastPage="",epoch=0,teams=null;
   // Keep filters within a single login and project. Files and receipts
   // are always fetched again, never persisted in the browser.
   const views=new Map();
@@ -60,11 +60,28 @@ export function projectFlow(ctx){
   const space=()=>selected||home.personal;
   const title=id=>get(id)?.personal?"我的文件":get(id)?.name||"未关联";
   const linkFor=r=>home?.links.find(l=>l.workspace===r.id);
-  const allowed=id=>!!home.write&&!!get(id)&&get(id).role!=="reader";
+  const allowed=id=>!!home.write&&!!get(id)&&get(id).lifecycle!=="archived"&&get(id).role!=="reader";
   const name=r=>r.work?.vm&&r.name.startsWith("qemu-")?r.work.vm.title+" · "+short(r.box?.id||r.id):r.name;
   const route=()=>ctx.access?.personal?"jobs":"test-runs";
   const writable=()=>home.spaces.filter(p=>allowed(p.id)).map(p=>[p.id,title(p.id)]);
-  const filter=rows=>selected?rows.filter(r=>(linkFor(r)?.space||home.personal)===selected):rows;
+  const filter=rows=>selected?rows.filter(r=>(r.work?.space||r.space||linkFor(r)?.space||home.personal)===selected):rows;
+  const teamId=()=>selected&&selected!==home.personal?selected:null;
+  function catalog(id=teamId()){return "v1/sandboxes/catalog"+(home?.teams&&id&&id!==home.personal?"?space="+uuid(id):"")}
+  async function switchSpace(id,page){
+    check(!id||get(id),"项目已变化，请重新检查成员权限。");
+    if(panels.current())await panels.close();
+    const route=location.hash.slice(1).split("/")[0];
+    const next=page||(["team-home","sandboxes","templates","files","jobs","test-runs","team","archives","snapshots"].includes(route)?route:"sandboxes");
+    if(route==="sandbox"&&!await ctx.approveNavigation(next))return;
+    selected=id;lastPage="";rememberScope(id);
+    const toggle=document.getElementById("navToggle");
+    if(toggle?.getAttribute("aria-expanded")==="true")toggle.click();
+    if(location.hash==="#"+next)await ctx.refresh();
+    else location.hash=next;
+  }
+  async function teamPage(start=false){
+    return teams?(start&&teamId()?teams.overview():teams.page()):[group("box",element("p","此服务未启用团队项目。"))];
+  }
   async function sync(page){
     const seq=++epoch;
     const meta=await request("v1/workflow");
@@ -73,9 +90,24 @@ export function projectFlow(ctx){
     const first=!home;
     home=meta;
     if(first)selected=rememberScope()||"";
-    if(selected&&!get(selected)){selected="";rememberScope("");lastPage="";views.clear()}
+    const [section,project,object,...more]=location.hash.slice(1).split("/");
+    if(meta.teams===1&&project&&["team-home","files","test-runs","jobs"].includes(section)){
+      check(get(project)&&!more.length&&(!object||uuid(object)===object),"项目不存在或没有访问权限。请从左侧重新选择。");
+      if(selected!==project){selected=project;lastPage="";rememberScope(project)}
+    }
+    if(selected&&!get(selected)){
+      selected="";rememberScope("");lastPage="";views.clear();
+      if(home.teams)notice("原项目已移除或访问权已变化。请核对新的保存位置。",true);
+    }
+    if(meta.teams===1&&!home.bound&&!teams){
+      const {teamUI}=await import("./team.js");
+      if(seq!==epoch||login.aborted)return;
+      teams=teamUI(ctx,api);
+    }
+    if(teams)teams.navigation(page);
     const all=["sandboxes","templates","snapshots","archives","workspaces"].includes(page);
     chooser.parentElement.hidden=!all&&!["files","test-runs"].includes(page)&&!(page==="jobs"&&ctx.access?.personal);
+    if(teams)chooser.parentElement.hidden=true;
     chooser.disabled=false;
     const choices=home.spaces.map(p=>[p.id,title(p.id)]);
     if(all)choices.unshift(["","全部项目"]);
@@ -329,6 +361,7 @@ export function projectFlow(ctx){
       }finally{if(stamp===revision){reading=false;update()}}
     }
     dest.input.onchange=()=>{if(mode==="send")loadFiles()};
+    if(windows&&r.work?.vm?.project_mib&&teams)footer.append(button("打开数据盘",()=>drive(r),"team-share"));
     footer.append(button("收发记录",()=>finish("",dest.input.value,route()),"wb-link"));
     if(r.work?.vm?.can_snapshot)footer.append(button("管理快照",async()=>{await panels.close();location.hash="snapshots"},"wb-link"));
     if(!windows)footer.append(button("打开文件编辑器",async()=>{await panels.close();ctx.go(r.id,"editor")},"wb-link"));
@@ -345,6 +378,12 @@ export function projectFlow(ctx){
     const dest=select("关联项目",[["","不关联"],...writable()]);
     dest.input.required=false;
     if(selected&&allowed(selected))dest.input.value=selected;
+    if(teams&&teamId()){
+      dest.input.disabled=true;
+      dest.input.required=false;
+      dest.label.hidden=true;
+      if(!allowed(selected))dest.input.value="";
+    }
     const items=group("flow-items");
     const init=checkField("文件分发后创建初始原生快照");
     const collect=many("停止前自动收集","每行一个文件名或相对路径");
@@ -380,6 +419,7 @@ export function projectFlow(ctx){
     }
     function value(item,mode){
       update(item,mode);
+      if(teams&&teamId())check(allowed(selected)&&dest.input.value===teamId(),"当前项目不可写，请切换到有创建权限的项目。");
       if(node.hidden||!dest.input.value)return null;
       check(!busy&&checked,"请等待文件列表加载完成，或选择不关联。");
       return {space:dest.input.value,inputs:checked.selected().map(f=>f.id),collect:collect.values(),snapshot:init.input.checked};
@@ -431,7 +471,11 @@ export function projectFlow(ctx){
     check(blob.size===file.size&&await fileHash(await blob.arrayBuffer())===file.sha256,"下载校验失败。");
     downloadBlob(blob,leaf(file.path));notice("校验通过，已开始下载。");
   }
-  const api={sync,space,title,name,linkFor,filter,route,allowed,writable,call,list,finish,saveFrom,filesFor,choose,storage,tests,launchFiles,upload,download,viewState,
+  async function drive(r){
+    const guard=panels.guard(),{openDrive}=await import("./drive.js");if(guard())return openDrive(ctx,api,r);
+  }
+  const api={drive,sync,space,title,name,linkFor,filter,route,allowed,writable,call,list,finish,saveFrom,filesFor,choose,storage,tests,launchFiles,upload,download,viewState,
+    catalog,teamId,switchSpace,teamPage,get teams(){return teams},get selected(){return selected},
      get home(){return home},get filtered(){return !!selected},get project(){return get(space())},get folder(){return lastPage},set folder(path){lastPage=path}};
   return api;
 }
