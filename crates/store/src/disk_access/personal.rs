@@ -63,16 +63,15 @@ pub(super) async fn replace(
 }
 
 #[cfg(feature = "postgres")]
-pub(crate) async fn migrate(store: &Store) -> Result<(), ApiError> {
-    let mut tx = store.pool.begin().await.map_err(db)?;
+pub(crate) async fn migrate(store: &Store, tx: &mut crate::MetadataTx<'_>) -> Result<(), ApiError> {
     sqlx::query("INSERT INTO meta(key,value) VALUES('browser-write-v1','1') ON CONFLICT(key) DO UPDATE SET value=excluded.value")
-        .execute(&mut *tx).await.map_err(db)?;
+        .execute(&mut **tx).await.map_err(db)?;
     let sid = store.installation_id().to_string();
     sqlx::query("INSERT INTO flow_spaces(id,owner,title,created) VALUES($1,$1,'',$2) ON CONFLICT(id) DO NOTHING")
-        .bind(&sid).bind(Utc::now().timestamp_millis()).execute(&mut *tx).await.map_err(db)?;
+        .bind(&sid).bind(Utc::now().timestamp_millis()).execute(&mut **tx).await.map_err(db)?;
     let owner: String = sqlx::query_scalar("SELECT owner FROM flow_spaces WHERE id=$1")
         .bind(&sid)
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut **tx)
         .await
         .map_err(db)?;
     if owner != sid {
@@ -80,7 +79,7 @@ pub(crate) async fn migrate(store: &Store) -> Result<(), ApiError> {
     }
     let rows: Vec<(String, String)> =
         sqlx::query_as("SELECT key,value FROM meta WHERE key LIKE 'qemu-access-v1.%' ORDER BY key")
-            .fetch_all(&mut *tx)
+            .fetch_all(&mut **tx)
             .await
             .map_err(db)?;
     for (key, raw) in rows {
@@ -89,13 +88,13 @@ pub(crate) async fn migrate(store: &Store) -> Result<(), ApiError> {
             .and_then(|s| s.parse().ok())
             .ok_or_else(stale)?;
         let old: DiskAccess = decode(&raw)?;
-        match read(&mut tx, image).await? {
+        match read(tx, image).await? {
             Some(current) if current == old => (),
             // An older installation may have written a strictly newer
             // revision during a rollback. Same-revision drift is never OK.
             Some(current) if current.revision >= old.revision => return Err(stale()),
-            _ => put(&mut tx, image, &old).await?,
+            _ => put(tx, image, &old).await?,
         }
     }
-    tx.commit().await.map_err(db)
+    Ok(())
 }

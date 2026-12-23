@@ -455,10 +455,6 @@ impl Store {
             store.close().await;
             return Err(error);
         }
-        if let Err(error) = disk_access::migrate(&store).await {
-            store.close().await;
-            return Err(error);
-        }
         Ok(store)
     }
 
@@ -584,6 +580,9 @@ impl Store {
             }
         }
         self.claim_worker_mode(&mut tx).await?;
+        // Startup of the worker and API can overlap. Keep the one-time
+        // import under the same control writer lock as schema preparation.
+        disk_access::migrate(self, &mut tx).await?;
         tx.commit().await.map_err(db)
     }
 

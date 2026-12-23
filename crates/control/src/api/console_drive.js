@@ -1,6 +1,6 @@
 // A data disk belongs to one running sandbox. Every operation is scoped
 // to that run, and only selected files may be published to project storage.
-import {element as el,group,table,field,select,short} from "./ui.js";
+import {element as el,group,table,field,select} from "./ui.js";
 import {formatSize,downloadBlob,checkField} from "./flow.js";
 import {sharePicker} from "./storage.js";
 import {icon} from "./navigation.js";
@@ -25,7 +25,9 @@ export async function openDrive(ctx,api,row){
   const post=(body,stream=false)=>request(endpoint,{method:"POST",body,stream,signal:signal()});
   const main=group("drive-files wb-stack");
   const owner=openPanel("数据盘 · "+name,main);
-  owner.cleanup=()=>session.abort();
+  let checkTimer,elapsedTimer,checkSignal;
+  const stopChecks=()=>{clearTimeout(checkTimer);clearInterval(elapsedTimer);checkSignal?.abort()};
+  owner.cleanup=()=>{stopChecks();session.abort()};
   const active=()=>current()&&panels.current()===owner;
   let epoch=0,writing=false;
   const progress=el("small","","term-state");progress.setAttribute("role","status");
@@ -36,21 +38,48 @@ export async function openDrive(ctx,api,row){
   }
   async function show(folder=""){
     if(!active())return;
-    const revision=++epoch;
-    progress.textContent="正在核对数据盘和文件服务…";
-    main.replaceChildren(progress);
-    try{
-      const data=await post({action:"list",folder});
-      if(!active()||revision!==epoch)return;
-      check(data.sandbox_id===sid&&data.volume?.drive&&Array.isArray(data.volume.entries),"未能确认数据盘归属。");
-      progress.textContent="";
-      draw(folder,data.volume,data.upload_limit);
-    }catch(e){
-      if(!active()||revision!==epoch)return;
-      main.replaceChildren(el("strong","暂时无法打开 GH-Projects"),el("p",ctx.userMessage(e)),
-        el("small","请确认 Windows 已启动、数据盘已挂载且文件服务可用。不会改传到公共桌面。"),
-        group("actions",button("重新检查",()=>show(folder),"primary"),button("进入桌面",async()=>{await panels.close();ctx.go(row.id,"desktop")})));
-    }
+    stopChecks();
+    const revision=++epoch,start=performance.now();
+    checkSignal=new AbortController();
+    const abort=checkSignal.signal;
+    const visible=()=>active()&&epoch===revision&&!abort.aborted;
+    const desktop=button("进入桌面",async()=>{await panels.close();ctx.go(row.id,"desktop")});
+    const elapsed=el("span","已等候 0 秒");
+    const heading=el("strong","正在核对数据盘和文件服务…","drive-spinner");
+    heading.setAttribute("role","status");
+    const end=(title,reason)=>{
+      stopChecks();
+      main.replaceChildren(el("strong",title),el("p",reason),group("actions",
+        button("重新检查",()=>show(folder),"primary"),desktop));
+    };
+    const cancel=button("取消检查",()=>end("已停止检查","沙箱仍在运行。可稍后重新打开这个目录。"));
+    const help=el("small","Windows 启动时，文件服务可能要等几分钟才可使用。就绪后会自动打开目录。");
+    main.replaceChildren(heading,help,elapsed,group("actions",desktop,cancel));
+    elapsedTimer=setInterval(()=>{elapsed.textContent="已等候 "+Math.floor((performance.now()-start)/1000)+" 秒"},1000);
+    let delay=3000;
+    const inspect=async()=>{
+      if(!visible())return;
+      try{
+        const data=await request(endpoint,{method:"POST",body:{action:"list",folder},signal:AbortSignal.any([signal(),abort,AbortSignal.timeout(60000)])});
+        if(!visible())return;
+        check(data.sandbox_id===sid&&data.volume?.drive&&Array.isArray(data.volume.entries),"未能确认数据盘归属。");
+        progress.textContent="";
+        draw(folder,data.volume,data.upload_limit);
+        stopChecks();
+      }catch(e){
+        if(!visible())return;
+        // Never replay uploads or mutations. A revoked grant, a new
+        // generation or a changed directory requires a new user decision.
+        if(performance.now()-start<600000&&(e.status===503||e.status===504||e.name==="TimeoutError"||
+            (e.status===409&&/operation in progress/i.test(e.message)))){
+          heading.textContent="正在等待 Windows 文件服务…";
+          help.textContent="系统会自动检查当前实例的 GH-Projects 盘。也可以进入桌面查看启动进度。";
+          checkTimer=setTimeout(inspect,delay);delay=Math.min(15000,delay+2000);return;
+        }
+        end("暂时无法打开 GH-Projects",ctx.userMessage(e)+" 请确认当前实例仍在运行，数据盘已挂载。");
+      }
+    };
+    await inspect();
   }
   async function change(body,folder,text){
     const result=await post(body);

@@ -115,7 +115,7 @@ impl Context<'_> {
                     return Err(invalid());
                 }
                 if image.admin_only
-                    && recipient != self.root.id
+                    && (recipient != self.root.id || w.space.is_some())
                     && self
                         .root
                         .store()?
@@ -253,7 +253,7 @@ impl Context<'_> {
                 }
                 for actor in [sender, self.actor] {
                     if image.admin_only
-                        && actor != self.root.id
+                        && (actor != self.root.id || w.space.is_some())
                         && self
                             .root
                             .store()?

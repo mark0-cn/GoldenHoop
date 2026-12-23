@@ -133,7 +133,14 @@ pub(crate) async fn grant(
         return crate::disk_access::grant(conn, id, sha, actor).await;
     };
     if !crate::disk_access::eligible(conn, actor).await? {
-        return Ok(None);
+        let installation: String =
+            sqlx::query_scalar("SELECT value FROM meta WHERE key='installation_id'")
+                .fetch_one(&mut *conn)
+                .await
+                .map_err(db)?;
+        if actor.to_string() != installation {
+            return Ok(None);
+        }
     }
     let mask = image_rights(conn, space, actor, id, sha).await?;
     Ok((mask & USE != 0).then_some(DiskGrant {

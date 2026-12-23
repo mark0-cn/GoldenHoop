@@ -23,6 +23,7 @@ class Team:
         self.edits = []
         self.files = [dict(name="中文 报告(1).txt",directory=False,bytes=6,stamp="1-2-6")]
         self.sent = []
+        self.checks = 0
 
     def answer(self, route, path, responses):
         responses["/healthz"]["teams"] = 1
@@ -41,6 +42,10 @@ class Team:
                 route.fulfill(json=dict(name=name,bytes=3,sha256="d"*64))
             else:
                 assert req.post_data_json==dict(action="list",folder="")
+                self.checks+=1
+                if self.checks<=2:
+                    route.fulfill(status=503,json={"message":"Windows guest file service unavailable"})
+                    return True
                 route.fulfill(json=dict(sandbox_id=sid,upload_limit=2**26,volume=dict(
                     drive="K:",capacity=2**34,free=2**33,omitted=0,entries=self.files)))
             return True
@@ -163,7 +168,14 @@ class Team:
         assert self.sent[0]["kind"]=="desktop" and self.sent[0]["hours"]==1
         page.locator('#navigation a[href="#files"]').click()
         button(body,"打开文件").click()
-        expect(panel).to_contain_text("GH-Projects (K:)")
+        expect(panel).to_contain_text("正在等待 Windows 文件服务")
+        button(panel,"取消检查").click()
+        expect(panel).to_contain_text("已停止检查")
+        assert self.checks==1
+        button(panel,"重新检查").click()
+        expect(panel).to_contain_text("正在等待 Windows 文件服务")
+        expect(panel).to_contain_text("GH-Projects (K:)",timeout=12000)
+        assert self.checks==3
         expect(panel).to_contain_text("中文 报告(1).txt")
         panel.locator(".drive-files input[type=file]").set_input_files(
             dict(name="构建 12%.exe",mimeType="application/octet-stream",buffer=b"abc"))

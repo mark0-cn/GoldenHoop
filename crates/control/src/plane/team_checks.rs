@@ -13,8 +13,9 @@ async fn check_legacy_image_migration(store: &Store, url: &str) {
         .execute(&db)
         .await
         .unwrap();
-    for _ in 0..2 {
-        let migrated = Store::open_postgres(url).await.unwrap();
+    // API and worker open the same database concurrently during a rollout.
+    let (first, second) = tokio::join!(Store::open_postgres(url), Store::open_postgres(url));
+    for migrated in [first.unwrap(), second.unwrap()] {
         let acl = migrated.disk_access(image, &sha).await.unwrap();
         assert_eq!(serde_json::to_value(acl).unwrap(), before);
         assert!(
@@ -312,6 +313,35 @@ async fn team_checks(
         .unwrap()
         .unwrap();
     assert!(grant.can_use && !grant.can_snapshot);
+    let preview = get(api, admin, &format!("{url}/members/{dev_id}/images")).await;
+    assert_eq!(preview["member"], dev_id.to_string());
+    assert!(
+        preview["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["id"] == image.to_string() && v["rights"] == 1)
+    );
+    assert_eq!(
+        call(
+            api,
+            reader,
+            Method::GET,
+            &format!("{url}/members/{dev_id}/images"),
+            Value::Null
+        )
+        .await
+        .0,
+        FORBIDDEN
+    );
+    assert!(
+        store
+            .project_disk_grant(Some(space), image, &sha, store.installation_id())
+            .await
+            .unwrap()
+            .unwrap()
+            .can_snapshot
+    );
     let draft=change(api,dev,&url,json!({"action":"template","title":"Python QA","expected_version":0,"definition":{"environment":"python","persistence":"files"}})).await;
     assert_eq!(draft["state"], "pending");
     assert_eq!(get(api, reader, &url).await["templates"], json!([]));

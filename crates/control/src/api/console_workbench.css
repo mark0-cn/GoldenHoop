@@ -701,6 +701,10 @@ button.team-share:hover{background:#d2ede2;border-color:#5b9b86}
 .drive-files .flow-drop.flow-over{background:#e4f8ed;outline:2px solid var(--tone)}
 .drive-files .term-state:empty{display:none}
 .drive-files .team-image-name{gap:8px}
+.drive-spinner{display:flex;align-items:center;gap:10px;color:var(--deep)}
+.drive-spinner:before{content:"";width:17px;height:17px;border:2px solid #c9e2da;border-top-color:#12604f;border-radius:50%;flex:none}
+@media(prefers-reduced-motion:no-preference){.drive-spinner:before{animation:drive-rotate 900ms linear infinite}}
+@keyframes drive-rotate{to{transform:rotate(1turn)}}
 .project-dashboard{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(340px,100%),1fr));gap:16px;min-width:0}
 .project-dashboard>.box{align-content:start;min-width:0}
 .platform-image-meta summary{cursor:pointer;color:var(--deep);font-size:13px;line-height:1.6}
