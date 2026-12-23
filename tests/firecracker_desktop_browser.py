@@ -16,9 +16,10 @@ import time
 from urllib.parse import urlsplit
 
 
-# noVNC 1.7.0 appends its focusable display inside #screen, removes it on
-# disconnect, and keeps its decode backbuffer off-DOM. The cursor is separate.
-DISPLAY = '#screen > div > canvas[tabindex="-1"]'
+# Reconnection mounts noVNC in a fresh container for each attempt. Locate
+# the one focusable display under the current host independently of wrappers.
+# The cursor is separate and the decoder backbuffer stays off-DOM.
+DISPLAY = '#screen canvas[tabindex="-1"]'
 INSPECT = """([selector,sample]) => {
     const label = document.querySelector('#status')?.textContent || '';
     const status = label === 'Connected' ? 'connected' : label.startsWith('Disconnected') ?
@@ -122,7 +123,7 @@ def drive():
         channel = os.environ.get('GH_DESKTOP_BROWSER_CHANNEL', 'msedge' if os.name == 'nt' else 'chrome')
         assert channel in ('chrome', 'msedge', 'chromium')
         assert os.name == 'nt' or os.geteuid() != 0, 'run the browser as a non-root account'
-        browser = pw.chromium.launch(channel=channel)
+        browser = pw.chromium.launch(channel=channel, timeout=90000)
         try:
             ctx = browser.new_context(viewport={'width': 1150, 'height': 900}, device_scale_factor=1)
             ctx.add_init_script("""document.addEventListener('securitypolicyviolation', e => {

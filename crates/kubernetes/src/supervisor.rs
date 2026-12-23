@@ -114,7 +114,9 @@ fn workspace_limit(name: &str, base: &str, memory_mib: Option<u32>) -> String {
 }
 
 pub(crate) fn initial_workspace_mib(budget: u32) -> u32 {
-    (budget / 2).clamp(64, crate::reservation::growth::CEILING)
+    // Preserve the initial mount of already admitted Pods. Growth is
+    // independently bounded by the immutable memory request.
+    (budget / 2).clamp(64, 4096)
 }
 pub(crate) fn canonical_mib(mib: u32) -> String {
     if mib.is_multiple_of(1024) {

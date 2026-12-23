@@ -12,8 +12,13 @@ fn pending(image: &Image) -> bool {
 
 // A complete (but unpublished) import already occupies space on disk. Its
 // staged file still counts against the staging quota until release.
+/// CDI allocates whole GiB units, including before the copy Pod observes
+/// the padded length. Charge pending orders and completed disks identically.
+pub(super) fn provisioned_bytes(bytes: u64) -> u64 {
+    bytes.div_ceil(GIB).saturating_mul(GIB)
+}
 fn allocation(bytes: u64, virtual_bytes: u64, received: u64) -> u64 {
-    let disk = virtual_bytes.div_ceil(GIB).saturating_mul(GIB);
+    let disk = provisioned_bytes(virtual_bytes);
     bytes
         .saturating_sub(received)
         .saturating_add(bytes)
@@ -36,14 +41,10 @@ fn remaining(image: &Image) -> u64 {
 
 impl Registry {
     pub(super) fn layer_limit(&self, image: &Image) -> u64 {
-        image
-            .virtual_bytes
-            .unwrap_or_else(|| self.max_disk_size())
-            .div_ceil(GIB)
-            .saturating_mul(GIB)
+        provisioned_bytes(image.virtual_bytes.unwrap_or_else(|| self.max_disk_size()))
     }
     fn growth_budget(&self, images: &[Image]) -> Result<u64> {
-        let counts = self.layer_counts(images)?;
+        let counts = self.active_layers(images, true)?;
         Ok(images.iter().fold(0u64, |total, image| {
             let count = counts.get(&image.id).copied().unwrap_or_default();
             total.saturating_add(count.saturating_mul(self.layer_limit(image)))
@@ -67,6 +68,7 @@ impl Registry {
             images.iter().fold(
                 free.saturating_sub(reserve * GIB)
                     .saturating_sub(self.growth_budget(images)?)
+                    .saturating_sub(self.private_growth()?)
                     .saturating_sub(self.copy_reservations()?),
                 |n, i| n.saturating_sub(remaining(i)),
             ),
@@ -92,6 +94,22 @@ impl Registry {
         }
         Ok(())
     }
+    // Other host activity can consume free space during a large upload or a
+    // pause. Check the remaining cost without rescanning all registry files.
+    pub(super) fn check_upload_headroom(&self, image: &Image) -> Result<()> {
+        if let Some(reserve) = self.cluster.config.local_free_reserve_gib
+            && fs2::available_space(self.root())
+                .map_err(io)?
+                .saturating_sub(reserve * GIB)
+                < remaining(image)
+        {
+            return Err(ApiError::new(
+                ErrorCode::QuotaExceeded,
+                "Not enough shared disk space to resume this upload",
+            ));
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -104,6 +122,7 @@ mod tests {
         let image_id = Uuid::new_v4();
         let image = Image {
             id: image_id,
+            image_version: None,
             phase: Phase::Published,
             admin_only: false,
             spec: Import {

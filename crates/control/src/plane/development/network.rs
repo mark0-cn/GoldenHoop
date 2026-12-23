@@ -163,6 +163,7 @@ impl Unified {
             }
             let member = self.dev_member()?;
             let backend = super::super::live::LiveMember {
+                lease: Default::default(),
                 member: member.clone(),
                 sandbox: id,
                 registry: self.routing.clone(),
@@ -357,7 +358,8 @@ impl Relay {
             return Ok(());
         };
         let port = if secure { 443 } else { 80 };
-        let mut upstream = timeout(Duration::from_secs(10), self.dial(&name, port)).await??;
+        let mut upstream =
+            timeout(Duration::from_secs(10), dial(&self.floor, &name, port)).await??;
         if secure {
             io.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
                 .await?;
@@ -383,17 +385,21 @@ impl Relay {
         }
         Ok(())
     }
-    async fn dial(&self, name: &str, port: u16) -> io::Result<TcpStream> {
-        let addrs = tokio::net::lookup_host((name, port))
-            .await?
-            .filter(|ip| ip.is_ipv4())
-            .collect::<Vec<_>>();
-        if addrs.is_empty() || addrs.iter().any(|s| !public(&self.floor, *s)) {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
-        // Use the checked address directly, never resolve the name a second time.
-        TcpStream::connect(addrs.as_slice()).await
+}
+pub(super) async fn dial(
+    floor: &ProtectedDestinations,
+    name: &str,
+    port: u16,
+) -> io::Result<TcpStream> {
+    let addrs = tokio::net::lookup_host((name, port))
+        .await?
+        .filter(|ip| ip.is_ipv4())
+        .collect::<Vec<_>>();
+    if addrs.is_empty() || addrs.iter().any(|s| !public(floor, *s)) {
+        return Err(io::ErrorKind::PermissionDenied.into());
     }
+    // Use the checked address directly, never resolve the name a second time.
+    TcpStream::connect(addrs.as_slice()).await
 }
 pub(super) fn valid_name(name: &str) -> bool {
     name.len() <= 253
@@ -420,6 +426,22 @@ pub(super) fn public(floor: &ProtectedDestinations, addr: SocketAddr) -> bool {
         )
 }
 async fn client_hello(io: &mut DuplexStream, name: &str) -> io::Result<Vec<u8>> {
+    let (server, buf) = read_hello(io).await?;
+    if server
+        .as_deref()
+        .is_some_and(|s| s.eq_ignore_ascii_case(name))
+        || (server.is_none() && name.parse::<Ipv4Addr>().is_ok())
+    {
+        Ok(buf)
+    } else {
+        Err(io::ErrorKind::InvalidData.into())
+    }
+}
+
+/// Read a bounded TLS ClientHello without terminating the guest's TLS session.
+pub(super) async fn read_hello(
+    io: &mut (impl tokio::io::AsyncRead + Unpin),
+) -> io::Result<(Option<String>, Vec<u8>)> {
     let mut tls = Acceptor::default();
     let mut buf = Vec::new();
     let invalid = || io::Error::from(io::ErrorKind::InvalidData);
@@ -442,14 +464,7 @@ async fn client_hello(io: &mut DuplexStream, name: &str) -> io::Result<Vec<u8>> 
         }
         if let Some(accepted) = tls.accept().map_err(|_| invalid())? {
             let server = accepted.client_hello();
-            if !server
-                .server_name()
-                .is_some_and(|s| s.eq_ignore_ascii_case(name))
-                && !(server.server_name().is_none() && name.parse::<Ipv4Addr>().is_ok())
-            {
-                return Err(invalid());
-            }
-            return Ok(buf);
+            return Ok((server.server_name().map(str::to_owned), buf));
         }
     }
 }

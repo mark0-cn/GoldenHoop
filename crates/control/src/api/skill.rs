@@ -8,6 +8,10 @@ const BASE: &str = "/console/skills/goldenhoop";
 const FILES: &[(&str, &str)] = &[
     ("SKILL.md", include_str!("skills/goldenhoop/SKILL.md")),
     (
+        "workflows/project-testing.md",
+        include_str!("skills/goldenhoop/workflows/project-testing.md"),
+    ),
+    (
         "references/updates.md",
         include_str!("skills/goldenhoop/references/updates.md"),
     ),

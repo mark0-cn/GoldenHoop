@@ -20,8 +20,8 @@ pub(crate) async fn browser_scope(
         .await
         .map_err(db)?;
     let Some(owner) = owner else { return Ok(()) };
-    let rows: Vec<(String,String)> = sqlx::query_as(
-        "SELECT visible.sid,CASE WHEN m.key IS NOT NULL AND m.value=visible.project THEN s.request
+    let rows: Vec<(String,String,String)> = sqlx::query_as(
+        "SELECT visible.sid,visible.project,CASE WHEN m.key IS NOT NULL AND m.value=visible.project THEN s.request
                                   WHEN m.key IS NOT NULL THEN 'denied' ELSE '' END
          FROM (SELECT w.sandbox AS sid,w.id AS project FROM workspaces w WHERE w.owner=$1 AND w.sandbox IS NOT NULL
          UNION SELECT d.sandbox_id,w.id FROM desktop_workspace_generations d
@@ -31,7 +31,7 @@ pub(crate) async fn browser_scope(
          LEFT JOIN meta m ON m.key='private-review-v1.' || visible.sid
          LEFT JOIN sandboxes s ON s.id=visible.sid"
     ).bind(&owner).fetch_all(&mut *conn).await.map_err(db)?;
-    for (id, private) in rows {
+    for (id, project, private) in rows {
         if !private.is_empty() {
             if private == "denied" {
                 continue;
@@ -39,7 +39,11 @@ pub(crate) async fn browser_scope(
             let r: CreateSandbox = decode(&private)?;
             let (env, sha) = r.image.split_once("@sha256:").ok_or_else(internal)?;
             let image = qemu::version(env).ok_or_else(internal)?;
-            if crate::disk_access::grant(conn, image, sha, owner.parse().map_err(|_| internal())?)
+            let actor = owner.parse().map_err(|_| internal())?;
+            let space =
+                crate::team::workspace_space(conn, actor, project.parse().map_err(|_| internal())?)
+                    .await?;
+            if crate::team::grant(conn, space, image, sha, actor)
                 .await?
                 .is_none()
             {

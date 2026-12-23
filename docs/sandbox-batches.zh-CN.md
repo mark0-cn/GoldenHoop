@@ -2,7 +2,7 @@
 
 [English](sandbox-batches.md) · [手册首页](README.zh-CN.md)
 
-用同一个环境并行测试多组输入时，可以一次申请 1 到 16 个沙箱。每个沙箱有独立的 ID、文件和执行结果，整批共用一个到期时间。你还需要分别向各个沙箱提交任务。需要随时领取已经启动的沙箱时，见[预热池](sandbox-pools.zh-CN.md)。
+用同一个环境并行测试多组输入时，先在工作台选择模板和规格，查看当前最多可以申请多少台。新版客户端会为较大的批次选择 `POST /v1/workbench/sandbox-batches`。单次请求最多 256 个，实际数量受[资源策略](agent-workspaces.zh-CN.md)和节点余量约束。原接口 `POST /v1/sandbox-batches` 每次接收 1 到 16 个。每个沙箱有独立的 ID、文件和执行结果，整批共用一个到期时间。你还需要分别向各个沙箱提交任务。需要随时领取已经启动的沙箱时，见[预热池](sandbox-pools.zh-CN.md)。
 
 在装有 `goldenhoop` 和 `jq` 的电脑上使用 Bash，[连接已有服务](clients.zh-CN.md#connect)。批量管理需要覆盖整个服务的 `read` 和 `write` 权限，运行命令还需要 `execute`。只持有个别沙箱的访问权时，请让管理员代为管理批次。
 

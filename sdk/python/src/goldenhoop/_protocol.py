@@ -261,7 +261,7 @@ def check_session(value: Any, execution_id: str | None = None, sandbox_id: str |
 
 
 def check_session_receipt(value: Any, execution_id: str, sequence: int) -> Json:
-    if type(sequence) is not int or not 1 <= sequence <= 1024:
+    if type(sequence) is not int or not 1 <= sequence <= 2**32 - 1:
         raise ProtocolError("invalid session control sequence")
     check_record(value, execution_id, "execution_id")
     if (type(value.get("sequence")) is not int or value.get("sequence") != sequence or value.get("state") not in {"pending", "applied", "rejected", "unknown"}

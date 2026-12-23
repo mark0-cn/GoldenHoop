@@ -28,7 +28,7 @@ def request(value: CreateSandboxPool | Json) -> Json:
         ttl = template.get("ttl_seconds", 1800)
     except (KeyError, TypeError, ValueError):
         raise ProtocolError("invalid pool request") from None
-    if (type(count) is not int or not 1 <= count <= 8
+    if (type(count) is not int or not 1 <= count <= 128
             or type(minimum) is not int or minimum < 15
             or type(ttl) is not int or not minimum + 15 <= ttl <= 86400):
         raise ProtocolError("invalid idle target or pool lifetime")

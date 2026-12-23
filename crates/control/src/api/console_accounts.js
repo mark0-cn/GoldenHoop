@@ -20,23 +20,55 @@ const formError={
   mail_not_ready:"请先配置企业域名、发件邮箱和 SMTP 授权码。",
   login_throttled:"尝试过于频繁，请稍后重试。",
   mail_failed:"无法连接发信服务。请核对服务器、端口、发件账号和授权码。",
+  mail_tls:"无法建立安全连接，请核对服务器证书、端口和加密方式。",
+  mail_auth:"SMTP 认证失败，请核对账号、授权码和邮箱的 SMTP 权限。",
+  mail_timeout:"SMTP 响应超时，请先查看收件箱或发信日志，避免重复发送。",
+  mail_temporary:"SMTP 服务暂时拒绝请求，请稍后重试。",
+  mail_rejected:"SMTP 服务器拒绝邮件，请检查发件权限、收件地址和投递策略。",
+  test_recipient_restricted:"请先设置企业域名，或将测试邮件发送给发件邮箱。",
   relay_secret_required:"变更服务器或发件人时，请重新输入 SMTP 授权码。",
   settings_changed:"另一位管理员已更新设置。请刷新后再试。",
   access_denied:"当前账号没有执行此操作的权限。"
 };
+// A tab nonce has no authority by itself. The second proof is an HttpOnly
+// cookie sent only to /console/auth/restore. Never persist raw credentials.
+const resumeKey="goldenhoop.console.tab.v1."+location.pathname;
+export function remember(proof){
+  try{
+    if(!proof){sessionStorage.removeItem(resumeKey);return}
+    const {id,tab}=proof;
+    if(/^[0-9a-f-]{36}$/.test(id)&&/^[0-9a-f]{64}$/.test(tab))
+      sessionStorage.setItem(resumeKey,JSON.stringify({id,tab}));
+  }catch{/* Private browser settings may disallow storage. */}
+}
+export async function restore(){
+  let proof;
+  try{proof=JSON.parse(sessionStorage.getItem(resumeKey))}catch{remember();return}
+  if(!proof)return;
+  try{return await authRequest("restore",{id:proof.id,tab:proof.tab})}
+  catch(err){
+    if([400,401,403,404].includes(err.status)){
+      remember();
+      throw new Error("上次登录已失效，请重新登录。");
+    }
+    throw new Error("暂时无法恢复登录。请刷新重试，或重新登录。");
+  }
+}
 export async function authRequest(action,body,credential,keepalive=false) {
   if(!window.isSecureContext)throw new Error("请通过 HTTPS 连接工作台。");
   const headers={"X-GoldenHoop-Console":"1","Accept":"application/json"};
   if(body!==undefined)headers["Content-Type"]="application/json";
   if(credential)headers.Authorization="Bearer "+credential;
+  if(action==="login")headers["X-GoldenHoop-Resume"]="1";
+  const credentials=["login","restore","password","logout"].includes(action)?"same-origin":"omit";
   let res;
   try {
     res=await fetch(new URL("auth/"+action,location.href),{
       method:body===undefined?"GET":"POST",headers,body:JSON.stringify(body),
-      mode:"same-origin",credentials:"omit",cache:"no-store",referrerPolicy:"no-referrer",
+      mode:"same-origin",credentials,cache:"no-store",referrerPolicy:"no-referrer",
       redirect:"error",keepalive,signal:AbortSignal.timeout(30000)
     });
-  }catch{throw new Error("暂时无法连接登录服务，请稍后重试。")}
+  }catch{throw new Error(action==="send-test"?"未能确认提交结果，请先检查投递记录和收件箱。":"暂时无法连接登录服务，请稍后重试。")}
   const data=await res.json().catch(()=>null);
   if(!res.ok||!data){
     const err=new Error(formError[data?.code]||"登录服务暂时不可用，请重试。");
@@ -253,9 +285,84 @@ function policyForm(ctx,cfg,canConfigure){
   form.append(btn("取消",panels.back,"form-cancel"));group.append(form);
   openPanel("注册与邮件",group);
 }
+const templateNames={test:"发信测试",activate:"激活账号",reset:"重置密码"};
+const reasons={
+  account_missing:"收件邮箱尚未注册",not_activated:"账号尚未激活",account_disabled:"账号已停用",
+  already_activated:"账号已经激活",login_unavailable:"发信服务暂不可用"
+};
+function mailPanel(ctx,settings,templates,send){
+  const {openPanel,panels,refresh,call,notice}=ctx;
+  const form=node("form",undefined,"auth-form mail-form");form.method="post";
+  const choose=node("select");choose.id="mailTemplate";
+  const heading=node("label","邮件类型");heading.htmlFor=choose.id;
+  for(const item of templates)choose.add(new Option(templateNames[item.preview.template],item.preview.template));
+  choose.value=send?"test":"activate";
+  const subject=node("strong"),body=node("pre"),caption=node("small");
+  const preview=node("div",undefined,"mail-paper");preview.append(subject,body);
+  const render=()=>{
+    const item=templates.find(t=>t.preview.template===choose.value);
+    const letter=send?item.sample:item.preview;
+    subject.textContent=letter.subject;body.textContent=letter.body;
+    caption.textContent=send?"只发送一封测试邮件，不创建账号，也不会生成有效链接。":
+      "预览不会发信。正式邮件中的一次性链接在 "+settings.minutes+" 分钟内有效。";
+  };
+  choose.onchange=render;render();
+  let address;
+  if(send){
+    const hint=node("small",settings.domain?"可发送给 @"+settings.domain+" 下的邮箱，无需注册。":"未设置企业域名时，只能试发给发件邮箱。");
+    hint.id="testMailHint";form.append(hint);
+    address=input(form,"testMailAddress","收件邮箱","email","off",settings.domain?"name@"+settings.domain:settings.sender);
+    address.setAttribute("aria-describedby",hint.id);
+    address.enterKeyHint="send";
+    if(!settings.domain)address.value=settings.sender;
+  }
+  form.append(heading,choose,caption,preview);
+  if(send){
+    const error=node("p");error.role="alert";form.append(error);
+    const cancel=btn("取消",panels.back,"form-cancel");
+    submit(form,"发送测试邮件","正在发送…",async()=>{
+      const email=address.value.trim();
+      address.readOnly=true;choose.disabled=cancel.disabled=true;
+      let result;
+      try{
+        result=await call("send-test",{email,template:choose.value,revision:settings.revision});
+      }finally{
+        address.readOnly=false;choose.disabled=cancel.disabled=false;
+        if(!result)await refresh();
+      }
+      if(form.isConnected)await panels.close();
+      await refresh();
+      notice("SMTP 服务器已接受发往 "+email+" 的测试邮件，请检查收件箱。"+(result.logged?"":"记录未能保存，请勿重复提交。"));
+    },error);
+    form.append(cancel);
+  }else{
+    form.onsubmit=e=>e.preventDefault();
+    form.append(btn("关闭",panels.back,"form-cancel"));
+  }
+  openPanel(send?"发送测试邮件":"邮件模板预览",form);
+}
+
+function deliveryLog(ctx,events){
+  const {table}=ctx;
+  const legacy={activation_sent:"activate",activation_failed:"activate",reset_sent:"reset",reset_failed:"reset"};
+  const items=events.filter(e=>e.template||legacy[e.action]);
+  const log=node("details",undefined,"mail-history");
+  log.append(node("summary","邮件投递记录 · "+items.length+" 条"));
+  log.append(node("small","取自最近 100 条账号事件。已提交表示 SMTP 服务器已接受邮件，收件结果以邮箱为准。"));
+  log.append(table(["时间","收件邮箱","邮件类型","状态","详情"],items.map(e=>{
+    const skipped=e.action==="mail_skipped", ok=e.action.endsWith("_sent");
+    const kind=e.template||legacy[e.action];
+    const title=(e.action.startsWith("test_")&&kind!=="test"?"测试 · ":"")+templateNames[kind];
+    const state=node("span",skipped?"未发送":ok?"已提交":"发送失败","badge "+(skipped?"warn":ok?"good":"bad"));
+    const detail=ok?"SMTP 服务器已接受":reasons[e.reason]||formError[e.reason]||"请检查发信配置或邮件服务日志。";
+    return [toDate(e.at),e.email,title,state,detail];
+  }),"暂无邮件投递记录。测试 SMTP 连接不会发送邮件。"));
+  return log;
+}
+
 export async function directory(ctx){
   const {call,button,table,group,openPanel,confirmAction,refresh,notice,panels,copyButton}=ctx;
-  const {users,settings,can_configure_mail,events}=await call("admin");
+  const {users,settings,can_configure_mail,events,templates}=await call("admin");
   const section=node("div",undefined,"directory wb-stack");
   function showSecret(result){
     const box=node("div",undefined,"wb-stack"),wrap=node("div",undefined,"auth-form");
@@ -278,9 +385,28 @@ export async function directory(ctx){
     openPanel("创建账号",f);
   }
   async function change(user,next){
-    const action=next.enabled!==user.enabled?(next.enabled?"启用":"停用"):next.role==="developer"?"授予开发权限":"改为只读";
+    const web=next.network_limit!==user.network_limit;
+    const action=web?"修改联网权限":next.enabled!==user.enabled?(next.enabled?"启用":"停用"):next.role==="developer"?"授予开发权限":"改为只读";
     if(!await confirmAction(user.email+" · "+action+"。此账号的现有登录将失效，已保存的项目会保留。",action))return;
-    await call("update",{id:user.id,role:next.role,enabled:next.enabled});await refresh();notice("账号权限已更新");
+    await call("update",{id:user.id,role:next.role,enabled:next.enabled,...(web?{network_limit:next.network_limit}:{})});
+    await refresh();notice("账号权限已更新");
+  }
+  function webPermission(user){
+    if(user.role!=="developer")return "—";
+    const picker=node("select");
+    picker.setAttribute("aria-label",user.email+" 的最高联网权限");
+    for(const [value,title] of [["offline","仅离线"],["allowlist","最多白名单"],["public","允许公网"]])
+      picker.append(new Option(title,value));
+    const prior=user.network_limit||"public";
+    picker.value=prior;
+    picker.disabled=!user.enabled||!user.activated||!user.network_limit;
+    picker.onchange=async()=>{
+      picker.disabled=true;
+      try{await change(user,{...user,network_limit:picker.value})}
+      catch{notice("联网权限更新失败，请刷新后重试。",true)}
+      finally{if(picker.isConnected){picker.value=prior;picker.disabled=false}}
+    };
+    return picker;
   }
   async function issue(u){
     if(!await confirmAction("为 "+u.email+" 重置临时密码？原密码与已登录会话都会失效。","重置密码"))return;
@@ -292,10 +418,16 @@ export async function directory(ctx){
   const helper=group("wb-stack",node("strong",status+(settings.domain?" · @"+settings.domain:"")),
     node("small",settings.configured?"激活和找回密码的链接 "+settings.minutes+" 分钟内有效。":"尚未配置发信服务。可直接创建账号，用临时密码完成首次登录。"));
   const summary=group("box account-line",helper);
-  if(settings.configured)summary.append(button("测试 SMTP 连接",async()=>{
-    await call("test",{});await refresh();notice("发信服务器已验证，未发送测试邮件");
+  const actions=group("actions");
+  if(templates?.length)actions.append(button("模板预览",()=>mailPanel(ctx,settings,templates,false)));
+  if(settings.configured)actions.append(button("测试 SMTP 连接",async()=>{
+    try{await call("test",{})}finally{await refresh()}
+    notice("发信服务器已验证，未发送测试邮件");
   }));
+  if(settings.configured&&templates?.length)actions.append(button("发送测试邮件",()=>mailPanel(ctx,settings,templates,true),"primary"));
+  summary.append(actions);
   section.append(summary);
+  section.append(deliveryLog(ctx,events));
   const search=node("input");search.type="search";search.placeholder="按邮箱搜索";search.setAttribute("aria-label","按邮箱搜索");search.autocomplete="off";
   const slot=node("div");if(users.length)section.append(search);
   section.append(slot);
@@ -309,16 +441,17 @@ export async function directory(ctx){
           button("重置密码",()=>issue(u)));
       }
       buttons.append(button(u.enabled?"停用":"启用",()=>change(u,{...u,enabled:!u.enabled}),u.enabled?"danger":""));
-      return [u.email,permission(u.role),itemState(u),toDate(u.last_login),buttons];
+      return [u.email,permission(u.role),webPermission(u),itemState(u),toDate(u.last_login),buttons];
     });
-    slot.replaceChildren(table(["账号","权限","状态","最近登录","操作"],rows,users.length?"未找到匹配的账号。":"暂无邮箱账号。点击「创建账号」为同事开通访问。"));
+    slot.replaceChildren(table(["账号","权限","最高联网权限","状态","最近登录","操作"],rows,users.length?"未找到匹配的账号。":"暂无邮箱账号。点击「创建账号」为同事开通访问。"));
   }
   search.oninput=draw;draw();
-  section.append(node("small","开发者可以创建和操作自己的沙箱。账号之间的项目相互隔离，系统管理和密钥签发仍由管理员负责。"));
+  section.append(node("small","开发者只能管理自己的沙箱。新建时默认离线，最多可选上表允许的联网范围。公网仍通过网关，不能访问内网。"));
   const labels={login:"登录成功",created:"管理员开通",settings:"更新邮件设置",disabled:"账号停用",developer:"授予开发权限",viewer:"调整为只读",
-    temporary:"生成临时密码",activate:"激活成功",reset:"重置密码",password_changed:"修改密码",activation_sent:"已提交激活邮件",
-    reset_sent:"已提交重置邮件",activation_failed:"激活邮件投递失败",reset_failed:"重置邮件投递失败",relay_ok:"SMTP 验证成功",relay_failed:"SMTP 验证失败"};
-  const log=node("details");log.append(node("summary","登录和邮件记录 · 最近 "+events.length+" 条"),
-    table(["时间","账号","操作"],events.map(e=>[toDate(e.at),e.email||"系统",labels[e.action]||"账号变更"]),"暂无记录"));
+    network_limit:"修改联网权限",temporary:"生成临时密码",activate:"激活成功",reset:"重置密码",password_changed:"修改密码",relay_ok:"SMTP 验证成功",relay_failed:"SMTP 验证失败"};
+  const other=events.filter(e=>!e.template&&!e.action.match(/^(activation|reset)_(sent|failed)$/));
+  const log=node("details");log.append(node("summary","登录与账号记录 · "+other.length+" 条"),
+    table(["时间","账号","操作"],other.map(e=>[toDate(e.at),e.email||"系统",
+      e.action==="relay_failed"&&formError[e.reason]?formError[e.reason]:labels[e.action]||"账号变更"]),"暂无记录"));
   section.append(log);return [section];
 }

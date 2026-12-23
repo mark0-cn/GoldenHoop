@@ -38,6 +38,14 @@ fn enabled(name: &str, report: &AgentCapabilities, transfer: bool) -> bool {
             .any(|p| p.ready && p.capabilities.contains(&feature))
     };
     match name {
+        "project_team" | "project_catalog" => global && supported("storage_list"),
+        "test_submit" => global && supported("test_workflows"),
+        "project_spaces" | "storage_list" | "test_results" => supported("storage_list"),
+        "build_publish" => supported("project_files"),
+        "storage_import" | "storage_distribute" => supported("storage_distribute"),
+        "test_plan_create" | "test_run" | "test_retry_failed" | "test_decide" => {
+            supported("test_workflows")
+        }
         "profiles" | "capabilities" | "operation_get" | "sandbox_get" | "execution_get" => true,
         "nodes" | "quota" | "sandbox_list" | "batch_get" => global,
         "sandbox_diagnostics" => has(Capability::Diagnostics),
@@ -206,6 +214,60 @@ pub(super) async fn call(
     let number = |k: &str| args[k].as_u64().ok_or("invalid sequence or cursor");
     let spec = || args["spec"].clone();
     let v = match name {
+        "project_spaces" => client.project_spaces().await?,
+        "project_team" => {
+            let scope = client.project_team(id("space_id")?).await?;
+            let versions=scope["images"].as_array().into_iter().flatten().map(|image|
+                json!({"id":image["id"],"title":image["title"],"available":image["available"],"version":image["version"],"rights":image["rights"]})).collect::<Vec<_>>();
+            json!({"space":scope["id"],"revision":scope["revision"],"role":scope["role"],"state":scope["state"],"abilities":scope["abilities"],"images":versions})
+        }
+        "project_catalog" => client.project_catalog(id("space_id")?).await?,
+        "test_submit" => {
+            let plan = spec();
+            client
+                .test_submit(
+                    id("space_id")?,
+                    serde_json::from_value(plan["plan_id"].clone())?,
+                    serde_json::from_value(plan["assignee"].clone())?,
+                    serde_json::from_value(plan["inputs"].clone())?,
+                    key()?,
+                )
+                .await?
+        }
+        "storage_list" | "test_results" | "build_publish" | "storage_import" | "test_run"
+        | "test_retry_failed" | "test_decide" => {
+            let mut cmd = spec();
+            if !cmd.is_object() {
+                return Err("expected a workflow object".into());
+            }
+            cmd["action"] = json!(if name == "build_publish" {
+                "artifact_publish"
+            } else {
+                name
+            });
+            if name == "storage_import" {
+                cmd["sandbox_id"] = json!(sid()?)
+            }
+            let action: workflow::Command = serde_json::from_value(cmd)?;
+            let request_key = if action.read_only() {
+                None
+            } else {
+                Some(key()?)
+            };
+            client
+                .workflow(id("space_id")?, &action, request_key)
+                .await?
+        }
+        "storage_distribute" => {
+            client
+                .storage_distribute(id("space_id")?, serde_json::from_value(spec())?, key()?)
+                .await?
+        }
+        "test_plan_create" => {
+            client
+                .test_plan_create(id("space_id")?, serde_json::from_value(spec())?, key()?)
+                .await?
+        }
         "capabilities" => json!(client.capabilities().await?),
         "sandbox_catalog" | "environment_list" => client.sandbox_catalog().await?,
         "sandbox_inventory" => client.sandbox_inventory().await?,
@@ -248,12 +310,23 @@ pub(super) async fn call(
             )
         }
         "sandbox_launch" | "sandbox_allocate" => {
+            let mut value = spec();
+            let storage = value
+                .as_object_mut()
+                .ok_or("expected launch configuration")?
+                .remove("storage")
+                .map(serde_json::from_value::<workflow::LaunchFiles>)
+                .transpose()?;
             let input: LaunchSandbox =
-                serde_json::from_value(spec()).map_err(|_| "invalid launch spec")?;
+                serde_json::from_value(value).map_err(|_| "invalid launch spec")?;
             if !input.connections.is_empty() {
                 return Err("bind service credentials from the console".into());
             }
-            json!(client.launch_sandbox(&input, key()?).await?)
+            json!(
+                client
+                    .launch_with_storage(&input, storage.as_ref(), key()?)
+                    .await?
+            )
         }
         "sandbox_binding" => {
             let binding = client.sandbox_binding(id("logical_id")?).await?;

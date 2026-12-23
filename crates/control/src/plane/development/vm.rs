@@ -11,7 +11,35 @@ pub(super) fn fault(e: ApiError) -> Fault {
             FORBIDDEN,
             "This version is no longer assigned to your account",
         ),
-        ErrorCode::QuotaExceeded => too_large(),
+        ErrorCode::QuotaExceeded => {
+            let msg = if e.message.contains("Native snapshot storage") {
+                "Native snapshot storage budget reached"
+            } else if e.message.contains("working_disks") {
+                "Working disk limit reached"
+            } else if e.message.contains("snapshots") {
+                "Disk snapshot limit reached"
+            } else if e.message.contains("copies") || e.message.contains("disabled by policy") {
+                "Disk copies disabled by policy"
+            } else if e.message.contains("disk_mib") {
+                "Disk storage budget reached"
+            } else if e.message.contains("free space") {
+                "Insufficient free space for an independent disk"
+            } else {
+                "Resource limit reached"
+            };
+            Fault(StatusCode::TOO_MANY_REQUESTS, msg)
+        }
+        ErrorCode::Conflict if e.message.contains("Restore point is busy") => {
+            Fault::conflict("Wait for the restore to finish")
+        }
+        ErrorCode::Conflict if e.message.contains("offline disk task") => {
+            Fault::conflict("Disk task in progress")
+        }
+        ErrorCode::Conflict
+            if e.message.contains("attached") || e.message.contains("release the working disk") =>
+        {
+            Fault::conflict("Wait for the disk to detach")
+        }
         ErrorCode::Conflict => {
             Fault::conflict("VM or image identity changed. Refresh before continuing")
         }
@@ -30,16 +58,29 @@ impl Hub {
     pub(super) fn vm_image(&self, s: &Settings) -> Result<model::Image, Fault> {
         self.approved_vm(s, false)
     }
-    fn approved_vm(&self, s: &Settings, admin: bool) -> Result<model::Image, Fault> {
+    pub(super) fn approved_vm(&self, s: &Settings, admin: bool) -> Result<model::Image, Fault> {
         let provider = self.qemu.as_ref().ok_or_else(missing)?;
         let image = provider.selected(&s.environment, admin).map_err(fault)?;
-        if image.admin_only && (s.prefer_warm || s.machine == s.temporary || !admin) {
+        let extra = s.memory || s.project_mib.is_some();
+        if image.admin_only && (s.prefer_warm || !extra && s.machine == s.temporary || !admin) {
             return Err(Fault(
                 FORBIDDEN,
                 "Assigned disks cannot join a prewarm pool",
             ));
         }
-        if s.memory
+        if extra
+            && (!provider.windows_layers()
+                || image.spec.managed
+                || image.spec.os != model::Guest::Windows
+                || s.machine
+                || s.temporary
+                || s.prefer_warm
+                || s.memory
+                    && (!provider.native_enabled()
+                        || s.project_mib.is_some()
+                        || s.idle_seconds != 0
+                        || s.retention_seconds != 0)
+                || s.project_mib.is_some_and(|m| !(256..2097152).contains(&m)))
             || !s.cpu_millis.is_multiple_of(1000)
             || !s.connections.is_empty()
             || (s.machine
@@ -50,10 +91,11 @@ impl Hub {
                 }) || s.temporary
                     || s.prefer_warm))
             || (!image.spec.managed
-                && (!s.temporary && !s.machine
+                && (!s.temporary && !s.machine && !extra
                     || s.display.is_none()
                     || !s.startup.is_empty()
-                    || s.network != Network::Offline
+                    || (s.network != Network::Offline
+                        && (!provider.web_configured() || s.prefer_warm))
                     || !s.variables.is_empty()
                     || !s.template_variables.is_empty()))
         {
@@ -69,8 +111,9 @@ impl Unified {
     pub(super) async fn disk_permissions(
         &self,
         image: &model::Image,
+        space: Option<Uuid>,
     ) -> Result<Option<goldenhoop_store::DiskGrant>, Fault> {
-        if self.caller.is_none() {
+        if self.caller.is_none() && space.is_none() {
             return Ok(Some(goldenhoop_store::DiskGrant {
                 user_id: self.id,
                 can_use: true,
@@ -79,6 +122,27 @@ impl Unified {
         }
         // Only the browser login path binds a stable principal to an enumerated
         // resource scope. A service API key cannot impersonate a recipient.
+        if let Some(team) = space
+            && self.caller.is_none()
+        {
+            let db = self.store()?.development_catalog().map_err(fault)?;
+            let mask = goldenhoop_store::team::image_rights(
+                &mut *db.acquire().await?,
+                team,
+                self.id,
+                image.id,
+                image.sha256.as_deref().ok_or_else(missing)?,
+            )
+            .await
+            .map_err(fault)?;
+            return Ok((mask & goldenhoop_store::team::USE != 0).then_some(
+                goldenhoop_store::DiskGrant {
+                    user_id: self.id,
+                    can_use: true,
+                    can_snapshot: mask & goldenhoop_store::team::SNAPSHOT != 0,
+                },
+            ));
+        }
         let Some(owner) = self.principal.filter(|_| {
             self.caller
                 .as_ref()
@@ -87,7 +151,8 @@ impl Unified {
             return Ok(None);
         };
         self.store()?
-            .disk_grant(
+            .project_disk_grant(
+                space,
                 image.id,
                 image.sha256.as_deref().ok_or_else(missing)?,
                 owner,
@@ -99,16 +164,37 @@ impl Unified {
         &self,
         hub: &Hub,
         s: &Settings,
+        space: Option<Uuid>,
     ) -> Result<model::Image, Fault> {
         let image = hub.approved_vm(s, true)?;
-        if image.admin_only && self.disk_permissions(&image).await?.is_none() {
-            return Err(missing());
+        if image.admin_only {
+            let grant = self
+                .disk_permissions(&image, space)
+                .await?
+                .ok_or_else(missing)?;
+            if !grant.can_use || s.memory && !grant.can_snapshot {
+                return Err(missing());
+            }
+        }
+        if !image.spec.managed && s.network != Network::Offline {
+            self.dev_permit(true, s.network)?;
+            if !hub.guest_web_ready().await {
+                return Err(Fault(
+                    UNAVAILABLE,
+                    "Desktop web gateway or isolation policy unavailable",
+                ));
+            }
         }
         Ok(image)
     }
-    pub(super) async fn check_environment(&self, hub: &Hub, s: &Settings) -> Result<(), Fault> {
+    pub(super) async fn check_environment(
+        &self,
+        hub: &Hub,
+        s: &Settings,
+        space: Option<Uuid>,
+    ) -> Result<(), Fault> {
         if s.vm() {
-            let image = self.workspace_image(hub, s).await?;
+            let image = self.workspace_image(hub, s, space).await?;
             if image.admin_only && s.machine {
                 return Err(Fault(
                     FORBIDDEN,
@@ -117,7 +203,7 @@ impl Unified {
             }
             return s.check(std::slice::from_ref(&s.environment));
         }
-        if s.machine {
+        if s.machine || s.project_mib.is_some() {
             return Err(invalid());
         }
         s.check(&self.dev_envs()?)
@@ -126,7 +212,10 @@ impl Unified {
         if w.owner != self.dev_actor() {
             return Err(missing());
         }
-        let image = self.workspace_image(hub, &w.settings).await?;
+        if w.pending_disk.is_some() {
+            return Err(Fault::conflict("Disk request awaiting reconciliation"));
+        }
+        let image = self.workspace_image(hub, &w.settings, w.space).await?;
         let member = self.dev_member()?;
         if w.sandbox.is_none() && w.settings.prefer_warm {
             self.try_warm(hub, w).await?
@@ -139,9 +228,40 @@ impl Unified {
                 spec.metadata
                     .insert(model::ADMIN_TRIAL.into(), w.id.to_string());
             }
+            if !image.spec.managed
+                && (w.settings.network != Network::Offline
+                    || w.settings.memory && w.retained_nic && w.generation > 0)
+            {
+                spec.metadata
+                    .insert(model::WEB_WORKSPACE.into(), w.id.to_string());
+            }
             spec.resources.cpu_millis = w.settings.cpu_millis;
             spec.resources.memory_bytes = w.settings.memory_mib << 20;
             spec.ttl_seconds = w.settings.ttl_seconds;
+            if w.settings.memory || w.settings.project_mib.is_some() {
+                use goldenhoop_control::qemu::{WindowsReservation, WindowsRetention};
+                let registry = hub.qemu.as_ref().ok_or_else(missing)?;
+                registry
+                    .set_copy_budget(self.store()?.budget().await.map_err(fault)?)
+                    .map_err(fault)?;
+                registry
+                    .reserve_windows(
+                        WindowsReservation {
+                            project: w.id,
+                            actor: w.owner,
+                            lease: w.lease,
+                            mode: if w.settings.memory {
+                                WindowsRetention::Memory
+                            } else {
+                                WindowsRetention::Project
+                            },
+                            size_mib: w.settings.project_mib,
+                        },
+                        &image,
+                        &mut spec,
+                    )
+                    .map_err(fault)?;
+            }
             if w.settings.machine {
                 hub.qemu
                     .as_ref()
@@ -150,7 +270,12 @@ impl Unified {
                     .map_err(fault)?;
             }
             let created: SandboxCreated = member
-                .submit("/v1/sandboxes", &format!("dev-{}-{}", w.id, w.lease), &spec)
+                .submit_scoped(
+                    Some(w),
+                    "/v1/sandboxes",
+                    &format!("dev-{}-{}", w.id, w.lease),
+                    &spec,
+                )
                 .await?;
             let b = created.sandbox;
             if b.profile != spec.profile

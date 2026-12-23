@@ -129,10 +129,16 @@ export function setup(rfb) {
   node("closeMovie").onclick = () => dialog.close();
   dialog.onclose = () => video.pause();
   node("erase").onclick = erase;
-  rfb.addEventListener("disconnect", () => {
-    connected = false;
-    button.disabled = true;
-    active?.();
-  });
+  function bind(stream){
+    connected=true;
+    button.disabled=!!active;
+    stream.addEventListener("disconnect",()=>{
+      connected=false;
+      button.disabled=true;
+      active?.();
+    },{once:true});
+  }
+  bind(rfb);
   window.addEventListener("pagehide", () => { active?.(); erase(); }, {once:true});
+  return {bind};
 }

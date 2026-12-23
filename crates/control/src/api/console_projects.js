@@ -197,7 +197,23 @@ export function projectCenter({request,post,remove,key,button,form,panels,comple
     check(catalog.can_edit,"需要全局的读取、写入与执行权限。");
     developmentCenter({request,remove,button,form,panels,complete,notice,confirmAction,terminal,files,preview,copyButton,check,refresh},catalog,environment);
   }
-  return {view,fileCenter,copyFile,repository,share,startDevelopment,openProject,volumeView:()=>view(true)};
+  async function attachDisk(){
+    const available=profiles.filter(usable);
+    check(available.length,"没有支持持久卷的运行环境。");
+    async function list(path){
+      const all=[];let after;
+      do{
+        const page=await request(path+"?limit=100"+(after?"&after="+encodeURIComponent(after):""));
+        all.push(...page.items);
+        check(!page.next_cursor||!after||page.next_cursor>after,"未能核实数据盘清单。");
+        after=page.next_cursor;
+      }while(after);
+      return all;
+    }
+    const [disks,projects]=await Promise.all([list("v1/volumes"),list(projectsPath)]);
+    return createProject(available,disks.filter(v=>!projects.some(p=>p.id===v.id||p.volume_id===v.id)));
+  }
+  return {view,fileCenter,copyFile,repository,share,startDevelopment,openProject,attachDisk,volumeView:()=>view(true)};
 }
 
 // Development projects keep revision history on the gateway. CSI projects
@@ -249,7 +265,68 @@ export function developmentCenter({request,remove,button,form,panels,complete,no
     const add=element("button","添加并生效","primary");
     area.append(host.label,add);
     let changing=false;
+    const desktop=w.vm?.desktop_web===true;
+    const mode=select("桌面联网方式",[["offline","离线"],["allowlist","默认白名单"],["public","开放公网（受控代理）"]]);
+    const tip=element("small");
+    tip.id="network-mode-tip-"+w.id;
+    mode.input.id="network-mode-"+w.id;
+    mode.label.htmlFor=mode.input.id;
+    mode.input.setAttribute("aria-describedby",tip.id);
+    if(catalog.can_public===false)mode.input.querySelector('[value="public"]').disabled=true;
+    const updateMode=button("应用联网方式",async()=>{
+      if(changing||mode.input.value===policy.network||!policy.can_switch)return;
+      const next=mode.input.value;
+      if(next==="public"&&!await confirmAction("桌面上的程序将可以访问公网网站。请确认系统中没有需要隔离的数据。","开放公网"))return;
+      changing=true;
+      mode.input.disabled=updateMode.disabled=true;
+      stat.textContent="正在更新联网方式…";
+      try{
+        const changed=await call(path(w)+"/desktop-network",{expected_revision:policy.revision,
+          generation:policy.generation,sandbox_id:policy.sandbox_id,network:next},"PUT");
+        check(changed.workspace_id===w.id&&changed.network===next,"未确认当前桌面的联网方式，请刷新。");
+        policy=await request(url);
+        w.settings.network=policy.network;
+        render();
+        stat.textContent=w.ready?"已更新联网方式。请重新打开网页。":"已保存，下次启动生效。";
+        notice(stat.textContent);
+        await refresh();
+      }catch(error){
+        stat.textContent=error.status===409?"桌面或联网设置已变化，请刷新后重试。":"未能更新，请核对权限和网络服务。";
+        throw new Error(stat.textContent);
+      }finally{
+        changing=false;
+        mode.input.disabled=!policy.can_switch;
+        updateMode.disabled=mode.input.disabled||mode.input.value===policy.network;
+      }
+    });
+    const testUrl="http://network.goldenhoop.test/";
+    const diagnosis=details("网页打不开时如何检查",
+      element("p","在桌面里的浏览器打开下面的地址。能看到联网方式，说明已接通网关。该页面不访问外部网站。"),
+      group("row",element("code",testUrl),copyButton("复制检查地址",testUrl)),
+      element("small","先检查「最近拦截」。若浏览器提示证书不受信任，请核对系统时间、浏览器和系统根证书，不要忽略证书警告。"));
+    const modeBlock=group("dev-section",group("row",mode.label,updateMode),tip,diagnosis);
+    const listBlock=group("wb-stack",group("dev-edit",area,hint),
+      group("dev-section",element("strong",desktop?"桌面白名单":"项目白名单"),own),
+      group("dev-section",group("row",element("strong","最近拦截"),button("刷新记录",async()=>{
+        policy=await request(url);render();notice("已更新拦截记录。");
+      })),element("small","仅放行你信任的域名。"),recent),directory());
+    const previewMode=()=>{
+      updateMode.disabled=!policy.can_switch||mode.input.value===policy.network;
+      tip.textContent=!policy.can_switch?(w.settings.machine?"当前未接入网卡。保存工作并停止桌面后，可在这里调整下次启动的联网方式。":"创建时未接入网卡。请使用同一镜像新建桌面并选择联网方式。"):
+        mode.input.value==="offline"?"阻断桌面网页访问。已连接的网页需要重新打开。":
+        mode.input.value==="public"?"允许访问公网 HTTPS 和部分 HTTP 网页，禁止直连 IP 和内网。":"仅允许白名单中的 HTTPS 域名。";
+    };
+    mode.input.addEventListener("change",previewMode);
     function render(){
+      if(desktop){
+        mode.input.value=policy.network;
+        mode.input.disabled=!policy.can_switch;
+        updateMode.hidden=!policy.can_switch;
+        active.textContent=w.ready?(policy.network==="offline"?"当前离线":policy.network==="public"?"开放公网":"白名单联网"):"下次启动生效";
+        listBlock.hidden=policy.network!=="allowlist";
+        diagnosis.hidden=!w.ready||policy.network==="offline";
+        previewMode();
+      }
       own.replaceChildren(...policy.added.map(v=>group("row",element("code",v),button("移除",()=>edit(v,true),"danger"))));
       recent.replaceChildren(...policy.blocked.map(v=>group("row",element("code",v),button("允许此域名",()=>edit(v,false,true)))));
       if(!policy.added.length)own.append(element("small","尚未添加其他域名。"));
@@ -283,12 +360,7 @@ export function developmentCenter({request,remove,button,form,panels,complete,no
       try{await edit(host.input.value);}catch(error){stat.textContent=error.message;notice(error.message,true);}
     };
     render();
-    panels.open("联网管理",intro,group("dev-edit",area,hint,stat),
-      group("dev-section",element("strong","项目白名单"),own),
-      group("dev-section",group("row",element("strong","最近拦截"),button("刷新记录",async()=>{
-        policy=await request(url);render();notice("已更新拦截记录。");
-      })),element("small","域名来自项目发出的请求，只放行你信任的站点。"),recent),
-      directory());
+    panels.open("联网管理",intro,...(desktop?[modeBlock]:[]),stat,listBlock);
   }
   function network(initial) {
     const choices=element("fieldset",null,"dev-network");
@@ -301,7 +373,8 @@ export function developmentCenter({request,remove,button,form,panels,complete,no
     const cells=group("dev-radio");
     for(const [value,label] of Object.entries(labels)){
       const input=element("input");
-      Object.assign(input,{type:"radio",name:"dev-network",value,checked:initial===value,disabled:value!=="offline"&&!catalog.can_network});
+      const denied=value!=="offline"&&!catalog.can_network||value==="public"&&catalog.can_public===false;
+      Object.assign(input,{type:"radio",name:"dev-network",value,checked:initial===value&&!denied,disabled:denied});
       const card=element("label");
       card.append(input,group("",element("strong",label),element("small",notes[value])));
       cells.append(card);
@@ -327,7 +400,10 @@ export function developmentCenter({request,remove,button,form,panels,complete,no
     if(initialEnvironment&&location.hash!=="#projects")location.hash="projects";
     return active;
   }
-  function settings(w){
+  async function settings(w){
+    const current=panels.guard();
+    const approved=catalog.resource_policy?await request("v1/sandboxes/catalog"):null;
+    if(!current())return;
     const values=w?.settings;
     const name=field("项目名称",values?.name||"","text",{maxLength:60,readOnly:!!w,placeholder:"例如 my-api"});
     const env=select("开发环境",catalog.environments.map(n=>[n,names[n]||n]));
@@ -347,9 +423,19 @@ export function developmentCenter({request,remove,button,form,panels,complete,no
     const more=details("资源与环境变量",group("quota-fields",cpu.label,mem.label),element("small","每行填写 NAME=value，配置会明文保存在项目中。请勿填写令牌、密码等秘密。"),vars);
     const tip=element("small");
     const updateHint=()=>{
+      const limits=approved?.environments.find(o=>o.name===env.input.value)?.capacity?.limits;
+      cpu.input.max=String((limits?.cpu_millis??8000)/1000);
+      mem.input.max=String((limits?.memory_mib??16384)/1024);
+      for(const opt of ttl.input.options)opt.disabled=Number(opt.value)>(limits?.ttl_seconds??86400);
+      if(ttl.input.selectedOptions[0]?.disabled&&limits?.ttl_seconds>=120){
+        const value=String(limits.ttl_seconds);
+        if(![...ttl.input.options].some(o=>o.value===value))ttl.input.add(new Option(value+" 秒",value));
+        ttl.input.value=value;
+      }
       const directory=Math.max((w?.retained_workspace_mib||0)/1024,Math.min(mem.input.valueAsNumber/2,4));
       tip.textContent=(Number.isFinite(directory)?"预计工作目录 "+bytes(directory*2**30)+"。":"")+"代码放在 /workspace/project。到期前点击「保存并关闭」保留代码和缓存。";
     };
+    env.input.addEventListener("change",updateHint);
     mem.input.addEventListener("input",updateHint);updateHint();
     panels.open(w?"工作区设置":"新建开发工作区",form([name,group("dev-fields",env.label,ttl.label),net.choices,more,tip],w?"保存设置":"创建并打开",async()=>{
       const origin=panels.current();
@@ -384,8 +470,14 @@ export function developmentCenter({request,remove,button,form,panels,complete,no
     if(!current())return;
     const measured=state?.workspace_mib??w.workspace_mib;
     const limit=state?.maximum_mib??0;
-    const choices=[2048,4096,8192].filter(v=>v>w.settings.memory_mib&&v/2>measured)
-      .map(v=>[String(v),"工作目录 "+(v/2048)+" GiB · 内存 "+(v/1024)+" GiB"]);
+    const catalogInfo=catalog.resource_policy?await request("v1/sandboxes/catalog"):null;
+    if(!current())return;
+    const offer=catalogInfo?.environments?.find(e=>e.name===w.settings.environment)?.capacity;
+    const ceiling=Math.min(offer?.limits?.memory_mib??8192,offer?.remaining?.memory_mib??Infinity,(offer?.limits?.workspace_mib??Infinity)*2);
+    const growth=new Set([ceiling]);
+    for(let size=512;size<ceiling;size*=2)growth.add(size);
+    const choices=[...growth].sort((a,b)=>a-b).filter(v=>v>w.settings.memory_mib&&v/2>measured)
+      .map(v=>[String(v),"工作目录 "+fmt(Math.floor(v/2))+" · 内存 "+fmt(v)]);
     const parts=[group("row",element("strong",w.settings.name),element("small","工作目录 "+fmt(measured)+" · 内存 "+fmt(w.settings.memory_mib)))];
     const pending=state&&state.requested_mib>measured;
     if(state&&limit>measured){
@@ -533,7 +625,7 @@ export function developmentCenter({request,remove,button,form,panels,complete,no
       actions.prepend(button("打开 VS Code",()=>editor(w),"primary"));
       if(sessionStorage.getItem("goldenhoop.dev.editor."+w.sandbox))actions.append(button("停止编辑器",()=>stopEditor(w)));
     }
-    if(live&&w.workspace_mib<4096)actions.append(button("扩容",()=>expand(w)));
+    if(live)actions.append(button("扩容",()=>expand(w)));
     if(s.network==="allowlist"&&catalog.can_network)actions.append(button("联网管理",()=>manageNetwork(w)));
     actions.append(button("更多",()=>tools(w)));
     const state=live?badge("running"):w.sandbox?badge("starting"):element("span","已关闭","badge");

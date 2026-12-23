@@ -73,7 +73,7 @@ fn publish(store: &Path, dest: &Path, bytes: &[u8]) -> CliResult<bool> {
     }
 }
 
-fn pack(store: &Path, path: &Path) -> CliResult<serde_json::Value> {
+pub(super) fn pack(store: &Path, path: &Path) -> CliResult<serde_json::Value> {
     let mut source = files::open(path)?;
     let len = source.metadata()?.len();
     if len > MAX {
@@ -133,7 +133,7 @@ fn pack(store: &Path, path: &Path) -> CliResult<serde_json::Value> {
     )
 }
 
-fn restore(
+pub(super) fn restore(
     store: &Path,
     id: &str,
     target: &Path,

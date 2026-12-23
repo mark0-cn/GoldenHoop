@@ -1,6 +1,6 @@
 # Warm sandbox pools
 
-A pool keeps 1–8 idle sandboxes running from one immutable template. A
+A pool maintains an idle target for one immutable template. The original pool API accepts targets from 1 to 8. The shared workbench accepts up to 128 through `POST /v1/workbench/sandbox-pools`. The [resource policy](agent-workspaces.md) and the node's available resources can impose a smaller limit. A
 claim exposes one ready instance to the public API. It keeps the same
 sandbox ID, create operation, native container, Pod or VM, and absolute expiry. The pool
 replenishes with a fresh sandbox; a claimed instance never returns to

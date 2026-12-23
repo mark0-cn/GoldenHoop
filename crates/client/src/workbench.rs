@@ -26,6 +26,48 @@ impl Client {
         self.get("v1/sandboxes/catalog").await
     }
 
+    /// Inspect the installation's scoped resource policy as an administrator.
+    /// For a member's launch choices use Self::sandbox_catalog instead.
+    pub async fn resource_policy(&self) -> Result<Value> {
+        let reply: Value = self.get("v1/resource-policy").await?;
+        let installed = reply["installation_id"]
+            .as_str()
+            .and_then(|s| Uuid::parse_str(s).ok());
+        if installed.is_none_or(|id| id.is_nil())
+            || reply["revision"].as_u64().is_none()
+            || !reply["policy"].is_object()
+        {
+            return Err(Error::Protocol("invalid capacity response"));
+        }
+        Ok(reply)
+    }
+    /// Replace all administrator ceilings with compare-and-set semantics.
+    /// A conflict requires a fresh read. Retrying the exact request is safe.
+    pub async fn update_resource_policy(
+        &self,
+        installation_id: Uuid,
+        expected_revision: u64,
+        policy: &capacity::Policy,
+    ) -> Result<Value> {
+        if installation_id.is_nil() || !policy.valid() {
+            return Err(Error::Protocol("invalid capacity policy"));
+        }
+        let revision = expected_revision
+            .checked_add(1)
+            .ok_or(Error::Protocol("invalid policy revision"))?;
+        let body = serde_json::json!({"installation_id":installation_id,"expected_revision":expected_revision,"policy":policy});
+        let r = self
+            .send(Method::PUT, "v1/resource-policy", Some(body), None)
+            .await?;
+        let changed: Value = Self::json(r).await?;
+        if changed["installation_id"] != installation_id.to_string()
+            || changed["revision"] != revision
+            || changed["policy"] != serde_json::json!(policy)
+        {
+            return Err(Error::Protocol("unconfirmed resource policy"));
+        }
+        Ok(changed)
+    }
     /// List durable sandbox records visible to this credential, including stopped projects.
     pub async fn sandbox_inventory(&self) -> Result<Value> {
         let response: Value = self.get("v1/sandbox-inventory").await?;
@@ -47,8 +89,24 @@ impl Client {
     /// Submit one launch intent. Reuse the same key and spec on transport
     /// failure. A replay resolves the current binding and never creates another run.
     pub async fn launch_sandbox(&self, spec: &LaunchSandbox, key: &str) -> Result<SandboxBinding> {
-        let value = serde_json::to_value(spec)
+        self.launch_with_storage(spec, None, key).await
+    }
+
+    /// Bind a project and stage immutable files on first launch. The returned
+    /// binding confirms the sandbox only. Check the project's delivery run
+    /// before using the inputs. Reuse the exact request key after interruption.
+    pub async fn launch_with_storage(
+        &self,
+        spec: &LaunchSandbox,
+        files: Option<&workflow::LaunchFiles>,
+        key: &str,
+    ) -> Result<SandboxBinding> {
+        let mut value = serde_json::to_value(spec)
             .map_err(|_| Error::Protocol("invalid launch configuration"))?;
+        if let Some(storage) = files {
+            value["storage"] = serde_json::to_value(storage)
+                .map_err(|_| Error::Protocol("invalid project attachment"))?;
+        }
         let binding: SandboxBinding = Self::json(
             self.send(Method::POST, "v1/sandboxes/launch", Some(value), Some(key))
                 .await?,
@@ -91,8 +149,9 @@ impl Client {
             )
             .await?;
         if response.status().as_u16() == 204 {
-            return if matches!(change.action.as_str(), "delete" | "terminate" | "abandon")
-                && change.discard_unsaved
+            return if change.discard_unsaved
+                && (matches!(change.action.as_str(), "delete" | "terminate" | "abandon")
+                    || change.action == "discard" && change.sandbox_id.is_none())
             {
                 Ok(None)
             } else {

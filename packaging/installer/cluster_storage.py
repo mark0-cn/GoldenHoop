@@ -3,6 +3,9 @@
 import base64
 from pathlib import Path
 import secrets
+import json
+import shutil
+import re
 
 from bootstrap import atomic, protected, require
 
@@ -33,11 +36,41 @@ def private_config(c, path):
     return spec
 
 
+def data_requests(c, kube, plan, state, owner):
+    """Pin fresh volume geometry once. Never resize or replace a live claim on retry."""
+    record = state / "volume-requests.json"
+    if record.exists():
+        values = c.read(record)
+        require(set(values) == {"postgres", "s3"} and all(type(v) is int and 1 <= v <= 1048576
+                for v in values.values()), "Invalid stored data volume sizes")
+        return values
+    if plan["mode"] == "k3s":
+        free = shutil.disk_usage(state).free // 1024**3
+        require(free >= 12, "Insufficient storage for PostgreSQL and object data")
+        # Keep more than half for the node, images, writes and checkpoint staging.
+        values = {"postgres": max(4, min(256, free // 9)),
+                  "s3": max(4, min(512, free // 6))}
+    else:
+        # External storage cannot be measured from the installer machine.
+        values = {"postgres": 20, "s3": 32}
+    for name in values:
+        current = kube.get("StatefulSet", name, "-n", plan["namespace"] + "-data", optional=True)
+        if current is not None:
+            require(current["metadata"].get("annotations",{}).get(c.OWNER) == owner,
+                    "Existing data service has a different owner")
+            size = current["spec"]["volumeClaimTemplates"][0]["spec"]["resources"]["requests"]["storage"]
+            require(re.fullmatch(r"[1-9][0-9]{0,5}Gi", size), "Unexpected existing data volume size")
+            values[name] = int(size[:-2])
+    c.keep(record, c.serial(values) + b"\n")
+    return values
+
+
 def pods(c, kube, plan, state, owner):
     n = plan["namespace"] + "-data"
     namespace = c.resource("v1", "Namespace", n, owner)
     namespace["metadata"]["labels"] = {"pod-security.kubernetes.io/enforce": "baseline"}
     c.create(kube, namespace)
+    sizes = data_requests(c, kube, plan, state, owner)
     port = plan["ports"]
     password = secret(state / "database-admin")
     access, s3secret = secret(state / "s3-access", 12), secret(state / "s3-secret")
@@ -91,7 +124,7 @@ def pods(c, kube, plan, state, owner):
             "template": {"metadata": {"labels": selector}, "spec": pod},
             "volumeClaimTemplates": [{"metadata": {"name": "data"}, "spec": {
                 "storageClassName": plan["storage_class"], "accessModes": ["ReadWriteOnce"],
-                "resources": {"requests": {"storage": "2Gi"}}}}],
+                "resources": {"requests": {"storage": str(sizes[name])+"Gi"}}}}],
         }))
         kube.cmd("rollout", "status", "statefulset/" + name, "-n", n, "--timeout=360s", timeout=390)
         service = f"goldenhoop-{owner}-{name}.service"
@@ -115,6 +148,12 @@ def pods(c, kube, plan, state, owner):
             "s3Endpoint": "http://127.0.0.1:" + str(port["s3"]), "s3Bucket": "goldenhoop-" + owner,
             "s3Region": "us-east-1", "s3AccessKeyFile": str(state / "s3-access"), "s3SecretKeyFile": str(state / "s3-secret")}
     c.wait(lambda: bucket_ready(c, spec, access, s3secret), 75, "专用 S3 尚未就绪或桶验证失败。")
+    if plan.get("shared_control") and (not (state/"service.json").exists() or
+            "storagePlanFile" in c.read(state/"service.json")):
+        geometry = {"postgres_mib": sizes["postgres"] * 1024, "object_mib": sizes["s3"] * 1024,
+                    "shared_local_path": plan["mode"] == "k3s" and plan["storage_class"] == "local-path"}
+        c.keep(state/"storage-plan.json", json.dumps(geometry,sort_keys=True).encode() + b"\n")
+        spec["storagePlanFile"] = str(state/"storage-plan.json")
     return spec
 
 

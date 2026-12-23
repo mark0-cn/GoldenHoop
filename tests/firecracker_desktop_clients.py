@@ -29,8 +29,11 @@ class Pipe:
         self.p.stdin.write(value + '\n')
         self.p.stdin.flush()
 
-    def read(self):
-        line = self.lines.get(timeout=45)
+    def read(self, *, timeout=45):
+        try:
+            line = self.lines.get(timeout=timeout)
+        except queue.Empty:
+            raise TimeoutError(f"private driver returned no response within {timeout}s") from None
         if line is None:
             raise RuntimeError('private driver closed')
         return line
@@ -82,7 +85,9 @@ def browser():
         env.update({k:v for k,v in os.environ.items() if k in ('HOME','USERPROFILE','APPDATA','LOCALAPPDATA')})
     pipe = Pipe(args, env=env, **options)
     try:
-        info = json.loads(pipe.read())
+        # Cold Playwright startup includes browser launch, a fresh context and
+        # CDP setup. Keep the shorter limit for every subsequent viewer RPC.
+        info = json.loads(pipe.read(timeout=120))
         assert 'version' in info and (not win_python or info['os'] == 'Windows'), info
         def call(op, **payload):
             pipe.send(json.dumps(dict(op=op, **payload)))

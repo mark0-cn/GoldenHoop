@@ -23,9 +23,13 @@ pub(super) async fn lookup<T: DeserializeOwned>(
 }
 
 pub(super) async fn event(tx: &mut Tx<'_>, action: &str, account: &str) -> Result<()> {
+    record(tx, json!({"at":Utc::now(),"action":action,"email":account})).await
+}
+
+pub(super) async fn record(tx: &mut Tx<'_>, item: Value) -> Result<()> {
     let mut recent: Vec<Value> = lookup(tx, "browser-events-v1").await?.unwrap_or_default();
     recent.truncate(99);
-    recent.insert(0, json!({"at":Utc::now(),"action":action,"email":account}));
+    recent.insert(0, item);
     put(tx, "browser-events-v1", &recent).await
 }
 
@@ -68,11 +72,21 @@ impl Accounts {
         let cfg = self.settings().await?;
         Ok(
             json!({"users":items.iter().map(Account::view).collect::<Vec<_>>(),
-            "settings":cfg.view(),"can_configure_mail":self.vault.is_some(),"events":events}),
+            "settings":cfg.view(),"can_configure_mail":self.vault.is_some(),"events":events,
+            "templates":self.mail_previews(&cfg)}),
         )
     }
 
     pub(super) async fn login(&self, input: Login) -> Result<Value> {
+        self.issue_session(input, Uuid::new_v4(), nonce()).await
+    }
+
+    pub(super) async fn issue_session(
+        &self,
+        input: Login,
+        id: Uuid,
+        secret: String,
+    ) -> Result<Value> {
         let address = email(&input.email)?;
         self.throttle("login", &address, 8).await?;
         let old = self.account(&address).await?;
@@ -108,8 +122,7 @@ impl Accounts {
         let now = Utc::now();
         account.last_login = Some(now);
         put(&mut tx, &user(account.id), &account).await?;
-        let id = Uuid::new_v4();
-        let token = format!("ghs_{}.{}", id.simple(), nonce());
+        let token = format!("ghs_{}.{}", id.simple(), secret);
         let mut permissions = BTreeSet::from([KeyPermission::Read]);
         if account.role == Role::Developer {
             permissions.extend([KeyPermission::Write, KeyPermission::Execute]);
@@ -159,6 +172,10 @@ impl Accounts {
 
     pub(super) async fn current(&self, headers: &HeaderMap) -> Result<Account> {
         let key = self.session_key(headers).await?;
+        self.session_owner(&key).await
+    }
+
+    pub(super) async fn session_owner(&self, key: &ApiKey) -> Result<Account> {
         let id = owner(&self.db, key.id).await?;
         let a: Account = lookup(&mut *self.db.acquire().await?, &user(id))
             .await?
@@ -223,8 +240,19 @@ impl Accounts {
     pub(super) async fn update(&self, req: Update) -> Result<Value> {
         let mut tx = self.write().await?;
         let mut a: Account = lookup(&mut tx, &user(req.id)).await?.ok_or_else(invalid)?;
-        if a.role != req.role || a.enabled != req.enabled {
+        let web = req.network_limit.unwrap_or(a.network_limit);
+        let web_changed = web != a.network_limit;
+        if a.role != req.role || a.enabled != req.enabled || web_changed {
+            if (!req.enabled || req.role == Role::Viewer)
+                && Store::revoke_disk_assignments(&mut tx, a.id)
+                    .await
+                    .map_err(|_| unavailable())?
+                    > 0
+            {
+                event(&mut tx, "disk_grants_revoked", &a.email).await?;
+            }
             a.role = req.role;
+            a.network_limit = web;
             a.enabled = req.enabled;
             a.revision += 1;
             revoke_all(&mut tx, a.id).await?;
@@ -233,6 +261,8 @@ impl Accounts {
                 &mut tx,
                 if !a.enabled {
                     "disabled"
+                } else if web_changed {
+                    "network_limit"
                 } else if a.role == Role::Developer {
                     "developer"
                 } else {

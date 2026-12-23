@@ -76,7 +76,8 @@ export function explorer(ctx,record,focusEditor) {
       if(selected===path){dirty=false;selected=null;editing++;editor.replaceChildren(detail);}
       await refresh();notice("文件已删除");
     },"danger");
-    return group("actions",download,writable&&ctx.access?.global_access!==false?button("复制到…",()=>ctx.center().copyFile(box,path)):null,writable&&ctx.capable(box,"artifacts")?keep:null,writable?discard:null);
+    return group("actions",download,writable&&ctx.flow?button("存到项目",()=>ctx.flow.saveFrom(record,path)):null,
+      writable&&ctx.flow?button("发送到…",()=>ctx.flow.saveFrom(record,path,true)):writable&&ctx.access?.global_access!==false?button("复制到…",()=>ctx.center().copyFile(box,path)):null,writable&&ctx.capable(box,"artifacts")?keep:null,writable?discard:null);
   }
   async function edit(path,create=false){
     if(!await dirtyGuard())return;

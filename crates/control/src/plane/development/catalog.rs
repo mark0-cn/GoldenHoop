@@ -4,19 +4,21 @@ use super::*;
 use sqlx::{AnyPool, any::AnyPoolOptions};
 use std::sync::Mutex;
 
-pub(super) const MAX_ARCHIVE: usize = 256 * 1024 * 1024;
+pub(super) const MAX_ARCHIVE: usize = goldenhoop_protocol::capacity::PROJECT_ARCHIVE_BYTES;
 const MAX_TOTAL: i64 = goldenhoop_store::WORKSPACE_ARCHIVE_BUDGET;
 pub(crate) struct Hub {
+    pub(super) workflow: std::sync::OnceLock<super::workflow::Engine>,
     pub(super) db: AnyPool,
     pub(in crate::plane) vault: Option<goldenhoop_credentials::VaultKey>,
     pub(in crate::plane) qemu: Option<goldenhoop_control::qemu::Registry>,
     pub(in crate::plane) registry: Option<goldenhoop_store::Store>,
     postgres: bool,
     pub(in crate::plane) displays: std::collections::BTreeSet<String>,
-    pub(super) locks: [tokio::sync::Mutex<()>; 64],
+    locks: Mutex<std::collections::HashMap<Uuid, std::sync::Weak<tokio::sync::Mutex<()>>>>,
     pub(super) copies: Semaphore,
     pub(super) relays: Mutex<std::collections::HashMap<Uuid, tokio::sync::watch::Sender<()>>>,
     pub(super) connections: Arc<Semaphore>,
+    pub(super) guest_web: std::sync::OnceLock<Ipv4Addr>,
     pub(super) policies: Mutex<std::collections::HashMap<Uuid, Arc<super::policy::Policy>>>,
     pub(super) floor: Arc<goldenhoop_egress::ProtectedDestinations>,
     pub(super) defaults: tokio::sync::watch::Sender<Arc<super::policy::Sources>>,
@@ -87,19 +89,27 @@ impl Hub {
             })
             .map_err(|_| "invalid development gateway address")?;
         Ok(Self {
+            workflow: Default::default(),
             db,
             postgres,
             vault: None,
             qemu: None,
             registry: None,
             displays: Default::default(),
-            locks: std::array::from_fn(|_| tokio::sync::Mutex::new(())),
-            copies: Semaphore::new(2),
+            locks: Default::default(),
+            // Bound simultaneous in-memory archives by local parallelism.
+            // Opening a new empty workspace does not allocate an archive.
+            copies: Semaphore::new(if postgres {
+                std::thread::available_parallelism().map_or(1, |n| n.get().div_ceil(4).min(8))
+            } else {
+                2
+            }),
             relays: Default::default(),
             policies: Default::default(),
             defaults: tokio::sync::watch::channel(Arc::new(super::policy::Sources::default())).0,
             defaults_lock: tokio::sync::Mutex::new(()),
             connections: Arc::new(Semaphore::new(64)),
+            guest_web: Default::default(),
             floor: Arc::new(floor),
         })
     }
@@ -119,6 +129,22 @@ impl Hub {
             return Err("workspace installation identity mismatch".into());
         }
         Ok(())
+    }
+    // Key by the complete logical ID. Unrelated tenants must not block one
+    // another merely because their UUIDs share a prefix. Only operations and
+    // their queued waiters own strong references to the mutex.
+    pub(in crate::plane) fn workspace_lock(
+        &self,
+        id: Uuid,
+    ) -> Result<Arc<tokio::sync::Mutex<()>>, Fault> {
+        let mut locks = self.locks.lock().map_err(|_| internal())?;
+        if let Some(lock) = locks.get(&id).and_then(std::sync::Weak::upgrade) {
+            return Ok(lock);
+        }
+        locks.retain(|_, lock| lock.strong_count() > 0);
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        locks.insert(id, Arc::downgrade(&lock));
+        Ok(lock)
     }
     pub(super) async fn list(&self, owner: Uuid) -> Result<Vec<Workspace>, Fault> {
         let rows: Vec<String> =
@@ -156,10 +182,17 @@ impl Hub {
         raw.as_deref().map(decode).transpose()
     }
     pub(super) async fn insert(&self, w: &Workspace) -> Result<Workspace, Fault> {
-        if self.list(w.owner).await?.len() >= 64 {
-            return Err(Fault::conflict("Workspace limit reached"));
-        }
-        let changed =
+        let changed = if let Some(store) = &self.registry {
+            u64::from(
+                store
+                    .insert_workspace(w.id, w.owner, &w.settings.name, &encode(w)?)
+                    .await
+                    .map_err(super::presets::store_fault)?,
+            )
+        } else {
+            if self.list(w.owner).await?.len() >= 64 {
+                return Err(Fault::conflict("Workspace limit reached"));
+            }
             sqlx::query("INSERT INTO workspaces(id,owner,name,record) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING")
                 .bind(w.id.to_string())
                 .bind(w.owner.to_string())
@@ -167,7 +200,8 @@ impl Hub {
                 .bind(encode(w)?)
                 .execute(&self.db)
                 .await?
-                .rows_affected();
+                .rows_affected()
+        };
         if changed == 0 {
             let existing = self
                 .list(w.owner)
@@ -224,6 +258,34 @@ impl Hub {
         }
         Ok(body)
     }
+    // A legacy restore can point at an older revision. Promote that content
+    // before starting another generation so the next agent save still advances
+    // the revision by exactly one, without reusing or overwriting any version.
+    pub(super) async fn promote_selected(&self, w: &mut Workspace) -> Result<(), Fault> {
+        if w.version <= 0
+            || w.sandbox.is_some()
+            || w.settings.machine
+            || w.settings.memory
+            || w.settings.temporary
+        {
+            return Ok(());
+        }
+        let latest: i64 =
+            sqlx::query_scalar("SELECT COALESCE(MAX(version),0) FROM revisions WHERE id=$1")
+                .bind(w.id.to_string())
+                .fetch_one(&self.db)
+                .await?;
+        if latest < w.version {
+            return Err(missing());
+        }
+        if latest > w.version {
+            let bytes = self.archive(w).await?;
+            w.agent_save = None;
+            self.commit(w, bytes).await?;
+        }
+        Ok(())
+    }
+
     pub(super) async fn commit(&self, w: &mut Workspace, archive: Vec<u8>) -> Result<(), Fault> {
         if archive.is_empty() || archive.len() > MAX_ARCHIVE {
             return Err(too_large());
@@ -242,20 +304,69 @@ impl Hub {
                 .execute(&mut *tx)
                 .await?;
         }
-        let used: i64 =
-            sqlx::query_scalar("SELECT COALESCE(sum(length(archive)),0) FROM revisions")
-                .fetch_one(&mut *tx)
+        let current: Option<String> =
+            sqlx::query_scalar("SELECT record FROM workspaces WHERE id=$1 AND owner=$2")
+                .bind(w.id.to_string())
+                .bind(w.owner.to_string())
+                .fetch_optional(&mut *tx)
                 .await?;
-        if used + archive.len() as i64 > MAX_TOTAL {
-            return Err(too_large());
+        let current = current.ok_or_else(missing)?;
+        let stored = decode(&current)?;
+        if stored.version != w.version
+            || stored.generation != w.generation
+            || stored.lease != w.lease
+            || stored.sandbox != w.sandbox
+        {
+            return Err(Fault::conflict("Workspace version changed before save"));
         }
-        let version: i64 =
-            sqlx::query_scalar("SELECT COALESCE(MAX(version),0)+1 FROM revisions WHERE id=$1")
+        let head: i64 =
+            sqlx::query_scalar("SELECT COALESCE(MAX(version),0) FROM revisions WHERE id=$1")
                 .bind(w.id.to_string())
                 .fetch_one(&mut *tx)
                 .await?;
-        if version != w.version.checked_add(1).ok_or_else(internal)? {
-            return Err(Fault::conflict("Workspace version changed before save"));
+        let version = head.checked_add(1).ok_or_else(internal)?;
+        let env = w.charge_scope().template;
+        let retain = if self.postgres {
+            let plan = goldenhoop_store::capacity::budget(&mut tx)
+                .await
+                .map_err(|_| internal())?;
+            let caps = plan.effective(w.owner, &env);
+            goldenhoop_protocol::capacity::limit(
+                &caps,
+                goldenhoop_protocol::capacity::Metric::Versions,
+                3,
+            ) as i64
+        } else {
+            3
+        };
+        if retain == 0 {
+            return Err(Fault(
+                StatusCode::TOO_MANY_REQUESTS,
+                "Version retention disabled by policy",
+            ));
+        }
+        let through = version.saturating_sub(retain);
+        // The checked total includes this write and excludes only rows removed
+        // within this exact transaction. No early eviction on an aborted save.
+        if self.postgres {
+            let evicted:i64=sqlx::query_scalar("SELECT CAST(COALESCE(sum(length(archive)),0) AS BIGINT) FROM revisions WHERE id=$1 AND version<=$2")
+                .bind(w.id.to_string()).bind(through).fetch_one(&mut *tx).await?;
+            goldenhoop_store::capacity::check_project(
+                &mut tx,
+                w.owner,
+                &env,
+                false,
+                archive.len() as u64,
+                evicted as u64,
+            )
+            .await
+            .map_err(super::presets::store_fault)?;
+        } else {
+            let used:i64=sqlx::query_scalar("SELECT COALESCE(sum(length(archive)),0) FROM revisions WHERE NOT (id=$1 AND version<=$2)")
+                .bind(w.id.to_string()).bind(through).fetch_one(&mut *tx).await?;
+            if used.saturating_add(archive.len() as i64) > MAX_TOTAL {
+                return Err(too_large());
+            }
         }
         let now = chrono::Utc::now().to_rfc3339();
         let hash = digest(&archive);
@@ -269,20 +380,38 @@ impl Hub {
             .await?;
         sqlx::query("DELETE FROM revisions WHERE id=$1 AND version<=$2")
             .bind(w.id.to_string())
-            .bind(version - 3)
+            .bind(through)
             .execute(&mut *tx)
             .await?;
-        w.version = version;
-        w.saved_at = Some(now);
-        sqlx::query("UPDATE workspaces SET record=$1 WHERE id=$2")
-            .bind(encode(w)?)
-            .bind(w.id.to_string())
-            .execute(&mut *tx)
-            .await?;
+        let mut next = w.clone();
+        next.version = version;
+        next.saved_at = Some(now);
+        let updated =
+            sqlx::query("UPDATE workspaces SET record=$1 WHERE id=$2 AND owner=$3 AND record=$4")
+                .bind(encode(&next)?)
+                .bind(w.id.to_string())
+                .bind(w.owner.to_string())
+                .bind(&current)
+                .execute(&mut *tx)
+                .await?;
+        if updated.rows_affected() != 1 {
+            return Err(Fault::conflict("Workspace was updated during save"));
+        }
         tx.commit().await?;
+        *w = next;
         Ok(())
     }
     pub(super) async fn remove(&self, w: &Workspace) -> Result<(), Fault> {
+        if w.settings.vm() && (w.settings.project_mib.is_some() || w.settings.memory) {
+            if w.sandbox.is_some() {
+                return Err(Fault::conflict("Stop the QEMU guest first"));
+            }
+            self.qemu
+                .as_ref()
+                .ok_or_else(missing)?
+                .delete_windows(w.id, w.owner)
+                .map_err(vm::fault)?;
+        }
         if w.settings.machine {
             if w.sandbox.is_some() {
                 return Err(Fault::conflict("Stop the QEMU guest first"));
@@ -317,6 +446,25 @@ fn decode(raw: &str) -> Result<Workspace, Fault> {
 mod tests {
     use super::*;
     #[tokio::test]
+    async fn concurrent_workspaces_with_the_same_prefix_do_not_share_a_lock() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("gate.db");
+        std::fs::write(&path, []).unwrap();
+        let hub = Hub::start(&path, Uuid::new_v4(), Ipv4Addr::LOCALHOST)
+            .await
+            .unwrap();
+        let id = Uuid::from_u128(1);
+        let other = Uuid::from_u128(2);
+        let first = hub.workspace_lock(id).unwrap().lock_owned().await;
+        let second = hub.workspace_lock(other).unwrap().try_lock_owned().unwrap();
+        assert!(hub.workspace_lock(id).unwrap().try_lock_owned().is_err());
+        drop((first, second));
+        let _again = hub.workspace_lock(id).unwrap().try_lock_owned().unwrap();
+        assert_eq!(hub.locks.lock().unwrap().len(), 1);
+        hub.db.close().await;
+    }
+
+    #[tokio::test]
     async fn committed_revisions_follow_the_authorized_owner_across_restarts() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("router.db");
@@ -350,6 +498,18 @@ mod tests {
         assert_eq!(saved.version, 4);
         assert!(saved.extra_hosts.contains("example.org"));
         assert_eq!(hub.archive(&saved).await.unwrap(), vec![4; 128]);
+        let mut selected = saved.clone();
+        selected.version = 2;
+        hub.update(&selected).await.unwrap();
+        let mut stale = saved.clone();
+        assert!(hub.commit(&mut stale, vec![1; 128]).await.is_err());
+        hub.promote_selected(&mut selected).await.unwrap();
+        assert_eq!(selected.version, 5);
+        assert_eq!(hub.archive(&selected).await.unwrap(), vec![2; 128]);
+        hub.commit(&mut selected, vec![6; 128]).await.unwrap();
+        assert_eq!(selected.version, 6);
+        assert_eq!(hub.revisions(selected.id).await.unwrap().len(), 3);
+        let saved = selected;
         sqlx::query("UPDATE revisions SET sha='invalid'")
             .execute(&hub.db)
             .await

@@ -159,12 +159,13 @@ impl Store {
             super::isolated::require_feature_limit(&mut tx, execution.sandbox_id, Capability::Pty)
                 .await?;
         }
-        let count: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM session_controls WHERE execution_id=$1")
-                .bind(id.to_string())
-                .fetch_one(&mut *tx)
-                .await
-                .map_err(db)?;
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(MAX(sequence),0) FROM session_controls WHERE execution_id=$1",
+        )
+        .bind(id.to_string())
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db)?;
         if control.sequence != count as u64 + 1 {
             return Err(ApiError::new(
                 ErrorCode::Conflict,
@@ -172,7 +173,7 @@ impl Store {
             ));
         }
         let used: i64 = sqlx::query_scalar(
-            "SELECT CAST(COALESCE(SUM(input_bytes),0) AS BIGINT) FROM session_controls WHERE execution_id=$1",
+            "SELECT CAST(COALESCE(SUM(input_bytes),0) AS BIGINT) FROM session_controls WHERE execution_id=$1 AND state IN ('pending','unknown')",
         )
         .bind(id.to_string())
         .fetch_one(&mut *tx)
@@ -181,7 +182,7 @@ impl Store {
         if used as usize + bytes > MAX_SESSION_TOTAL_INPUT_BYTES {
             return Err(ApiError::new(
                 ErrorCode::QuotaExceeded,
-                "session input budget exceeds 1 MiB",
+                "unconfirmed session input exceeds 1 MiB",
             ));
         }
         let receipt = SessionControlReceipt {

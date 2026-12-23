@@ -8,9 +8,40 @@ pub(super) struct LiveMember {
     pub(super) sandbox: Uuid,
     pub(super) registry: Option<goldenhoop_store::Store>,
     pub(super) key: Option<ApiKey>,
+    pub(super) lease: std::sync::OnceLock<Uuid>,
 }
 #[async_trait::async_trait]
 impl Backend for LiveMember {
+    async fn admit(&self, ttl: i64) -> Result<bool, ApiError> {
+        let permit = if let Some(db) = &self.registry {
+            db.reserve_preview(self.sandbox, ttl).await?
+        } else {
+            self.member
+                .exchange::<Option<Uuid>>(
+                    Method::POST,
+                    &format!("/internal/preview-principal/{}", self.sandbox),
+                    Some(json!({"ttl":ttl}).to_string().into_bytes()),
+                )
+                .await
+                .map_err(|status| {
+                    ApiError::new(
+                        if status == StatusCode::TOO_MANY_REQUESTS {
+                            ErrorCode::QuotaExceeded
+                        } else {
+                            ErrorCode::BackendUnavailable
+                        },
+                        "Preview reservation unavailable",
+                    )
+                })?
+        };
+        if let Some(ticket) = permit {
+            self.lease
+                .set(ticket)
+                .map_err(|_| ApiError::new(ErrorCode::Conflict, "Preview already reserved"))?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
     async fn valid(&self) -> bool {
         if let Some(key) = &self.key {
             let Some(store) = &self.registry else {
@@ -142,6 +173,7 @@ pub(super) async fn serve_preview(
             }
             let backend = Arc::new(LiveMember {
                 member: member.clone(),
+                lease: Default::default(),
                 sandbox: sid,
                 registry,
                 key: caller.cloned(),
@@ -158,5 +190,28 @@ pub(super) async fn serve_preview(
                 .into_response())
         }
         _ => Err(StatusCode::METHOD_NOT_ALLOWED),
+    }
+}
+
+impl Drop for LiveMember {
+    fn drop(&mut self) {
+        if let (Some(&ticket), Ok(rt)) = (self.lease.get(), tokio::runtime::Handle::try_current()) {
+            let sid = self.sandbox;
+            let member = self.member.clone();
+            let registry = self.registry.clone();
+            rt.spawn(async move {
+                if let Some(db) = registry {
+                    let _ = db.release_preview(sid, ticket).await;
+                } else {
+                    let _ = member
+                        .exchange::<Option<Uuid>>(
+                            Method::POST,
+                            &format!("/internal/preview-principal/{sid}"),
+                            Some(json!({"release":ticket}).to_string().into_bytes()),
+                        )
+                        .await;
+                }
+            });
+        }
     }
 }

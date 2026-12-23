@@ -96,8 +96,16 @@ pub(super) async fn run(client: &Client, command: Action) -> CliResult<u8> {
             network,
             key,
         } => {
+            let mut storage = None;
             let request = if let Some(p) = config {
-                read::<LaunchSandbox>(p)?
+                let mut value = read::<serde_json::Value>(p)?;
+                storage = value
+                    .as_object_mut()
+                    .ok_or("Expected a launch object")?
+                    .remove("storage")
+                    .map(serde_json::from_value::<workflow::LaunchFiles>)
+                    .transpose()?;
+                serde_json::from_value(value)?
             } else {
                 let mut r = LaunchSandbox::new(environment.ok_or("missing environment")?);
                 r.name = name.unwrap_or_default();
@@ -115,7 +123,11 @@ pub(super) async fn run(client: &Client, command: Action) -> CliResult<u8> {
                 eprintln!("Launch key: {generated}");
                 generated
             });
-            print_json(&client.launch_sandbox(&request, &key).await?)?;
+            print_json(
+                &client
+                    .launch_with_storage(&request, storage.as_ref(), &key)
+                    .await?,
+            )?;
         }
         Action::Apply {
             id,

@@ -369,6 +369,13 @@ async fn fully_hibernate(store: &Store, id: Uuid, snap: Uuid, handle: &RuntimeHa
         store.scoped_desktop_state(id, &all).await.unwrap().phase,
         DesktopPhase::Hibernated
     );
+    let (live, desktops) = store.current_workbench().await.unwrap();
+    assert!(!live.iter().any(|s| s.id == id));
+    assert!(
+        desktops
+            .iter()
+            .any(|d| d.workspace_id == id && d.phase == DesktopPhase::Hibernated)
+    );
 }
 
 #[tokio::test]

@@ -148,12 +148,12 @@ def docs():
 PYTHON_TESTS = (
     "test_api_contract", "test_ci_scope", "test_ci_plan", "test_ci_download_receipts", "test_ci_shared_binaries",
     "test_weekly_dependencies", "test_dependency_diff",
-    "test_skill_updates", "test_workbench_source", "test_supervised_catalog",
+    "test_skill_updates", "test_workbench_source", "test_project_drive", "test_supervised_catalog",
     "test_manual_benchmark", "test_manual_benchmark_profile", "test_manual_benchmark_stack_symbols",
     "test_benchmark_report", "test_benchmark_history",
     "test_m4_stage_report", "test_m5_stage_report", "test_m6_stage_report", "test_m6_release",
     "test_release_pipeline", "test_server_launcher", "test_interactive_install",
-    "test_installer_download", "test_installer_https", "test_installer_offline_deps", "test_cluster_installer", "test_cluster_installer_service",
+    "test_installer_download", "test_installer_https", "test_installer_offline_deps", "test_cluster_installer", "test_cluster_installer_service", "test_cluster_capacity",
     "test_desktop_bundle", "test_installer_desktop_evidence", "test_installer_multinode",
 )
 ISOLATED_TESTS = {

@@ -22,8 +22,17 @@ def access_flows(browser, assets):
     settings = dict(domain="example.test", registration=True, minutes=15, host="smtp.example.test",
                     port=465, sender="service@example.test", username="service@example.test", configured=True, revision=1)
     send = []
+    mail_events = [dict(action="mail_skipped", email="new@example.test", template="reset",
+                        reason="account_missing", at="2026-01-01T00:00:00Z")]
+    def example(kind, sample):
+        return dict(template=kind, subject=("【测试】" if sample else "") + "GoldenHoop | " + kind,
+                    body="仅供预览，不含有效链接")
+    templates = [dict(preview=example(kind,False), sample=example(kind,True))
+                 for kind in ("test","activate","reset")]
     base = "https://console.example.test/console/"
     proof = uuid4().hex + "." + uuid4().hex + uuid4().hex
+    tab = dict(id=str(uuid4()),tab=uuid4().hex+uuid4().hex)
+    alive = [True]
 
     def answer(route):
         req = route.request
@@ -34,7 +43,8 @@ def access_flows(browser, assets):
             return route.fulfill(json={"unified": True, "accounts": True})
         if path.startswith("/console/auth/"):
             op = path.split("/")[-1]
-            assert "cookie" not in req.headers
+            if op != "restore":
+                assert "cookie" not in req.all_headers()
             if req.method == "POST":
                 assert req.headers.get("x-goldenhoop-console") == "1"
                 send.append(op)
@@ -48,12 +58,29 @@ def access_flows(browser, assets):
                     return route.fulfill(json={"requires_password_change": True})
                 if data.get("new_password",data["password"]) != new:
                     return route.fulfill(status=401,json={"code":"login_failed"})
-                return route.fulfill(json=dict(session=bearer, user=identity,expires_at="2099-01-01T00:00:00Z"))
+                assert req.headers.get("x-goldenhoop-resume")=="1"
+                return route.fulfill(json=dict(session=bearer,user=identity,resume=tab,expires_at="2099-01-01T00:00:00Z"),
+                    headers={"Set-Cookie":"__Secure-gh-tab-test=fixture; Secure; SameSite=Strict; HttpOnly; Path=/console/auth/restore"})
+            if op == "restore":
+                assert req.post_data_json==tab and "authorization" not in req.headers
+                assert req.all_headers().get("cookie")=="__Secure-gh-tab-test=fixture"
+                if not alive[0]:
+                    return route.fulfill(status=401,json={"code":"login_failed"})
+                return route.fulfill(json=dict(session=bearer,user=identity,expires_at="2099-01-01T00:00:00Z"))
             if op in ("activate","reset"):
                 assert req.post_data_json["code"] == proof
                 return route.fulfill(json={"completed":True})
             if op == "admin":
-                return route.fulfill(json=dict(users=[identity],settings=settings,can_configure_mail=True,events=[]))
+                return route.fulfill(json=dict(users=[identity],settings=settings,can_configure_mail=True,
+                                               events=mail_events,templates=templates))
+            if op == "send-test":
+                assert req.headers.get("authorization") == "Bearer fixture-admin"
+                assert req.post_data_json == dict(email="new@example.test",template="reset",revision=1)
+                if send.count("send-test")==1:
+                    return route.fulfill(status=502,json={"code":"mail_auth"})
+                mail_events.insert(0,dict(action="test_sent",template="reset",email="new@example.test",
+                                         at="2026-01-02T00:00:00Z"))
+                return route.fulfill(json=dict(submitted=True,logged=True))
             if op == "create":
                 return route.fulfill(json=dict(user={**identity, "temporary_until":"2031-06-01T00:00:00Z"},
                                                temporary_password=temporary))
@@ -140,14 +167,56 @@ def access_flows(browser, assets):
         expect(page.locator("#adminNav")).not_to_be_visible()
         state=page.evaluate("JSON.stringify([localStorage,sessionStorage,history.state])")
         assert all(v not in state for v in [new,temporary,bearer,proof])
+        for _ in range(2):
+            page.reload()
+            expect(page.locator("#content")).to_contain_text("当前账号为只读")
+            expect(page.locator("#userIdentity")).to_contain_text(address)
+            assert "fixture" not in page.evaluate("document.cookie")
+        assert send.count("restore")==2 and "logout" not in send
+        alive[0]=False
+        page.reload()
+        expect(page.locator("#loginStatus")).to_contain_text("失效")
+        page.reload()
+        expect(page.locator("#email")).to_be_visible()
+        assert send.count("restore")==3
+        alive[0]=True
+        page.locator("#email").fill(address)
+        page.locator("#password").fill(new)
+        btn("登录").click()
         btn("退出登录").click()
         expect(page.locator("#email")).to_be_visible()
+        page.reload()
+        expect(page.locator("#email")).to_be_visible()
+        assert send.count("restore")==3 and send.count("logout")==1
         btn("令牌登录").click()
         page.locator("#secret").fill("fixture-admin")
         page.evaluate("location.hash='users'")
         page.locator("#authenticate button").click()
         expect(page.locator("#content")).to_contain_text(address)
         fits("accounts")
+        btn("模板预览").click()
+        expect(page.locator(".mail-paper")).to_contain_text("GoldenHoop | activate")
+        page.locator("#mailTemplate").select_option("reset")
+        expect(page.locator(".mail-paper")).to_contain_text("GoldenHoop | reset")
+        fits("mail-preview")
+        page.locator(".mail-form").get_by_role("button",name="关闭").click()
+        btn("发送测试邮件").click()
+        page.locator("#mailTemplate").select_option("reset")
+        expect(page.locator(".mail-paper")).to_contain_text("【测试】")
+        page.locator("#testMailAddress").fill("new@example.test")
+        fits("mail-send")
+        assert "send-test" not in send
+        send_sample=page.locator(".mail-form").get_by_role("button",name="发送测试邮件")
+        send_sample.click()
+        expect(page.locator(".mail-form [role=alert]")).to_contain_text("SMTP 认证失败")
+        send_sample.click()
+        expect(page.locator("#panel")).not_to_be_visible()
+        expect(page.locator(".mail-history summary")).to_contain_text("2 条")
+        page.locator(".mail-history summary").click()
+        expect(page.locator(".mail-history")).to_contain_text("收件邮箱尚未注册")
+        expect(page.locator(".mail-history")).to_contain_text("已提交")
+        assert send.count("send-test")==2
+        fits("mail-results")
         btn("注册与邮件").click()
         expect(page.locator("#mailSecret")).to_have_value("")
         btn("取消").click()

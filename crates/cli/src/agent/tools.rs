@@ -225,7 +225,13 @@ impl AgentServer {
             };
             if matches!(
                 name,
-                "session_open"
+                "project_spaces"
+                    | "storage_list"
+                    | "storage_import"
+                    | "build_publish"
+                    | "storage_distribute"
+                    | "test_results"
+                    | "session_open"
                     | "session_read"
                     | "session_write"
                     | "session_get"
@@ -272,6 +278,31 @@ impl AgentServer {
         let string = |k: &str| args[k].as_str().ok_or("Missing argument");
         let id = |k: &str| -> CliResult<Uuid> { Ok(string(k)?.parse()?) };
         let result = match name {
+            "project_spaces" | "storage_list" | "test_results" | "build_publish" => {
+                return Box::pin(mcp::call(c, name, args)).await;
+            }
+            "storage_import" => {
+                let mut data = args.clone();
+                let path = args["spec"]["path"]
+                    .as_str()
+                    .ok_or("Select a project file")?;
+                data["spec"]["path"] = json!(sync::remote(info, path, false)?);
+                data["sandbox_id"] = json!(sid);
+                return Box::pin(mcp::call(c, name, &data)).await;
+            }
+            "storage_distribute" => {
+                let mut data = args.clone();
+                if !data["spec"].is_object() {
+                    return Err("Expected a delivery plan".into());
+                }
+                data["spec"]["targets"] = json!([{"kind":"sandbox","sandbox_id":sid}]);
+                data["spec"]["destination"] = json!(if info.project_root == "/workspace/project" {
+                    "project"
+                } else {
+                    ""
+                });
+                return Box::pin(mcp::call(c, name, &data)).await;
+            }
             "environment_list" => {
                 json!({"environments":[{"name":info.binding.environment,"os":info.os,"desktop":info.binding.desktop,"persistence":info.binding.persistence}]})
             }

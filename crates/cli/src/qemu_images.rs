@@ -32,6 +32,9 @@ pub(super) enum Action {
         file: PathBuf,
         #[arg(long)]
         name: String,
+        /// Release label such as v4.0.1. Repeat it unchanged when resuming.
+        #[arg(long)]
+        image_version: Option<String>,
         #[arg(long,value_parser=["linux","windows"])]
         os: String,
         #[arg(long,value_parser=["bios","uefi"])]
@@ -42,6 +45,14 @@ pub(super) enum Action {
         managed: bool,
         #[arg(long)]
         id: Option<Uuid>,
+    },
+    /// Fill an existing disk's missing release label once, without publishing.
+    LabelVersion {
+        id: Uuid,
+        #[arg(long)]
+        sha256: String,
+        #[arg(long)]
+        image_version: String,
     },
     Verify {
         id: Uuid,
@@ -142,9 +153,15 @@ pub(super) async fn run(c: &Client, action: Action) -> CliResult<u8> {
         } => return plan(installation, &namespace),
         Action::List => print_json(&c.qemu_images().await?)?,
         Action::Status { id } => print_json(&c.qemu_image(id).await?)?,
+        Action::LabelVersion {
+            id,
+            sha256,
+            image_version,
+        } => print_json(&c.qemu_label_version(id, &sha256, &image_version).await?)?,
         Action::Import {
             file,
             name,
+            image_version,
             os,
             firmware,
             bus,
@@ -152,6 +169,12 @@ pub(super) async fn run(c: &Client, action: Action) -> CliResult<u8> {
             id,
         } => {
             let limits = c.qemu_images().await?;
+            if image_version
+                .as_deref()
+                .is_some_and(|label| !goldenhoop_client::qemu::valid_image_version(label))
+            {
+                return Err("Use an image version such as v4.0.1".into());
+            }
             let (mut reader, mut spec, _) = disk(&file, Some(&limits))?;
             spec.name = name;
             spec.managed = managed;
@@ -172,7 +195,9 @@ pub(super) async fn run(c: &Client, action: Action) -> CliResult<u8> {
             };
             let id = id.unwrap_or_else(Uuid::new_v4);
             eprintln!("Import {id}. To resume use the same input and --id {id}");
-            let mut current = c.qemu_begin(id, &spec).await?;
+            let mut current = c
+                .qemu_begin_versioned(id, &spec, image_version.as_deref())
+                .await?;
             if current.phase == Phase::Uploading {
                 let mut buf = vec![0; PART];
                 reader.seek(SeekFrom::Start(current.received))?;

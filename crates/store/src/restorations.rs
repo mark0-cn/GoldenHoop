@@ -338,6 +338,9 @@ impl Store {
         }
         super::lifecycle::check_quota(&mut tx, &requested.resources).await?;
         let now = Utc::now();
+        if let Some(scope) = crate::capacity::charged(&mut tx, source.sandbox.id).await? {
+            crate::capacity::attach(&mut tx, target, &scope).await?;
+        }
         let created = super::lifecycle::insert_sandbox(
             &mut tx,
             target,

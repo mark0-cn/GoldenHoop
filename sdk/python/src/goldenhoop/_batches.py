@@ -7,7 +7,7 @@ from typing import Any
 
 from ._protocol import CreateSandbox, Json, ProtocolError, body, identity
 
-MAX_REPLICAS = 16
+MAX_REPLICAS = 256
 
 
 @dataclass(frozen=True)
@@ -25,7 +25,7 @@ def request(value: CreateSandboxBatch | Json) -> Json:
     except (KeyError, TypeError, ValueError):
         raise ProtocolError("invalid batch request") from None
     if type(replicas) is not int or not 1 <= replicas <= MAX_REPLICAS:
-        raise ProtocolError("batch replicas must be 1..16")
+        raise ProtocolError(f"batch replicas must be 1..{MAX_REPLICAS}")
     return {**value, "template": template}
 
 

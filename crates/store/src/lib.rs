@@ -23,6 +23,8 @@ mod overview;
 mod projects;
 pub use lifecycle::{PendingLifecycleOperations, WorkClass};
 pub use operational_metrics::{LATENCY_MILLIS, LifecycleBucket, OperationalMetrics};
+pub mod capacity;
+pub mod disk_queue;
 mod network_dispatch;
 mod network_policy;
 mod network_policy_public;
@@ -45,6 +47,7 @@ pub use rootfs_restorations::StoredRootfsRestoration;
 pub use volume_restorations::{StoredVolumeRestoration, VolumeRestorationPhase};
 mod disk_access;
 mod security;
+pub mod team;
 pub use disk_access::{DiskAccess, DiskGrant};
 pub use security::AgentGrant;
 mod sessions;
@@ -294,7 +297,7 @@ async fn reserve(
 }
 
 /// Latest SQLite metadata format written by this build.
-pub const SQLITE_SCHEMA_VERSION: u32 = 34;
+pub const SQLITE_SCHEMA_VERSION: u32 = 35;
 
 impl Store {
     pub async fn open(path: &Path) -> Result<Self, ApiError> {
@@ -577,6 +580,9 @@ impl Store {
             }
         }
         self.claim_worker_mode(&mut tx).await?;
+        // Startup of the worker and API can overlap. Keep the one-time
+        // import under the same control writer lock as schema preparation.
+        disk_access::migrate(self, &mut tx).await?;
         tx.commit().await.map_err(db)
     }
 
@@ -638,6 +644,7 @@ impl Store {
             (32, include_str!("schema-v32.sql")),
             (33, include_str!("schema-v33.sql")),
             (34, include_str!("schema-v34.sql")),
+            (35, include_str!("schema-v35.sql")),
         ];
         for (target, migration) in migrations {
             if version < target {

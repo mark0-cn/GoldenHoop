@@ -10,6 +10,7 @@ import { evaluation } from "./evaluation.js";
 import { panelNavigation } from "./panels.js";
 import { clusterInventory, snapshotView, overviewMonitor, liveCapacity } from "./inventory.js";
 import { skillView, skillLink } from "./skill.js";
+import {manageResources,estimateCards} from "./capacity.js";
 import { quotaPanel, reservable } from "./quota.js";
 import { check, desktopTransitionMs, provision, state, until as poll, uuid } from "./provision.js";
 
@@ -72,6 +73,7 @@ function setMenu(open) {
   navToggle.textContent = open ? "收起" : "菜单";
 }
 navToggle.onclick = () => setMenu(navToggle.getAttribute("aria-expanded") !== "true");
+document.querySelector("#shell .brand").addEventListener("click",()=>setMenu(false));
 byId("navigation").addEventListener("click", event => {
   if (event.target.closest("a")) setMenu(false);
 });
@@ -147,6 +149,37 @@ function userMessage(error) {
   if (error.name==="TimeoutError") return "服务响应超时。请刷新查看进度，已提交的操作可能仍在执行。";
   if (error instanceof TypeError && /fetch/i.test(error.message)) return "连接中断。请检查网络，刷新核对操作结果。";
   const known=[
+    [/Project has active or retained/i,"仍有在用资源。请查看项目删除清单，处理完成后重试。"],
+    [/Windows data disk not mounted/i,"尚未确认 GH-Projects 数据盘已挂载，请启动 Windows 后重新检查。"],
+    [/Windows data disk file changed/i,"文件或目录已变化，请刷新列表再操作。"],
+    [/Data disk folder not empty/i,"文件夹里还有内容，请先移走或删除其中的文件。"],
+    [/Windows data disk file busy/i,"Windows 未完成操作。请检查文件是否被占用、盘内剩余空间和文件名。"],
+    [/Project image still linked/i,"这个版本仍有关联项目，须先解除项目引用。回收站内的项目也会保留引用。"],
+    [/Project image still in use/i,"项目中还有沙箱或保留盘使用这个版本，请先处理关联资源。"],
+    [/Project sandbox limit/i,"当前项目的运行名额已用完。请先释放环境或联系项目负责人调整。"],
+    [/Project name already used/i,"你已拥有同名项目，请检查回收站或更换名称。"],
+    [/Another member is responsible/i,"任务已交给其他成员，请刷新确认。"],
+    [/The project changed or is busy/i,"项目已更新，请刷新后核对再操作。"],
+    [/CI requires an offline/i,"流水线需要使用新建的离线环境，并在成功后自动释放。"],
+    [/desktop screenshot/i,"请检查桌面截屏权限和当前实例状态。"],
+    [/workflow trigger/i,"流水线授权已过期或已被撤销。"],
+    [/project permission/i,"当前账号在这个项目空间没有所需权限。"],
+    [/project, file or test not found/i,"项目、文件或测试已移除，或访问权已变更。"],
+    [/project name already used/i,"已有同名项目，请换一个名称。"],
+    [/file version already exists/i,"同一路径已有这个版本，请更换版本号。"],
+    [/file and folder names conflict/i,"文件或文件夹名称冲突，请检查保存路径。"],
+    [/folder is not empty/i,"请先移走或删除文件夹内的内容。"],
+    [/pinned by a running workflow/i,"分发或测试仍在使用这个版本，任务完成后才能删除。"],
+    [/public desktop file|public windows desktop/i,"请核对公共桌面的文件名、大小以及 Windows 文件服务状态。"],
+    [/project storage or task quota/i,"已达到存储或任务配额，请清理文件或等待其他任务完成。"],
+    [/agent cannot stream/i,"该环境的文件接口无法处理此大小，请查看收发能力。"],
+    [/native snapshot requires/i,"请使用已获快照授权的临时 Windows 桌面。"],
+    [/automatic commands require/i,"自动执行需要受管镜像。仅桌面环境请选择人工测试或文件校验。"],
+    [/collect the linked output/i,"收集结果失败，已暂停停止操作。请在「文件与存储」检查输出路径或解除关联。"],
+    [/project file service unavailable/i,"项目存储暂时不可用，请重试或联系管理员。"],
+    [/input files|distinct file names/i,"请选取名称不同的输入文件。"],
+    [/file digest or length mismatch/i,"文件校验失败，请重新选择文件并上传。"],
+    [/request key already used/i,"提交内容已变化，请关闭后重新打开操作窗口。"],
     [/Image file exceeds upload limit/,"镜像文件超过单文件上限，请核对镜像管理中的限额。"],
     [/Virtual disk capacity/,"展开后的系统盘超过虚拟磁盘容量上限。压缩文件不会改变虚拟容量。"],
     [/Not enough shared disk space/,"节点磁盘空间不足。需为上传、临时副本和系统盘保留空间。"],
@@ -175,7 +208,7 @@ function userMessage(error) {
 async function confirmAction(message, accept="确认") {
   const session=lifetime.signal;
   const modal=element("dialog",null,"confirmation");
-  const cancel=element("button","取消");
+  const cancel=element("button",accept==="取消复制"?"继续复制":"取消");
   cancel.autofocus=true;
   const yes=element("button",accept,"confirm-action");
   const title=element("h2","确认"+accept);
@@ -185,7 +218,7 @@ async function confirmAction(message, accept="确认") {
   document.body.append(modal);
   const result=await panels.confirm(modal,cancel,yes);
   session.throwIfAborted();
-  if (!result) notice("已取消"+accept);
+  if (!result) notice(accept==="取消复制"?"已保留原任务":"已取消"+accept);
   else notice("正在"+accept+"…",false,true);
   return result;
 }
@@ -266,18 +299,28 @@ function detail(title, value) {
   return button(title, () => openPanel(title, element("pre", JSON.stringify(value, null, 2))));
 }
 
-async function request(path, { method="GET", body, key, stream=false, signal, partHash } = {}) {
+async function request(path, { method="GET", body, key, stream=false, signal, partHash, desktopFile=false,driveFolder=null,projectChunk=false } = {}) {
   const url = new URL(path, root);
   check(token && url.origin === root.origin && url.pathname.startsWith(root.pathname), "无效的服务地址。");
   const headers = { Authorization:"Bearer " + token };
-  if(partHash!==undefined){
+  if(projectChunk){
+    check(method==="PUT"&&/^v1\/workflow\/[a-f0-9-]{36}\/uploads\/[a-f0-9-]{36}\/\d+$/.test(path)&&body instanceof Blob,"项目分片地址无效。");
+    headers["Content-Type"]="application/octet-stream";
+  }else if(desktopFile){
+    const valid=driveFolder===null?/^v1\/desktop-tools\/[a-f0-9-]{36}\/files$/:/^v1\/desktop-tools\/[a-f0-9-]{36}\/drive$/;
+    check(method==="PUT"&&valid.test(path)&&body instanceof File,"文件或桌面无效。");
+    if(driveFolder!==null)headers["X-GH-Folder"]=btoa(String.fromCharCode(...new TextEncoder().encode(driveFolder)));
+    headers["Content-Type"]="application/octet-stream";
+    headers["X-GH-File-Size"]=String(body.size);
+    headers["X-GH-File-Name"]=btoa(String.fromCharCode(...new TextEncoder().encode(body.name)));
+  }else if(partHash!==undefined){
     check(method==="PUT"&&/^v1\/qemu\/images\/[a-f0-9-]+\/parts\/\d+$/.test(path)&&body instanceof Blob&&/^[a-f0-9]{64}$/.test(partHash),"镜像分片无效。");
     headers["Content-Type"]="application/octet-stream";
     headers["X-Content-SHA256"]=partHash;
   }else if (body !== undefined) headers["Content-Type"] = "application/json";
   if (key) headers["Idempotency-Key"] = key;
   const signals = [lifetime.signal, signal || AbortSignal.timeout(30000)];
-  const response = await fetch(url, {method, headers, body:partHash?body:JSON.stringify(body), redirect:"error",
+  const response = await fetch(url, {method, headers, body:partHash||desktopFile||projectChunk?body:JSON.stringify(body), redirect:"error",
     credentials:"omit", cache:"no-store", referrerPolicy:"no-referrer", signal:AbortSignal.any(signals)});
   if(response.status===401 && currentUser && headers.Authorization==="Bearer "+token)disconnect("登录已失效，请重新登录。");
   if (response.ok && stream) return response;
@@ -857,12 +900,17 @@ function recentSandboxes(boxes, counts={}) {
 }
 
 let overviewPort="";
+function editResourcePolicy(){
+  return manageResources({request,button,form,panels,confirmAction,complete,openPanel,notice,installation:health.installation_id});
+}
 async function scheduledOverview() {
-  const [summary,nodes]=await Promise.all([request("v1/overview"),nodeStatus()]);
+  const [summary,nodes,catalog]=await Promise.all([request("v1/overview"),nodeStatus(),
+    health.resource_policy===1?request("v1/sandboxes/catalog").catch(()=>null):null]);
   const recent=summary.recent;
   const missing=(summary.unavailable||[]).map(id=>health.instances.find(i=>i.installation_id===id)).map(i=>i?memberLabel(i):"未知服务");
   const settings={button,form,openPanel,request,complete};
   function allocations() {
+    if(health.resource_policy===1&&access?.administrator)return editResourcePolicy();
     const cards=summary.pools.map((status,index)=>{
       const member=health.instances.find(i=>i.installation_id===status.installation_id);
       const title=member?memberLabel(member):"执行服务";
@@ -894,7 +942,7 @@ async function scheduledOverview() {
   details.append(element("summary","调度与运行环境详情"),runtimeTable());
   return [...(missing.length?[group("box in-progress",element("strong",missing.join("、")+" 暂时无法连接，列表和计数仅包含在线服务。"),button("重试",()=>refresh()))]:[]),
     ...(!health.shared_control?[recentSandboxes(recent.items,recent)]:[]),group("resources",capacity,host),
-    ...(nodes.enabled && summary.complete!==false?[launchRoom(nodes,summary.pools)]:[]),
+    ...(nodes.enabled && summary.complete!==false?[estimateCards(catalog,nodes)||launchRoom(nodes,summary.pools)]:[]),
     group("report-section",element("h2","启动与恢复耗时"),table(["类型","操作","样本","P50","P95"],timings.map(s=>[
       environmentLabel(s.profile),s.operation==="create"?"创建":"快照恢复",String(s.count),s.p50_ms+" ms",s.p95_ms+" ms"
     ]),"尚无已完成的启动样本。")),details];
@@ -1091,7 +1139,7 @@ function newDesktop() {
   }));
 }
 
-async function desktopAction(before, action) {
+async function desktopAction(before, action, tools=false) {
   const origin=panels.current();
   const id = uuid(before.workspace_id);
   const path = "v1/workspaces/" + id + "/desktop/" + before.generation;
@@ -1111,26 +1159,42 @@ async function desktopAction(before, action) {
     const reply = crypto.randomUUID();
     const back = typeof BroadcastChannel !== "undefined" ? new BroadcastChannel("goldenhoop-login-"+reply) : null;
     const session = lifetime.signal;
-    if (back) {
-      let busy=false;
-      back.onmessage=async ({data}) => {
-        if (data!=="reconnect" || busy || session.aborted) return;
-        busy=true;
-        try {
-          const fresh = await post(path+"/tickets");
-          session.throwIfAborted();
-          if (/^[0-9a-f]{64}$/.test(fresh.ticket) && fresh.ticket!==token) back.postMessage(fresh.ticket);
-        } catch (error) {
-          // A stale viewer belongs to this desktop, not the current console page.
-          if (!session.aborted) back.postMessage(error.status===409 || error.status===404 ? "inactive" : "retry");
-        }
-        finally {busy=false;}
-      };
-      const close=()=>back.close();
-      session.addEventListener("abort",close,{once:true});
-      setTimeout(close,20*60*1000);
+    if(back&&tools){
+      const {serveTools}=await import("./desktop_tools.js");
+      session.throwIfAborted();
+      serveTools(reply,request,uuid(binding.sandbox_id),session);
     }
-    link.href = new URL(path + "/viewer#ticket=" + ticket + (back?"&reply="+reply:""),root).href;
+    if (back) {
+      let busy=false,closed=false;
+      function close(){closed=true;back.close();session.removeEventListener("abort",close)}
+      back.onmessage=async ({data}) => {
+        if(data==="closed"){close();return}
+        const legacy=data==="reconnect";
+        if(!legacy&&(data?.action!=="reconnect"||!/^[0-9a-f-]{36}$/.test(data.key)))return;
+        if(busy||session.aborted||closed)return;
+        const respond=value=>{if(!session.aborted&&!closed)back.postMessage(legacy?value:{key:data.key,value})};
+        busy=true;
+        try{
+          const beforeRetry=await state(request,id);
+          session.throwIfAborted();
+          if(beforeRetry.phase!=="active"||beforeRetry.sandbox_id!==before.sandbox_id||beforeRetry.generation!==before.generation){
+            respond("inactive");return;
+          }
+          const next=await request("v1/workspaces/"+id+"/desktop");
+          session.throwIfAborted();
+          if(closed)return;
+          if(next.workspace_id!==id||next.transport!=="novnc"||next.sandbox_id!==before.sandbox_id||next.generation!==before.generation){
+            respond("inactive");return;
+          }
+          const fresh=await post(path+"/tickets");
+          respond(/^[0-9a-f]{64}$/.test(fresh.ticket)&&fresh.ticket!==token?fresh.ticket:"inactive");
+        }catch(error){
+          respond([401,403,404,410].includes(error.status)?"inactive":"retry");
+        }finally{busy=false}
+      };
+      session.addEventListener("abort",close,{once:true});
+    }
+    link.href = new URL(path + "/viewer#ticket=" + ticket + (back?"&reply="+reply+(tools?"&tools=1":""):""),root).href;
     link.target = "_blank";
     link.rel = "noopener noreferrer";
     link.onclick = () => setTimeout(() => panels.close(), 0);
@@ -1386,10 +1450,25 @@ async function snapshots() {
   const desktop=profile("local-firecracker")?.capabilities.includes("memory_snapshot");
   const hasRoots=profiles.some(p=>p.capabilities.includes("rootfs_snapshot"));
   if(health.shared_control){
-    const [items,targets]=await Promise.all([collection("v1/snapshots"),workbench.recovery()]);
+    const targets=await workbench.recovery();
+    let items;
+    if(health.workflow&&access?.personal){
+      const scoped=await Promise.all(targets.workspaces.map(async w=>{
+        try{return await collection("v1/snapshots?sandbox_id="+uuid(w.workspace_id))}
+        catch(e){if(e.status===403||e.status===404)return [];throw e}
+      }));
+      items=Array.from(new Map(scoped.flat().map(p=>[p.id,p])).values());
+    }else items=await collection("v1/snapshots");
+    if(workbench.context.flow?.filtered){
+      const ids=new Set(targets.rows.flatMap(r=>[r.box?.id,r.desktop?.workspace_id,r.binding?.desktop_workspace_id]).filter(Boolean));
+      items=items.filter(s=>ids.has(s.source_sandbox_id));
+    }
     const roots=hasRoots?targets.boxes.filter(b=>b.state==="running"&&capable(b,"rootfs_snapshot")):[];
-    return snapshotView(items,targets.workspaces,{button,openPanel,copyButton,request,desktopAction:targets.action,clone,
+    const core=await snapshotView(items,targets.workspaces,{button,openPanel,copyButton,request,desktopAction:targets.action,clone,
       branches,memoryCopies,removeSnapshot,capture,sources:{desktop,roots},rights:targets.rights});
+    if(!health.workflow)return core;
+    const {recoveryCenter}=await import("./recovery.js");
+    return recoveryCenter(workbench.context,targets,core,items);
   }
   const [items,workspaces,boxes]=await Promise.all([
     collection("v1/snapshots"),
@@ -1670,13 +1749,15 @@ function poolProfiles() {
   return profiles.filter(p => p.availability === "available" && p.capabilities.includes("warm_pool"));
 }
 
-function newPool(sources) {
+async function newPool(sources) {
+  const catalog=health.resource_policy===1?await request("v1/sandboxes/catalog"):null;
   const available = poolProfiles().filter(p=>!p.id.startsWith("kubernetes-qemu")||sources.disks?.some(d=>d.profile===p.id));
   check(available.length,"没有可预热的运行环境。");
   const runtime = runtimeSelect(available);
   const image = imagePicker(sources,{pool:true});
   const hint = element("small");
-  const count = Array.from({length:8},(_,i) => [String(i+1),(i+1)+" 个"]);
+  const limit=catalog?.environments.find(o=>o.name==="base")?.capacity?.limits?.warm_idle??8;
+  const count = Array.from({length:Math.max(1,limit)},(_,i) => [String(i+1),(i+1)+" 个"]);
   const idle = select("最多保留",count);
   const minimum = select("至少保留",count);
   const size=select("开发沙箱规格",[["1000","1 核 · 1 GiB"],["2000","2 核 · 2 GiB"],["250","0.25 核 · 384 MiB"]]);
@@ -1695,7 +1776,7 @@ function newPool(sources) {
     size.input.replaceChildren(...(vm?[["2 核 · 4 GiB","2000"],["4 核 · 8 GiB","4000"],["8 核 · 16 GiB","8000"]]:
       [["1 核 · 1 GiB","1000"],["2 核 · 2 GiB","2000"],["0.25 核 · 384 MiB","250"]]).map(([t,v])=>new Option(t,v)));
     size.label.hidden=size.input.disabled=desktop;
-    idle.input.value = desktop ? "1" : "2";
+    idle.input.value = desktop || limit<2 ? "1" : "2";
     minimum.input.value = "1";
     constrain();
     hint.textContent = desktop
@@ -1726,7 +1807,7 @@ function newPool(sources) {
     const encoded = JSON.stringify(spec);
     if (encoded !== lastBody) { lastBody = encoded; replay = key(); }
     const origin=panels.current();
-    const pool = await post("v1/sandbox-pools",spec,replay);
+    const pool = await post(spec.idle_replicas>8?"v1/workbench/sandbox-pools":"v1/sandbox-pools",spec,replay);
     session.throwIfAborted();
     await complete("已提交预热池 · " + short(pool.id),origin);
   }));
@@ -2013,6 +2094,8 @@ function settings() {
   const client=group("box",group("section-title",element("h2","MCP 客户端"),copyButton("复制配置",config)),
     element("p","客户端通过 GOLDENHOOP_API_TOKEN 登录。配置文件不含令牌。"),element("pre",config));
   const result=[group("settings-group",info,prefs)];
+  if(health.resource_policy===1&&access?.administrator)result.push(group("box",group("section-title",element("h2","资源策略"),
+    button("管理资源策略",editResourcePolicy)),element("p","系统按节点和存储余量计算可用资源。可为全局、用户或模板设置上限，并回收停用账号的资源。")));
   if (health.instances) {
     const technical=element("details","","workspace-history");
     technical.append(element("summary","执行服务详情"),table(["已接入服务","执行服务","运行环境","操作"],
@@ -2082,7 +2165,7 @@ async function sandboxes() {
 }
 
 const jobs=jobBoard({request,post,button,form,panels,complete,confirmAction,streamEvents,notice,refresh,createSandbox,key,variableFields,
-  capabilities:()=>access,shared:()=>health?.shared_control,targets:async()=>(await workbench.inventory()).rows,background:()=>operations});
+  capabilities:()=>access,shared:()=>health?.shared_control,feed:()=>health?.task_feed===1,inspectDisk:t=>workbench.inspectDisk(t),targets:async()=>(await workbench.inventory()).rows,background:()=>operations});
 const operations=operationCenter({button,openPanel,panels,notice,userMessage,confirmAction});
 function makeWorkbench(){
   return workspaceUI({
@@ -2106,7 +2189,10 @@ const views = {
   projects:()=>center().view(),files:()=>workbench.storage(),
   archives:()=>workbench.archives(),volumes:()=>workbench.volumes(),images:()=>workbench.images(),
   network:()=>workbench.network(),connections:()=>workbench.connections(),client:()=>workbench.preferences(),sandbox:()=>workbench.detail(),
-  jobs:jobs.view,
+  team:()=>workbench.context.flow.teamPage(),
+  "team-home":()=>workbench.context.flow.teamPage(true),
+  jobs:()=>health.workflow&&access?.personal?workbench.context.flow.tests():jobs.view(),
+  "test-runs":()=>workbench.context.flow.tests(),
   overview, sandboxes:()=>workbench.list(location.hash==="#workspaces"?"desktop":undefined),
   workspaces:desktops,
   snapshots, templates:()=>workbench.templates(), cluster, pools:warmPools,
@@ -2116,7 +2202,7 @@ let intervalSeconds = 0;
 let timer;
 function schedule() {
   clearTimeout(timer);
-  if (!token || !["#overview","#projects","#files","#jobs","#cluster","#workspaces","#sandboxes","#snapshots","#pools","#skill","#images","#archives",""].includes(location.hash)) return;
+  if (!token || !["#overview","#projects","#team-home","#files","#jobs","#test-runs","#cluster","#workspaces","#sandboxes","#snapshots","#pools","#skill","#images","#archives",""].includes(location.hash)) return;
   const busy=content.querySelector(".in-progress,[data-pending=true]");
   const live=content.querySelector("[data-live=true]");
   const delay=busy?3000:live?10000:intervalSeconds*1000;
@@ -2129,7 +2215,7 @@ function schedule() {
 
 function skipUpdate() {
   return document.hidden || dialog.open || document.querySelector(".confirmation[open]") ||
-    content.querySelector("button[aria-busy=true]") ||
+    content.querySelector("button[aria-busy=true],.gh-points[aria-busy=true],.gh-point-buttons .gh-danger") ||
     (content.contains(document.activeElement) && document.activeElement.matches("input,select,textarea"));
 }
 
@@ -2147,6 +2233,8 @@ async function refresh(quiet=false) {
   if (!quiet) {
     create.hidden = true;
     content.setAttribute("aria-busy","true");
+    // An old page may contain controls with the same names but another scope.
+    content.inert=true;
   }
   byId("notice").textContent="";
   try {
@@ -2181,9 +2269,28 @@ async function refresh(quiet=false) {
     const placement = health.instances ? "统一控制台" : profiles.some(p => p.placement === "kubernetes") ? "集群实例" :
       profile("local-firecracker")?.capabilities.includes("memory_snapshot") ? "桌面实例" : "当前实例";
     const partial=health.instances?.some(i=>i.online===false || i.worker_ready===false);
-    byId("identity").textContent = placement + " · " + location.host + " · " + (health.worker_ready ? (partial?"部分服务不可用":"已连接") : "等待执行服务");
+    const connection=health.worker_ready?(partial?"部分服务不可用":"已连接"):"等待执行服务";
+    const status=byId("identity");
+    status.title=placement+" · "+location.host+" · "+connection;
+    status.replaceChildren(element("strong",connection),element("span",location.host));
+    byId("shell").classList.toggle("degraded",!health.worker_ready||!!partial);
     byId("identity").classList.toggle("online", health.worker_ready && !partial);
-    const nodes = await views[name]();
+    if(health.workflow&&workbench?.context){
+      const ctx=workbench.context;
+      if(!ctx.flow){
+        const {projectFlow}=await import("./flow.js");
+        if(view!==activeView||ctx.login.aborted)return;
+        ctx.flow=projectFlow(ctx);
+      }
+      await ctx.flow.sync(name);
+    }else byId("projectScope").hidden=true;
+    if(view!==activeView)return;
+    const flow=workbench?.context?.flow;
+    // A platform project is visible to the administrator before joining.
+    // Never fetch member-only records or default a write to personal space.
+    if(flow?.inspecting)create.hidden=true;
+    const nodes = flow?.inspecting&&["team-home","templates","files","jobs","test-runs","snapshots","archives"].includes(name)
+      ? await flow.teams.inspect(name) : await views[name]();
     if (view === activeView && !(quiet && skipUpdate())) {
       const open=quiet?[...content.querySelectorAll("details")].map(d=>d.open):[];
       content.replaceChildren(...nodes);
@@ -2199,6 +2306,7 @@ async function refresh(quiet=false) {
     }
   } finally {
     if (view === activeView) {
+      content.inert=false;
       content.removeAttribute("aria-busy");
       schedule();
     }
@@ -2222,7 +2330,7 @@ function accountContext(){
     }
   };
 }
-async function enterConsole(login){
+async function enterConsole(login,resuming=false){
   const scope=lifetime.signal;
   token=login.session;
   currentUser=login.user;
@@ -2237,11 +2345,14 @@ async function enterConsole(login){
     access=capabilities?.installation_id===identity.installation_id?capabilities:null;
     if(currentUser){
       check(access&&!access.administrator,"账号权限校验失败，请重新登录。");
+      if(!resuming)accountModule.remember(login.resume);
       access.personal=true;
-      if(!["sandboxes","sandbox","templates","files","archives","client",""].includes(location.hash.slice(1).split("/")[0])){
+      if(!["sandboxes","sandbox","templates","files","archives","client","",...(health.workflow?["snapshots","jobs","test-runs","team","team-home"]:[])].includes(location.hash.slice(1).split("/")[0])){
         history.replaceState(null,"","#sandboxes");
       }
-      sessionEnd=setTimeout(()=>disconnect("本次登录已到期，请重新登录。"),Math.max(1,Date.parse(login.expires_at)-Date.now()));
+      const remaining=Date.parse(login.expires_at)-Date.now();
+      check(remaining>0,"本次登录已到期，请重新登录。");
+      sessionEnd=setTimeout(()=>disconnect("本次登录已到期，请重新登录。"),Math.min(remaining,2147483647));
     }
     const who=byId("userIdentity");who.hidden=!currentUser;
     if(currentUser){
@@ -2253,14 +2364,17 @@ async function enterConsole(login){
     byId("shell").hidden=false;byId("login").hidden=true;
     await refresh();
   }catch(error){
-    if(!scope.aborted)disconnect();
+    if(!scope.aborted)disconnect("",resuming&&![401,403].includes(error.status));
     throw error;
   }
 }
 
-function disconnect(hint="") {
+function disconnect(hint="",preserve=false) {
   clearTimeout(sessionEnd);
-  if(currentUser&&token)accountModule.authRequest("logout",{},token,true).catch(()=>{});
+  if(!preserve&&currentUser){
+    accountModule.remember();
+    if(token)accountModule.authRequest("logout",{},token,true).catch(()=>{});
+  }
   currentUser=null;
   byId("userIdentity").replaceChildren();byId("userIdentity").hidden=true;
   byId("userIdentity").onclick=null;
@@ -2303,13 +2417,13 @@ byId("authenticate").onsubmit = async event => {
   byId("secret").value = "";
   try {
     await enterConsole({session:accessToken});
+    accountModule?.remember();
   } catch (error) {
     if(accountSignIn)byId("useToken").click();
     byId("loginError").textContent = error.status===401?"令牌不匹配，请核对当前登录入口和令牌。":userMessage(error);
   } finally { submit.disabled = false;submit.removeAttribute("aria-busy");submit.textContent="连接控制台"; }
 };
 byId("endpoint").textContent = root.href;
-byId("authenticate").querySelector("button").disabled = false;
 const other = pairedInstance(true) || pairedInstance(false);
 if (gateway.length) {
   const current = gateway.find(i => i.active);
@@ -2327,12 +2441,25 @@ if(accountsAvailable){
   try{
     accountModule=await import("./accounts.js");
     const options=await accountModule.authRequest("options");
-    if(options.email_login)accountSignIn=accountModule.signIn(options,loginProof,enterConsole);
+    if(options.email_login){
+      let message="";
+      if(!loginProof){
+        byId("authenticate").hidden=true;
+        byId("loginStatus").textContent="正在检查登录状态…";
+        try{
+          const saved=await accountModule.restore();
+          if(saved)await enterConsole(saved,true);
+        }catch(err){message=err.message}
+      }
+      accountSignIn=accountModule.signIn(options,loginProof,enterConsole);
+      if(message)byId("loginStatus").textContent=message;
+    }
   }catch{
     byId("loginStatus").textContent="邮箱登录暂不可用，仍可使用访问令牌。";
   }
 }
 loginProof=null;
+byId("authenticate").querySelector("button").disabled=false;
 byId("account").onclick=()=>workbench?.account();
 byId("logout").onclick = ()=>{disconnect();history.replaceState(null,"",location.pathname)};
 byId("refresh").onclick = event => perform(event.currentTarget,async ()=>{
@@ -2344,4 +2471,7 @@ window.addEventListener("hashchange", async () => {
   if(workbench&&!await workbench.approveNavigation(route))return;
   if(route===location.hash.slice(1))await refresh();
 });
-window.addEventListener("pagehide",()=>disconnect());
+// A reload or back/forward cache transition is not a logout. Tear down
+// viewers, polling and in-memory state and revalidate before displaying it.
+window.addEventListener("pagehide",()=>disconnect("",true));
+window.addEventListener("pageshow",event=>{if(event.persisted)location.reload()});

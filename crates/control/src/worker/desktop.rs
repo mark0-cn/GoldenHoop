@@ -55,7 +55,11 @@ impl DesktopStreams {
                 .is_none_or(|closed| closed.elapsed() >= window)
     }
 
+    #[cfg(test)]
     fn reserve(&self, id: Uuid) -> Result<Lease, ApiError> {
+        self.reserve_local(id, false)
+    }
+    fn reserve_local(&self, id: Uuid, shared: bool) -> Result<Lease, ApiError> {
         let mut active = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(group) = active.get(&id) {
             if group.iter().any(|signal| *signal.borrow()) {
@@ -64,14 +68,14 @@ impl DesktopStreams {
                     "desktop streams are draining",
                 ));
             }
-            if group.len() >= 4 {
+            if !shared && group.len() >= 4 {
                 return Err(ApiError::new(
                     ErrorCode::QuotaExceeded,
                     "desktop viewer limit reached",
                 ));
             }
         }
-        if active.values().map(Vec::len).sum::<usize>() >= 16 {
+        if !shared && active.values().map(Vec::len).sum::<usize>() >= 16 {
             return Err(ApiError::new(
                 ErrorCode::QuotaExceeded,
                 "worker desktop connection limit reached",
@@ -234,7 +238,7 @@ pub(super) async fn enroll(
             },
         )
         .await?;
-    let _lease = worker.desktop_streams.reserve(id)?;
+    let _lease = worker.desktop_streams.reserve_local(id, true)?;
     let guest = verified_guest(&worker, handle).await?;
     if !owned(&worker).await {
         return Err(
@@ -300,16 +304,25 @@ pub(super) async fn connect(
                 "desktop has no matching runtime handle",
             )
         })?;
-    let mut lease = worker.desktop_streams.reserve(sandbox)?;
+    let shared = worker.store.budget().await?.document.revision > 0;
+    let mut lease = worker.desktop_streams.reserve_local(sandbox, shared)?;
     let guest = verified_guest(&worker, &handle).await?;
     if !current(&worker, expected, &handle).await {
         return Err(ApiError::new(ErrorCode::Conflict, "desktop changed during admission").into());
     }
+    let reservation = worker.store.reserve_viewer(sandbox).await?;
     Ok(bounded(ws).protocols([PRIVATE_PROTOCOL]).on_upgrade(move |mut socket| async move {
         // The selected future must drop both transports before the receiver confirms drain.
         let end = tokio::select! {
             biased;
             _ = lease.cancel.changed() => RelayEnd::session(Reason::SnapshotDrain),
+            _ = async {
+                let Some(ticket)=reservation else{return std::future::pending::<()>().await};
+                loop {
+                    tokio::time::sleep(Duration::from_secs(15)).await;
+                    if !matches!(tokio::time::timeout(Duration::from_secs(15),worker.store.renew_viewer(ticket)).await,Ok(Ok(()))) {break;}
+                }
+            } => RelayEnd::session(Reason::AuthorizationRejected),
             end = async {
                 if !current(&worker, expected, &handle).await {
                     return RelayEnd::session(Reason::AuthorizationRejected);
@@ -321,6 +334,7 @@ pub(super) async fn connect(
             } => end,
         };
         drop(lease);
+        if let Some(ticket)=reservation{let _=worker.store.release_viewer(ticket).await;}
         end.record(Hop::WorkerGuest, expected);
     }))
 }

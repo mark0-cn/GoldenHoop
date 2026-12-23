@@ -363,13 +363,60 @@ def units(dest, image, i=None, both=None, commands_only=False, scheduled=False, 
     return {API:api, manager:service, WORKER:worker}
 
 
-def config(dest, manifest, i, commands_only=False):
+def capacity_inputs():
+    # Pin the measured envelope with the original installation. Dynamic
+    # admission continues using the current available node resources.
+    mib = 1024 ** 2
+    mem = dict(line.split(":", 1) for line in Path("/proc/meminfo").read_text().splitlines())
+    ram = min(int(mem[k].split()[0]) // 1024 for k in ("MemTotal", "MemAvailable"))
+    cpu = len(os.sched_getaffinity(0)) * 1000
+    boundary = Path("/sys/fs/cgroup")
+    for row in Path("/proc/self/cgroup").read_text().splitlines():
+        if not row.startswith("0::/"):
+            continue
+        directory = (boundary / row[4:]).resolve()
+        need(directory == boundary or boundary in directory.parents, "unknown cgroup owner")
+        while directory == boundary or boundary in directory.parents:
+            if (directory/"cpu.max").exists():
+                quota,period = (directory/"cpu.max").read_text().split()
+                if quota != "max":
+                    cpu = min(cpu, int(quota) * 1000 // int(period))
+            if (directory/"memory.max").exists():
+                limit = (directory/"memory.max").read_text().strip()
+                if limit != "max":
+                    ram = min(ram, int(limit) // mib)
+            directory = directory.parent
+    path = NATIVE
+    while not path.exists():
+        path = path.parent
+    return dict(cpu_millis=cpu, memory_mib=ram, free_mib=shutil.disk_usage(path).free//mib)
+
+
+def native_policy(dest, manifest, inputs, commands_only):
+    planner = dest/"bin/goldenhoop-firecracker"
+    trusted_parent(planner)
+    need(stat.S_IMODE(safe_regular(planner).st_mode) == payload_mode("bin/goldenhoop-firecracker")
+         and sha(planner) == manifest["files"]["bin/goldenhoop-firecracker"]["sha256"],
+         "unverified native capacity planner")
+    need(set(inputs) == {"cpu_millis","memory_mib","free_mib"} and
+         all(type(v) is int and v > 0 for v in inputs.values()), "invalid native capacity inputs")
+    disk = (manifest["files"]["boot/rootfs.ext4"]["size"] + 2**20-1)//2**20
+    return json.loads(command(planner,"plan-capacity","--cpu-millis",inputs["cpu_millis"],
+        "--memory-mib",inputs["memory_mib"],"--free-mib",inputs["free_mib"],"--rootfs-mib",disk,
+        *(["--commands-only"] if commands_only else [])))
+
+
+def config(dest, manifest, i, commands_only=False, inputs=None):
     def entry(name):
         return {"path":str(dest/name), **manifest["files"][name]}
     disk = manifest["files"]["boot/rootfs.ext4"]["sha256"]
     policy = json.loads((dest/"config/policy.json").read_bytes())
-    if commands_only:
-        # A default SDK/CLI create requests 1 GiB and 30 minutes. Desktop sessions
+    if policy == {"strategy":"automatic","version":1}:
+        need(inputs is not None, "missing original native capacity observation")
+        policy = native_policy(dest, manifest, inputs, commands_only)
+    elif commands_only:
+        # Older signed bundles used a fixed native envelope. Keep the original
+        # limit when validating an existing owner. Desktop sessions
         # keep their independently exercised 512 MiB, 20-minute desktop contract.
         policy["max_resources"]["memory_bytes"] = 1024**3
         policy["max_ttl_seconds"] = 1800
@@ -456,6 +503,12 @@ def install(src, check, both, commands_only=False, placement=None, control_insta
         desired["placement_sha256"] = hashlib.sha256(document(scheduler)).hexdigest()
     fresh = not exists(ETC / MARKER)
     if fresh:
+        desired["capacity_inputs"] = capacity_inputs()
+    else:
+        original = marked()
+        if "capacity_inputs" in original:
+            desired["capacity_inputs"] = original["capacity_inputs"]
+    if fresh:
         free_instance(node_only)
         for root in (Path("/opt"), Path("/var/lib")):
             need(shutil.disk_usage(root).free >= (3 if root == Path("/opt") else 12)*1024**3,
@@ -505,7 +558,7 @@ def install(src, check, both, commands_only=False, placement=None, control_insta
              and unit_property(u, "ActiveState") == "inactive"
              and not exists(UNITS/u), "foreign supervisor instance")
     put(ETC/"installation-id", (i+"\n").encode(), 0o600)
-    put(ETC/"firecracker.json", document(config(dest, manifest, i, commands_only)), 0o600)
+    put(ETC/"firecracker.json", document(config(dest, manifest, i, commands_only, desired.get('capacity_inputs'))), 0o600)
     if placement:
         scheduler["scope"]["installation"] = i
         put(ETC/"kubernetes.json", document(scheduler), 0o600)
@@ -531,7 +584,7 @@ def check_installed():
     need(sha(pin) == r["manifest"], "installed manifest differs from its initial receipt")
     m = metadata(dest)
     i = identity((ETC/"installation-id").read_text().strip())
-    cfg = config(dest, m, i, r["commands_only"])
+    cfg = config(dest, m, i, r["commands_only"],r.get('capacity_inputs'))
     conf_file = ETC/"firecracker.json"
     need(stat.S_IMODE(safe_regular(conf_file).st_mode) == 0o600 and conf_file.read_bytes() == document(cfg),
          "Firecracker config differs from this installation")
@@ -742,7 +795,7 @@ def uninstall():
     manifest = metadata(dest)
     need(sha(dest/MANIFEST) == receipt["manifest"], "installed manifest changed")
     i = identity((ETC/"installation-id").read_text().strip())
-    cfg = config(dest,manifest,i,receipt["commands_only"])
+    cfg = config(dest,manifest,i,receipt["commands_only"],receipt.get("capacity_inputs"))
     image = cfg["image"]
     stored = ETC/"firecracker.json"
     need(stat.S_IMODE(safe_regular(stored).st_mode)==0o600 and stored.read_bytes()==document(cfg),

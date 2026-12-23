@@ -1,0 +1,52 @@
+/* Shared by both noVNC surfaces, including the fullscreen workbench. */
+.gh-tools,.gh-notice,.gh-point-head,.gh-point-buttons{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.gh-tools input[hidden],.gh-notice[hidden],.gh-notice [hidden],.gh-tools button[hidden],.gh-points [hidden]{display:none!important}
+.gh-notice{box-sizing:border-box;background:#edf6f4;color:#153e38;padding:9px 12px;line-height:1.55;font:14px/1.55 system-ui,sans-serif}
+.gh-notice>span{flex:1 1 180px;overflow-wrap:anywhere}
+.gh-notice button{min-height:30px;font-size:13px;border:1px solid #aec3bd;background:#fff;color:#153e38;border-radius:6px;padding:4px 10px}
+.gh-notice progress{width:64px;height:9px;accent-color:#047564}
+.gh-notice[data-state=error],.gh-point-status[data-state=error]{color:#902822;background:#fff2ef}
+.gh-notice[data-state=ok],.gh-point-status[data-state=ok]{color:#15634d;background:#e8f8f1}
+.gh-dropping{position:relative;outline:3px solid #48c4af;outline-offset:-3px}
+.gh-dropping:after{content:"松开以上传到 Windows 桌面";position:absolute;inset:6px;display:grid;place-items:center;pointer-events:none;border:2px dashed #7cede1;border-radius:8px;background:#073326d9;color:#fff;font:600 18px system-ui,sans-serif;text-align:center}
+dialog.gh-points{box-sizing:border-box;margin:auto;width:min(560px,calc(100vw - 28px));max-height:88dvh;overflow:auto;border:1px solid #d7e2e0;border-radius:15px;padding:22px;color:#17312f;background:white;box-shadow:0 14px 54px #14201e33;font:14px/1.6 system-ui,sans-serif}
+.gh-points::backdrop{background:#112a286b}
+.gh-point-head,.gh-point-buttons{justify-content:space-between}
+.gh-points :is(h2,h3,p){margin:0}
+.gh-points h2{font-size:20px;font-weight:650}
+.gh-points h3{font-size:15px;font-weight:600}
+.gh-points .gh-help,.gh-points .gh-empty,.gh-points small{color:#506565}
+.gh-points .gh-help{margin-block:10px 18px}
+.gh-points .gh-empty{padding:24px 0 12px;text-align:center}
+.gh-points :is(button,input){margin:0;padding:7px 12px;min-height:36px;border:1px solid #cddad6;border-radius:8px;background:white;color:#143a33;font:inherit;box-sizing:border-box;box-shadow:none}
+.gh-points button:enabled:hover,.gh-notice button:enabled:hover{background:#eff6f4;cursor:pointer}
+.gh-points button:disabled{cursor:default;opacity:.58}
+.gh-points button.gh-strong{background:#086554;border-color:#086554;color:white}
+.gh-points button.gh-strong:enabled:hover{background:#064e42}
+.gh-points button.gh-danger{background:#ab3024;border-color:#ab3024;color:white}
+.gh-points button.gh-danger:enabled:hover{background:#8b201a}
+.gh-points :focus-visible,.gh-tools :focus-visible,.gh-notice :focus-visible{outline:3px solid #318dca;outline-offset:2px}
+.gh-points .gh-point-form{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 10px;margin:0 0 22px}
+.gh-point-form label,.gh-point-form small{display:block;grid-column:1/-1;font:inherit}
+.gh-point-form input{min-width:0;width:100%}
+.gh-point-form small,.gh-point small{display:block;font-size:13px}
+.gh-point-status:not(:empty){padding:8px 11px;border-radius:8px;margin-bottom:14px;background:#eef5f5;overflow-wrap:anywhere}
+.gh-point-list{margin-top:10px}
+.gh-point{display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px;padding-block:14px;border-top:1px solid #dbe6e3;overflow-wrap:anywhere}
+.gh-point>div:first-child{flex:1 1 200px;min-width:0}
+.gh-point-buttons{justify-content:flex-end}
+.gh-point-buttons>span{width:100%;color:#8b201a}
+.gh-recovery{display:grid;gap:14px;min-width:0}
+.gh-recovery .gh-kind{padding:16px 18px;border-radius:12px;background:var(--panel,#fff);border:1px solid var(--border,#d7e3df);min-width:0}
+.gh-recovery details>summary{cursor:pointer;overflow-wrap:anywhere;line-height:1.7}
+.gh-recovery details>summary small{display:block;color:#506565}
+.gh-recovery details+details{margin-top:12px;padding-top:12px;border-top:1px solid #dbe5e1}
+.gh-recovery .gh-points{padding-top:14px;font-size:14px}
+.gh-recovery .gh-points h3{font-size:15px;margin:0}
+.gh-recovery .gh-points .gh-point-form{display:grid;grid-template-columns:minmax(0,1fr) auto}
+.gh-recovery .gh-kind h2{margin-block:0 6px}
+.gh-recovery .gh-kind p{font-size:14px;color:#4a6460;margin-block:6px 14px}
+.gh-recovery .gh-count{font-weight:600;color:#065d4b}
+.gh-recovery .gh-names{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.gh-recovery .gh-names button{max-width:100%;overflow-wrap:anywhere;white-space:normal}
+@media(max-width:520px){dialog.gh-points{padding:16px}.gh-points .gh-point{align-items:flex-start;flex-direction:column}.gh-point>div:first-child{flex-basis:auto}}

@@ -260,8 +260,10 @@ impl Unified {
                 approved.insert("base".into(), image.clone());
             }
             let spec = launch(env, &approved, options, profile)?;
-            if resource == "sandbox-pools" && !(1..=8).contains(&replicas)
-                || resource == "sandbox-batches" && !(1..=16).contains(&replicas)
+            if resource == "sandbox-pools"
+                && !(1..=goldenhoop_protocol::MAX_WORKBENCH_IDLE).contains(&replicas)
+                || resource == "sandbox-batches"
+                    && !(1..=goldenhoop_protocol::MAX_WORKBENCH_BATCH).contains(&replicas)
             {
                 return Err(INVALID);
             }
@@ -281,17 +283,27 @@ impl Unified {
         );
         let (path, body) = match resource {
             "sandboxes" => ("/v1/sandboxes", json!(spec)),
-            "sandbox-batches" if (1..=16).contains(&replicas) => (
-                "/v1/sandbox-batches",
-                json!({"template":spec,"replicas":replicas}),
-            ),
-            "sandbox-pools" if (1..=8).contains(&replicas) => (
-                "/v1/sandbox-pools",
-                json!({"template":spec,"idle_replicas":replicas,"min_remaining_seconds":120}),
-            ),
+            "sandbox-batches"
+                if (1..=goldenhoop_protocol::MAX_WORKBENCH_BATCH).contains(&replicas) =>
+            {
+                (
+                    "/v1/sandbox-batches",
+                    json!({"template":spec,"replicas":replicas}),
+                )
+            }
+            "sandbox-pools"
+                if (1..=goldenhoop_protocol::MAX_WORKBENCH_IDLE).contains(&replicas) =>
+            {
+                (
+                    "/v1/sandbox-pools",
+                    json!({"template":spec,"idle_replicas":replicas,"min_remaining_seconds":120}),
+                )
+            }
             _ => return Err(INVALID),
         };
         head.uri = Uri::from_static(path);
+        head.extensions
+            .insert(goldenhoop_control::api::WorkbenchAdmission);
         head.headers.remove(header::CONTENT_LENGTH);
         head.headers.insert(
             header::CONTENT_TYPE,

@@ -64,21 +64,6 @@ async fn read(tx: &mut Tx<'_>, id: Uuid) -> Result<Record, ApiError> {
     decode(&raw.ok_or_else(|| not_found("job"))?)
 }
 
-async fn capacity(tx: &mut Tx<'_>) -> Result<(), ApiError> {
-    let n: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM meta WHERE key>='job-live.' AND key<'job-live/'")
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(db)?;
-    if n >= 256 {
-        return Err(ApiError::new(
-            ErrorCode::QuotaExceeded,
-            "too many active jobs",
-        ));
-    }
-    Ok(())
-}
-
 async fn save(tx: &mut Tx<'_>, record: &mut Record, now: DateTime<Utc>) -> Result<(), ApiError> {
     let job = &mut record.job;
     job.updated_at = now;
@@ -159,7 +144,12 @@ impl Store {
         {
             return Ok(read(&mut tx, existing).await?.job);
         }
-        capacity(&mut tx).await?;
+        crate::capacity::check_retained(
+            &mut tx,
+            sandbox,
+            goldenhoop_protocol::capacity::Metric::Jobs,
+        )
+        .await?;
         isolated::require_work(&mut tx, sandbox, Capability::Commands).await?;
         let now = Utc::now();
         let start = spec.start_at.unwrap_or(now).max(now);
@@ -219,6 +209,44 @@ impl Store {
         save(&mut tx, &mut record, now).await?;
         tx.commit().await.map_err(db)?;
         Ok(record.job)
+    }
+
+    /// Read visible task summaries in creation order. Scope filtering occurs
+    /// before pagination. Only the public job is returned, never the command.
+    pub async fn task_commands(
+        &self,
+        allowed: &KeyResources,
+        before: (i64, &str),
+        limit: u32,
+    ) -> Result<Vec<(i64, Job)>, ApiError> {
+        if !(1..=101).contains(&limit) {
+            return Err(invalid("Invalid workbench task page"));
+        }
+        let pool = self.development_catalog()?;
+        let ids = match allowed {
+            KeyResources::All => None,
+            KeyResources::Sandboxes(s) if s.is_empty() => return Ok(Vec::new()),
+            KeyResources::Sandboxes(s) => Some(encode(s)?),
+        };
+        let rows:Vec<(i64,String)>=sqlx::query_as(
+           "WITH listed AS MATERIALIZED (SELECT value::jsonb->'job' AS job FROM meta
+             WHERE key>='job-v1.' AND key<'job-v1/'),
+            visible AS (SELECT job,CAST(extract(epoch FROM (job->>'created_at')::timestamptz)*1000000 AS BIGINT) AS created
+             FROM listed WHERE $1::text IS NULL OR job->>'sandbox_id' IN
+                 (SELECT jsonb_array_elements_text($1::text::jsonb)))
+            SELECT created,job::text FROM visible
+            WHERE (created,((job->>'id')||'.command') COLLATE \"C\") < ($2,$3)
+            ORDER BY created DESC, ((job->>'id')||'.command') COLLATE \"C\" DESC LIMIT $4")
+            .bind(ids).bind(before.0).bind(before.1).bind(i64::from(limit)).fetch_all(&pool).await.map_err(db)?;
+        rows.into_iter()
+            .map(|(time, row)| {
+                let job: Job = decode(&row)?;
+                if !allowed.permits(job.sandbox_id) {
+                    return Err(internal());
+                }
+                Ok((time, job))
+            })
+            .collect()
     }
 
     /// A scoped listing never includes another sandbox or the command arguments.
@@ -331,7 +359,12 @@ impl Store {
                 if matches!(j.phase, JobPhase::Cancelled | JobPhase::Failed)
                     && j.attempts.len() < 256 =>
             {
-                capacity(&mut tx).await?;
+                crate::capacity::check_retained(
+                    &mut tx,
+                    sandbox,
+                    goldenhoop_protocol::capacity::Metric::Jobs,
+                )
+                .await?;
                 isolated::require_work(&mut tx, sandbox, Capability::Commands).await?;
                 j.phase = if j.approval {
                     JobPhase::AwaitingApproval
@@ -350,7 +383,7 @@ impl Store {
 
     /// Monitor only active entries. Aggregate all principals and never export job names.
     pub async fn job_metrics(&self, now: DateTime<Utc>) -> Result<[i64; 4], ApiError> {
-        let rows:Vec<String>=sqlx::query_scalar("SELECT r.value FROM meta i JOIN meta r ON r.key='job-v1.' || substr(i.key,10) WHERE i.key>='job-live.' AND i.key<'job-live/' LIMIT 256")
+        let rows:Vec<String>=sqlx::query_scalar("SELECT r.value FROM meta i JOIN meta r ON r.key='job-v1.' || substr(i.key,10) WHERE i.key>='job-live.' AND i.key<'job-live/'")
             .fetch_all(&self.pool).await.map_err(db)?;
         let mut totals = [0i64; 4];
         for row in rows {
@@ -683,7 +716,7 @@ impl Store {
     pub async fn sandbox_timeline(&self, id: Uuid) -> Result<SandboxTimeline, ApiError> {
         self.require_public_sandbox(id).await?;
         self.sandbox(id).await?;
-        let rows:Vec<String>=sqlx::query_scalar("SELECT e.payload FROM executions e WHERE e.sandbox_id=$1 AND NOT EXISTS (SELECT 1 FROM sandbox_startups t WHERE t.execution_id=e.id) ORDER BY e.id LIMIT 256")
+        let rows:Vec<String>=sqlx::query_scalar("SELECT e.payload FROM executions e WHERE e.sandbox_id=$1 AND NOT EXISTS (SELECT 1 FROM sandbox_startups t WHERE t.execution_id=e.id) ORDER BY json_extract(e.payload,'$.created_at') DESC,e.id DESC LIMIT 256")
            .bind(id.to_string()).fetch_all(&self.pool).await.map_err(db)?;
         let mut executions = Vec::new();
         for raw in rows {

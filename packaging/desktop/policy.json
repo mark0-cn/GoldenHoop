@@ -1,6 +1,4 @@
 {
-  "capacity": { "cpu_millis": 2000, "memory_bytes": 3221225472, "max_vms": 2 },
-  "checkpoints": { "max_bytes": 11811160064, "max_checkpoints": 2 },
-  "max_resources": { "cpu_millis": 2000, "memory_bytes": 536870912, "pids": 256 },
-  "max_ttl_seconds": 1200
+  "strategy": "automatic",
+  "version": 1
 }

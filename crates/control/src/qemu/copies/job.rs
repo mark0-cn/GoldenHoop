@@ -6,6 +6,11 @@ use pod::POD;
 
 impl Registry {
     pub(super) fn dispatch(&self, id: Uuid) {
+        // Shared deployments only submit durable work. The registered
+        // Kubernetes worker owns all cluster mutations for offline copies.
+        if self.copies.authority.get().is_some() {
+            return;
+        }
         let registry = self.clone();
         tokio::spawn(async move {
             let Ok(_running) = lock(&registry.copy_path(id).with_extension("lock")) else {
@@ -17,6 +22,9 @@ impl Registry {
                     Ok(true) => tokio::time::sleep(Duration::from_secs(3)).await,
                     Err(e) => {
                         eprintln!("Offline disk {id} pending reconciliation ({:?})", e.code);
+                        if registry.failed_attempt(id, &e).unwrap_or(false) {
+                            return;
+                        }
                         tokio::time::sleep(Duration::from_secs(15)).await;
                     }
                 }
@@ -24,11 +32,50 @@ impl Registry {
         });
     }
 
-    async fn reconcile_copy(&self, id: Uuid) -> Result<bool> {
+    // Admission can precede execution by minutes or a restart. Re-check the
+    // actual owner and the pinned version before any write to the cluster.
+    async fn permitted_copy(&self, j: &Job) -> Result<bool> {
+        let image = self.selected(&environment(j.view.image), true)?;
+        if j.actor == self.cluster.config.installation && j.view.space.is_none() {
+            return Ok(true);
+        }
+        let Some(db) = self.copies.authority.get() else {
+            return Ok(false);
+        };
+        if !image.admin_only {
+            return Ok(false);
+        }
+        let sha = image.sha256.as_deref().ok_or_else(missing)?;
+        db.copy_allowed(
+            j.view.project,
+            j.view.space,
+            j.view.image,
+            sha,
+            j.actor,
+            j.view.action == CopyAction::SaveVersion,
+        )
+        .await
+    }
+    pub(super) async fn reconcile_copy(&self, id: Uuid) -> Result<bool> {
         let mut job = self.job(id)?;
         let c = &self.cluster;
         match job.view.phase {
-            Step::Queued | Step::Copying => {
+            Step::Queued => {
+                if Utc::now() - job.view.created_at > chrono::Duration::minutes(125) {
+                    job.view.phase = Step::Failed;
+                    job.view.completed_at = Some(Utc::now());
+                    job.view.detail = Some("Disk queue timed out before allocation".into());
+                    self.commit_job(&job)?;
+                } else if !self.permitted_copy(&job).await? {
+                    job.view.phase = Step::Failed;
+                    job.view.completed_at = Some(Utc::now());
+                    job.view.detail = Some("Disk access revoked before allocation".into());
+                    self.commit_job(&job)?;
+                } else {
+                    self.start_if_available(&mut job)?;
+                }
+            }
+            Step::Allocating | Step::Copying => {
                 if let Err(error) = self.advance(&mut job).await {
                     job.view.phase = Step::Cleaning;
                     job.view.detail = Some(error.message);
@@ -44,6 +91,7 @@ impl Registry {
                 job.view.completed_at = Some(Utc::now());
                 self.commit_job(&job)?;
             }
+            Step::Cancelling => self.finish_cancel(&mut job).await?,
             Step::Cleaning | Step::Deleting => {
                 let deleting = job.view.phase == Step::Deleting;
                 if !deleting {
@@ -63,12 +111,16 @@ impl Registry {
                 } else {
                     Step::Failed
                 };
-                job.view.completed_at = Some(Utc::now());
+                if deleting {
+                    job.view.deleted_at = Some(Utc::now())
+                } else {
+                    job.view.completed_at = Some(Utc::now())
+                }
                 self.commit_job(&job)?;
             }
             _ => return Ok(false),
         }
-        Ok(job.view.active())
+        Ok(job.view.active() && job.view.phase != Step::Attention)
     }
     fn valid_claim(&self, claim: &Value, expected: Uuid) -> Result<()> {
         if uid(claim)? != expected
@@ -96,13 +148,21 @@ impl Registry {
         if c.config.copy_image.as_ref() != Some(&j.helper) || !pinned(&j.helper) {
             return Err(conflict("The approved disk helper changed during the copy"));
         }
-        if Utc::now() - j.view.created_at > chrono::Duration::minutes(125) {
+        if Utc::now() - j.view.started_at.unwrap_or(j.view.created_at)
+            > chrono::Duration::minutes(125)
+        {
             return Err(unavailable(
                 "Disk copy timed out. The original is unchanged",
             ));
         }
         c.namespace().await?;
-        if j.view.phase == Step::Queued {
+        if j.view.phase == Step::Allocating {
+            if !self.permitted_copy(j).await? {
+                return Err(ApiError::new(
+                    ErrorCode::Forbidden,
+                    "Disk access was revoked",
+                ));
+            }
             let source = c.get(PVC, &j.source_name).await?.ok_or_else(missing)?;
             self.valid_claim(&source, j.source_uid)?;
             // The workbench/driver fence holds even if the API restarts. Also
@@ -168,6 +228,12 @@ impl Registry {
             .await?
             .ok_or_else(|| conflict("Copy Pod disappeared before confirmation"))?;
         j.verify_pod(c, &p)?;
+        if j.view.node.is_none()
+            && let Some(name) = p["spec"]["nodeName"].as_str()
+        {
+            j.view.node = Some(name.to_owned());
+            self.commit_job(j)?;
+        }
         match p["status"]["phase"].as_str() {
             Some("Succeeded") => {
                 j.receipt(&p)?;
@@ -231,12 +297,17 @@ impl Registry {
                 let _version = self.guard(id)?;
                 if self.path(id).try_exists().map_err(io)? {
                     let existing = self.record(id)?;
-                    if existing.pv_uid != pvc || existing.image.sha256.as_deref() != Some(sha) {
+                    if existing.pv_uid != pvc
+                        || existing.image.sha256.as_deref() != Some(sha)
+                        || v.image_version.is_some()
+                            && existing.image.image_version != v.image_version
+                    {
                         return Err(conflict("A different version already exists"));
                     }
                     return Ok(());
                 }
-                let mut spec = self.record(v.image)?.image.spec;
+                let source = self.record(v.image)?;
+                let mut spec = source.image.spec;
                 spec.name = v.name.clone();
                 spec.bytes = v.bytes;
                 spec.format = Format::Raw;
@@ -244,6 +315,7 @@ impl Registry {
                 spec.validate(self.max_disk_size())?;
                 let image = Image {
                     id,
+                    image_version: v.image_version.clone(),
                     spec,
                     phase: Phase::Review,
                     admin_only: true,
@@ -255,6 +327,9 @@ impl Registry {
                 };
                 self.write(&Record {
                     image,
+                    boot_defaults: source.boot_defaults,
+                    // A newly saved disk may contain unreviewed software.
+                    network_default: None,
                     pv_uid: pvc,
                     trial_uid: None,
                     dv_uid: None,

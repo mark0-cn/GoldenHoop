@@ -212,6 +212,7 @@ fn serve(handle: SERVICE_STATUS_HANDLE) -> Result<(), Box<dyn std::error::Error>
         preview: preview::Streams::default(),
         workspace: Workspace::open(&path, None)?,
         jobs: Default::default(),
+        pending: Arc::new(Semaphore::new(capacity::EXECUTION_WINDOW)),
         commands: Arc::new(Semaphore::new(4)),
         guest_task_limit: None,
         buffered: AtomicUsize::new(0),

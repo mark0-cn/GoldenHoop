@@ -4,7 +4,9 @@ use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 
 const MAX: u64 = 16 * 1024 * 1024;
-const TOTAL: usize = 64 * 1024 * 1024;
+use goldenhoop_client::capacity::{
+    PROJECT_ARCHIVE_BYTES as TOTAL, PROJECT_FILES, PROJECT_TREE_ENTRIES,
+};
 fn safe(p: &str) -> bool {
     !p.is_empty()
         && p.len() <= 512
@@ -190,19 +192,19 @@ fn local_dir(root: &Path) -> CliResult<Index> {
                 return Err("Unsafe local path in sync directory".into());
             }
             count += 1;
-            if count > 4096 {
+            if count > PROJECT_TREE_ENTRIES {
                 return Err("Select a smaller project directory".into());
             }
             if meta.is_dir() {
                 pending.push(p);
                 continue;
             }
-            if !meta.is_file() || meta.len() > MAX {
+            if entries.len() >= PROJECT_FILES || !meta.is_file() || meta.len() > MAX {
                 return Err("Unsupported project entry or file exceeds 16 MiB".into());
             }
             bytes += meta.len();
             if bytes > TOTAL as u64 {
-                return Err("Select at most 64 MiB".into());
+                return Err("Select at most 256 MiB across all project files".into());
             }
             entries.insert(relative, hash(fs::read(p)?));
         }
@@ -237,7 +239,7 @@ async fn remote_dir(c: &Client, info: &AgentConnection) -> CliResult<Index> {
             if leaf.contains('/')
                 || !safe(&name)
                 || !seen.insert(name.to_lowercase())
-                || seen.len() > 4096
+                || seen.len() > PROJECT_TREE_ENTRIES
             {
                 return Err("Unsafe or oversized project tree".into());
             }
@@ -245,12 +247,12 @@ async fn remote_dir(c: &Client, info: &AgentConnection) -> CliResult<Index> {
                 paths.push(name);
                 continue;
             }
-            if item.kind != FileKind::File || item.size > MAX {
+            if files.len() >= PROJECT_FILES || item.kind != FileKind::File || item.size > MAX {
                 return Err("Unsupported remote file".into());
             }
             bytes += item.size;
             if bytes > TOTAL as u64 {
-                return Err("Select at most 64 MiB".into());
+                return Err("Select at most 256 MiB across all project files".into());
             }
             let content = c.read_file(sid, child, MAX).await?;
             if content.len() as u64 != item.size {

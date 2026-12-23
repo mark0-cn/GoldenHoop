@@ -100,7 +100,7 @@ pub fn routes() -> Router {
         )
         .route(
             "/console/app.css",
-            get(|| async { asset("text/css; charset=utf-8", concat!(include_str!("console.css"),"\n",include_str!("console_workbench.css"))) }),
+            get(|| async { asset("text/css; charset=utf-8", concat!(include_str!("console.css"),"\n",include_str!("console_workbench.css"),"\n",include_str!("desktop_tools.css"),"\n",include_str!("console_flow.css"))) }),
         )
         .route(
             "/console/app.js",
@@ -109,8 +109,20 @@ pub fn routes() -> Router {
         .route("/console/accounts.js",get(move||async move{asset(javascript,include_str!("console_accounts.js"))}))
         .route("/console/configs.js",get(move||async move{asset(javascript,include_str!("console_configs.js"))}))
         .route("/console/source.js",get(move||async move{asset(javascript,include_str!("console_source.js"))}))
+        .route("/console/reconnect.js",get(move||async move{asset(javascript,include_str!("console_reconnect.js"))}))
+        .route("/console/drive.js",get(move||async move{asset(javascript,include_str!("console_drive.js"))}))
+        .route("/console/team.js",get(move||async move{asset(javascript,include_str!("console_team.js"))}))
+        .route("/console/team_access.js",get(move||async move{asset(javascript,include_str!("console_team_access.js"))}))
+        .route("/console/team_assets.js",get(move||async move{asset(javascript,include_str!("console_team_assets.js"))}))
         .route("/console/desk.js",get(move||async move{asset(javascript,include_str!("console_desk.js"))}))
+        .route("/console/desktop_tools.js",get(move||async move{asset(javascript,include_str!("console_desktop_tools.js"))}))
+        .route("/console/recovery.js",get(move||async move{asset(javascript,include_str!("console_recovery.js"))}))
+        .route("/console/flow.js",get(move||async move{asset(javascript,include_str!("console_flow.js"))}))
+        .route("/console/storage.js",get(move||async move{asset(javascript,include_str!("console_storage.js"))}))
+        .route("/console/testing.js",get(move||async move{asset(javascript,include_str!("console_testing.js"))}))
+        .route("/console/capacity.js",get(move||async move{asset(javascript,include_str!("console_capacity.js"))}))
         .route("/console/disks.js",get(move||async move{asset(javascript,include_str!("console_disks.js"))}))
+        .route("/console/versions.js",get(move||async move{asset(javascript,include_str!("console_versions.js"))}))
         .route("/console/qemu.js",get(move||async move{asset(javascript,include_str!("console_qemu.js"))}))
         .route("/console/workbench.js",get(move||async move{asset(javascript,include_str!("console_workbench.js"))}))
         .route("/console/navigation.js",get(move||async move{asset(javascript,include_str!("console_navigation.js"))}))

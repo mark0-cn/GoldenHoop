@@ -18,6 +18,8 @@ from uuid import uuid4
 
 BASELINE = '40cf9eb7b18b48330749566cff857c152911ba46'
 BASELINE_SCHEMA = 29
+# Pin the expected destination independently of the binary being checked.
+CANDIDATE_SCHEMA = 35
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -168,7 +170,7 @@ def exercise(args, directory, report):
     assert after.returncode==0, (after.stdout, after.stderr)
     result = json.loads(after.stdout)
     assert result==json.loads((final/'upgrade.json').read_bytes())
-    assert result['installation']==installation and result['from_schema']==BASELINE_SCHEMA and result['to_schema']==34
+    assert result['installation']==installation and result['from_schema']==BASELINE_SCHEMA and result['to_schema']==CANDIDATE_SCHEMA
     assert result['source_sha256']==result['backup_sha256']==sha(source)==sha(final/'backup.sqlite3')
     assert result['migrated_sha256']==sha(final/'migrated.sqlite3')!=result['backup_sha256']
     assert retained(source)==retained(final/'backup.sqlite3')==retained(final/'migrated.sqlite3')
@@ -176,6 +178,9 @@ def exercise(args, directory, report):
     modes = report['published_access_modes'] = {p.name:oct(p.stat().st_mode&0o777) for p in (final,*final.iterdir())}
     assert modes[final.name]=='0o700' and all(modes[p.name]=='0o600' for p in final.iterdir()), modes
     with closing(sqlite3.connect((final/'migrated.sqlite3').as_uri()+'?immutable=1', uri=True)) as db:
+        assert db.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone() == (str(CANDIDATE_SCHEMA),)
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+        assert db.execute('SELECT COUNT(*) FROM sandbox_batch_members').fetchone()==(0,)
         assert db.execute('SELECT COUNT(*) FROM sandbox_batches').fetchone()==(0,)
         assert db.execute('SELECT COUNT(*) FROM sandbox_pools').fetchone()==(0,)
         assert db.execute('SELECT COUNT(*) FROM desktop_workspace_generations').fetchone()==(0,)

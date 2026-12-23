@@ -95,7 +95,7 @@ pub(super) async fn metrics(State(app): State<AppState>) -> Result<impl IntoResp
     gauge(
         &mut body,
         "file_transfers_active",
-        super::file_stream::TRANSFER_SLOTS - app.transfers.available_permits(),
+        app.transfer_slots - app.transfers.available_permits(),
     );
     for (name, value) in [
         ("worker_ready", i64::from(ready)),

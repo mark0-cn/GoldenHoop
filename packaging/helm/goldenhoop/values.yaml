@@ -29,6 +29,29 @@ shared:
   postgresService: ""
   s3Service: ""
   registryClaim: ""
+  # Set only after checking the two bound PVC requests. Use shared_local_path
+  # only when both volumes and the QEMU registry use one node filesystem.
+  storagePlan: {}
+  # Optional CLI and MCP binaries in this exact controller image. Legacy
+  # private configuration continues to pin every target not listed here.
+  agentClientDigests: {}
+  # Only enable with the matching, private socket on the pinned KVM node.
+  desktopTools:
+    enabled: false
+    snapshotMemoryMiB: 0
+    uploadMiB: 256
+    # Optional KubeVirt subresources on the dedicated VM provider only.
+    screenshots: false
+    pauseControl: false
+    # Requires the node helper with descriptor handoff and NTFS support.
+    privateDisks: false
+  # Enable only on a dedicated KubeVirt namespace with enforced NetworkPolicy.
+  # The provider account can read the web Service and inspect the namespace policies.
+  # The namespace and account default to the shared disk-copy provider when set.
+  vmWeb:
+    enabled: false
+    namespace: ""
+    providerAccount: ""
   # Opt in only on a dedicated KubeVirt namespace with admission and network policy enforcement.
   diskCopy:
     enabled: false

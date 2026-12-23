@@ -8,13 +8,31 @@ pub const MANAGED: &str = "kubernetes-qemu";
 pub const CONSOLE: &str = "kubernetes-qemu-console";
 pub const PART: usize = 8 * 1024 * 1024;
 pub const GIB: u64 = 1 << 30;
-pub const MAX_DISK: u64 = 512 * GIB;
+/// Largest whole GiB representable as an exact byte count in browser JSON.
+/// Admission uses measured free space or a smaller explicit provider quota.
+pub const MAX_DISK: u64 = ((1_u64 << 53) / GIB - 1) * GIB;
+
+/// Business version shown alongside the immutable image ID. Never a selector,
+/// a disk path, or evidence of a particular guest OS or software build.
+pub fn valid_image_version(value: &str) -> bool {
+    (1..=48).contains(&value.len())
+        && value.as_bytes()[0].is_ascii_alphanumeric()
+        && value.as_bytes()[value.len() - 1].is_ascii_alphanumeric()
+        && value.bytes().any(|c| c.is_ascii_digit())
+        && value
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'+' | b'_' | b'-'))
+}
 
 pub fn profile(name: &str) -> bool {
     matches!(name, MANAGED | CONSOLE)
 }
 pub const DISK: &str = "goldenhoop.qemu.disk";
 pub const ADMIN_TRIAL: &str = "goldenhoop.qemu.admin-review";
+/// Internal placement intent bound to a workbench workspace. It never grants access on its own.
+pub const WEB_WORKSPACE: &str = "goldenhoop.qemu.web-workspace";
+/// Internal lease for an independent data disk or a suspendable system overlay.
+pub const WINDOWS_LAYER: &str = "goldenhoop.qemu.windows-layer";
 
 pub fn environment(id: Uuid) -> String {
     format!("qemu-{}", id.simple())
@@ -128,6 +146,9 @@ pub enum Phase {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Image {
     pub id: Uuid,
+    /// Operator-supplied release label. Unlabelled receipts remain readable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_version: Option<String>,
     pub spec: Import,
     pub phase: Phase,
     /// Never available through public runtime APIs. In the personal workbench,
@@ -271,6 +292,26 @@ fn checked_size(size: u64, maximum: u64) -> Result<u64, ApiError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn readable_versions_are_bounded_and_not_free_text() {
+        for valid in ["v4.0.1", "4.0.4+build.2", "2026.12-r3", "1", "v1_rc2"] {
+            assert!(valid_image_version(valid));
+        }
+        assert!(valid_image_version(&"1".repeat(48)));
+        assert!(!valid_image_version(&"1".repeat(49)));
+        assert!(!valid_image_version("v4.0.1\n"));
+    }
+
+    #[test]
+    fn disk_size_uses_policy_and_exact_byte_range_instead_of_old_gib_caps() {
+        for gib in [40, 60, 80, 513, 1024] {
+            assert_eq!(checked_size(gib * GIB, MAX_DISK).unwrap(), gib * GIB);
+        }
+        const { assert!(MAX_DISK < (1_u64 << 53)) };
+        assert!(checked_size(MAX_DISK + 512, MAX_DISK).is_err());
+        assert!(checked_size(80 * GIB, 40 * GIB).is_err());
+    }
     #[test]
     fn reject_missing_backing_or_external_data_before_import() {
         let mut spec = Import {

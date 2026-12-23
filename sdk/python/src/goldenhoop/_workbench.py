@@ -86,6 +86,9 @@ def change(current, action, discard_unsaved):
                 discard_unsaved=discard_unsaved)
 
 def after(current, action, result):
+    if (result is None and action == "discard" and current.get("state") == "hibernated"
+            and current["sandbox_id"] is None and current["environment"].startswith("qemu-")):
+        return None
     if result is None and action in ("terminate", "delete", "abandon"):
         return None
     row = binding(result, current["id"])

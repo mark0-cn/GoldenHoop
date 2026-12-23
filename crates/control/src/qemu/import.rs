@@ -248,8 +248,8 @@ impl Registry {
                 image: &r.image,
                 source: &source,
                 writable: false,
-                cpu: 2,
-                mib: 4096,
+                cpu: r.boot_defaults.map_or(2, |d| d.cpu_millis / 1000),
+                mib: r.boot_defaults.map_or(4096, |d| d.memory_mib),
             },
         );
         let vmi = c.provision(&plan, id, id).await?;
@@ -300,6 +300,10 @@ impl Registry {
         let parts = self.parts(r)?;
         let stream = async_stream::stream! {
             for part in parts{
+                let Ok(part)=part else {
+                    yield Err(std::io::Error::other("disk upload index changed"));
+                    break;
+                };
                 yield store.read(&part).await.map_err(|_|std::io::Error::other("input changed"));
             }
         };

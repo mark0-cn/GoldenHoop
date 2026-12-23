@@ -148,14 +148,12 @@ impl Store {
             return self.artifact_created(existing).await;
         }
         super::isolated::require_work(&mut tx, sandbox_id, Capability::Artifacts).await?;
-        let count:i64=sqlx::query_scalar("SELECT COUNT(*) FROM artifacts WHERE NOT(state IN('deleted','failed') AND cleanup='complete')")
-            .fetch_one(&mut *tx).await.map_err(db)?;
-        if count >= 256 {
-            return Err(ApiError::new(
-                ErrorCode::QuotaExceeded,
-                "installation artifact limit is 256 retained or uncollected artifacts",
-            ));
-        }
+        crate::capacity::check_retained(
+            &mut tx,
+            sandbox_id,
+            goldenhoop_protocol::capacity::Metric::Artifacts,
+        )
+        .await?;
         let now = Utc::now();
         let artifact = Artifact {
             id,

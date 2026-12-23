@@ -6,8 +6,10 @@ mod activity;
 pub(super) mod development;
 mod keys;
 mod live;
+mod resource;
 mod scheduling;
 pub(crate) mod shared;
+mod tasks;
 mod vm_images;
 use crate::gateway::{Config, Error, FORBIDDEN, Instance, Kind, OFFLINE, START, forward, open};
 use axum::{
@@ -56,6 +58,10 @@ pub(super) struct Unified {
     caller: Option<goldenhoop_protocol::ApiKey>,
     #[serde(skip)]
     principal: Option<Uuid>,
+    // A console user's web traffic is governed by the application gateway.
+    // This never grants raw network-policy or host network access.
+    #[serde(skip)]
+    browser_web: Option<development::Network>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -437,7 +443,10 @@ impl Unified {
             return Err(UNAVAILABLE);
         }
         let quota = if self.members.len() == 1 && self.members[0].direct.is_some() {
-            pools[0].clone()
+            let mut projection = pools[0].clone();
+            let current = self.store()?.budget().await.map_err(|_| UNAVAILABLE)?;
+            projection["exact_limits"] = json!(current.effective(Uuid::nil(), ""));
+            projection
         } else if missing.is_empty() {
             quota_total(pools.clone())?
         } else {
@@ -532,6 +541,14 @@ impl Unified {
             matches!(i.kind, Kind::Desktop | Kind::Control) && self.member(i.port).is_some()
         });
         let mut report = report.finish(desktop);
+        if self
+            .browser_web
+            .is_some_and(|m| m != development::Network::Offline)
+        {
+            report
+                .permissions
+                .insert(goldenhoop_protocol::KeyPermission::Network);
+        }
         if config.dev.is_some() {
             let allowed = self.dev_permit(true, development::Network::Offline).is_ok();
             let ready = report
@@ -637,6 +654,31 @@ impl Unified {
                     } else {
                         None
                     },
+                });
+            }
+        }
+        if config.dev.as_ref().is_some_and(|hub| hub.has_workflow()) {
+            use goldenhoop_protocol::KeyPermission;
+            let has = |permission| report.permissions.contains(&permission);
+            let read = has(KeyPermission::Read);
+            let write = read && has(KeyPermission::Write);
+            let dispatch = write && has(KeyPermission::Execute);
+            let ready = report.runtimes.iter().any(|r| r.ready);
+            for (id, access, available) in [
+                ("storage_list", read, true),
+                ("project_files", write, true),
+                ("storage_distribute", dispatch, ready),
+                ("test_workflows", dispatch && global, ready),
+            ] {
+                report.actions.push(goldenhoop_protocol::AgentAction {
+                    id: id.into(),
+                    authorized: access,
+                    ready: available && access,
+                    profiles: report.runtimes.iter().map(|r| r.profile.clone()).collect(),
+                    reason: (!access)
+                        .then_some("permission_denied")
+                        .or_else(|| (!available).then_some("runtime_unavailable"))
+                        .map(str::to_string),
                 });
             }
         }

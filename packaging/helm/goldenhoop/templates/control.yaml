@@ -1,5 +1,13 @@
 {{- $name := printf "%s-gh" .Release.Name -}}
 {{- $shared := .Values.shared.enabled -}}
+{{- $tools := .Values.shared.desktopTools -}}
+{{- if and $tools.privateDisks (not (and $tools.enabled $tools.pauseControl)) }}{{ fail "Windows disks require a paused KubeVirt boot and verified desktop tools" }}{{ end -}}
+{{- if $tools.enabled -}}
+{{- if or (not $shared) (not .Values.shared.registryClaim) }}{{ fail "desktop tools require a shared, single-writer QEMU installation" }}{{ end -}}
+{{- range $mib := list $tools.snapshotMemoryMiB $tools.uploadMiB -}}
+{{- if not (regexMatch "^[0-9]{1,9}$" (toString $mib)) }}{{ fail "desktop tool budgets must be non-negative whole MiB" }}{{ end -}}
+{{- end -}}
+{{- end -}}
 {{- if $shared -}}
 {{- if gt (len .Release.Name) 44 }}{{ fail "shared release name exceeds 44 characters" }}{{ end -}}
 {{- if ne (int .Values.replicas) 1 }}{{ fail "shared control requires one replica and Recreate" }}{{ end -}}
@@ -147,12 +155,35 @@ spec:
             - {name: GOLDENHOOP_POD_READY_DIR, value: /run/ownership}
             {{- if $shared }}
             - {name: GOLDENHOOP_EXPECTED_REVISION, value: {{ .Values.shared.build | quote }}}
+            {{- with .Values.shared.agentClientDigests }}
+            {{- range $platform, $hash := . }}
+            {{- if or (not (has $platform (list "linux-x86_64" "windows-x86_64" "windows-guest-x86_64"))) (not (regexMatch "^[0-9a-f]{64}$" (toString $hash))) }}{{ fail "invalid shared client digest" }}{{ end }}
+            {{- end }}
+            - {name: GOLDENHOOP_CLIENT_DIGESTS, value: {{ toJson . | quote }}}
+            {{- end }}
             {{- if .Values.shared.registryClaim }}
             - {name: GOLDENHOOP_QEMU_CONFIG, value: /private/qemu.json}
+            {{- if $tools.enabled }}
+            - {name: GOLDENHOOP_DESKTOP_TOOLS, value: {{ printf "%s:%v:%v" .Values.shared.nodeName $tools.snapshotMemoryMiB $tools.uploadMiB | quote }}}
+            {{- end }}
+            {{- if $tools.privateDisks }}
+            - {name: GOLDENHOOP_DESKTOP_BOOT, value: "1"}
+            - {name: GOLDENHOOP_WINDOWS_LAYERS, value: "1"}
+            {{- end }}
+            {{- if .Values.shared.vmWeb.enabled }}
+            - {name: GOLDENHOOP_QEMU_WEB, value: {{ printf "%s.%s" $name .Release.Namespace | quote }}}
+            {{- end }}
             {{- if .Values.shared.diskCopy.enabled }}
             - {name: GOLDENHOOP_QEMU_COPY_IMAGE, value: {{ $image | quote }}}
             {{- end }}
             {{- end }}
+            {{- end }}
+            {{- if and $shared .Values.shared.storagePlan }}
+            {{- $s := .Values.shared.storagePlan }}
+            {{- if or (lt (int $s.postgres_mib) 1) (lt (int $s.object_mib) 1) (not (kindIs "bool" $s.shared_local_path)) }}
+              {{- fail "shared.storagePlan requires positive volume sizes in MiB and an explicit shared_local_path flag" }}
+            {{- end }}
+            - {name: GOLDENHOOP_STORAGE_PLAN, value: {{ $s | toJson | quote }}}
             {{- end }}
             {{- if .Values.traceEndpoint }}
             - {name: OTEL_EXPORTER_OTLP_TRACES_ENDPOINT, value: {{ .Values.traceEndpoint | quote }}}
@@ -203,6 +234,14 @@ spec:
             - {name: GOLDENHOOP_EXPECTED_REVISION, value: {{ .Values.shared.build | quote }}}
             {{- if .Values.shared.registryClaim }}
             - {name: GOLDENHOOP_QEMU_CONFIG, value: /private/qemu.json}
+            {{- if $tools.privateDisks }}
+            - {name: GOLDENHOOP_DESKTOP_TOOLS, value: {{ printf "%s:%v:%v" .Values.shared.nodeName $tools.snapshotMemoryMiB $tools.uploadMiB | quote }}}
+            - {name: GOLDENHOOP_DESKTOP_BOOT, value: "1"}
+            - {name: GOLDENHOOP_WINDOWS_LAYERS, value: "1"}
+            {{- end }}
+            {{- if .Values.shared.vmWeb.enabled }}
+            - {name: GOLDENHOOP_QEMU_WEB, value: {{ printf "%s.%s" $name .Release.Namespace | quote }}}
+            {{- end }}
             {{- if .Values.shared.diskCopy.enabled }}
             - {name: GOLDENHOOP_QEMU_COPY_IMAGE, value: {{ $image | quote }}}
             {{- end }}

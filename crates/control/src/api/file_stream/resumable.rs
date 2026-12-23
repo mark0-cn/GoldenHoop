@@ -15,7 +15,7 @@ pub(in crate::api) struct UploadQuery {
 }
 
 impl UploadQuery {
-    fn bind(
+    async fn bind(
         &self,
         app: AppState,
         sandbox: Uuid,
@@ -45,7 +45,7 @@ impl UploadQuery {
             self.size,
             &self.sha256,
         ))?;
-        let mut transfer = Transfer::new(app, sandbox)?;
+        let mut transfer = Transfer::new(app, sandbox).await?;
         transfer.id = self.upload_id;
         // Session state is retained across HTTP requests and expires at the
         // agent. Dropping a disconnected request must not cancel the session.
@@ -77,7 +77,7 @@ pub(in crate::api) async fn part(
     {
         return Err(invalid("expected application/octet-stream").into());
     }
-    let (transfer, binding) = query.bind(app, sandbox, &principal, &headers)?;
+    let (transfer, binding) = query.bind(app, sandbox, &principal, &headers).await?;
     let bytes = axum::body::to_bytes(body, FILE_CHUNK_BYTES)
         .await
         .map_err(|_| invalid("expected one complete upload part up to 1 MiB"))?;
@@ -150,7 +150,7 @@ pub(in crate::api) async fn cancel(
     if query.offset.is_some() || query.prefix_sha256.is_some() {
         return Err(invalid("cancelling requires the original upload identity only").into());
     }
-    let (transfer, binding) = query.bind(app, sandbox, &principal, &headers)?;
+    let (transfer, binding) = query.bind(app, sandbox, &principal, &headers).await?;
     let reply = transfer
         .control(FileTransfer::Resumable {
             binding,

@@ -1,5 +1,6 @@
 [package]
 name = "goldenhoop-control"
+default-run = "goldenhoopd"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,6 +9,11 @@ license.workspace = true
 [[bin]]
 name = "goldenhoopd"
 path = "src/main.rs"
+
+[[bin]]
+name = "goldenhoop-desktop-node"
+path = "src/desktop_node/main.rs"
+required-features = ["kubernetes"]
 
 [features]
 postgres-metadata = ["goldenhoop-store/postgres"]
@@ -54,6 +60,8 @@ argon2 = { version = "0.6", features = ["zeroize"] }
 lettre = { version = "0.11.26", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls", "aws-lc-rs", "webpki-roots"] }
 ipnet = { workspace = true, features = ["serde"] }
 libc.workspace = true
+ring = "0.17.14"
+hex = "0.4"
 sqlx.workspace = true
 tempfile.workspace = true
 goldenhoop-images.workspace = true

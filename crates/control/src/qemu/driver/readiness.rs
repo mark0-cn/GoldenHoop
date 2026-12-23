@@ -185,6 +185,8 @@ mod tests {
         };
         let mut b = Binding {
             id,
+            windows: None,
+            web_workspace: None,
             profile: MANAGED.into(),
             image: format!("{env}@sha256:{}", "a".repeat(64)),
             disk: None,

@@ -34,7 +34,7 @@ pool=$(goldenhoop pool create --request pool.json | jq -er '.id')
 goldenhoop pool get "$pool" | jq '{id, ready, starting, collecting, claimed, refill_error}'
 ```
 
-- `idle_replicas` 指定 1 到 8 个空闲名额。`starting` 是还在启动的数量，`ready` 是此刻可以领取的数量。
+- `idle_replicas` 指定希望保留的空闲名额。原接口接收 1 到 8 个。统一工作台的 `POST /v1/workbench/sandbox-pools` 每池最多可申请 128 个，实际可预热数量还受[资源策略](agent-workspaces.zh-CN.md)和节点余量约束。`starting` 是还在启动的数量，`ready` 是此刻可以领取的数量。
 - `ttl_seconds` 从预热沙箱创建时开始计时。`min_remaining_seconds` 要求领取时至少还剩多少秒，最低 15 秒。总时长至少要再多 15 秒。上例会提前替换不足 2 分钟就要到期的空闲沙箱。
 
 <a name="adaptive"></a>

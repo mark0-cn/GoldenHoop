@@ -26,11 +26,11 @@ use tokio::{
     task::JoinSet,
 };
 
-pub(super) const MANAGER_MEMORY: u64 = 768 * MIB;
+pub(super) const MANAGER_MEMORY: u64 = goldenhoop_protocol::capacity::MANAGER_BASE_MIB * MIB;
 pub(super) fn memory_budget(cfg: &DriverConfig) -> u64 {
     MANAGER_MEMORY
         + if cfg.checkpoints.is_some() || cfg.rootfs.is_some() {
-            128 * MIB
+            goldenhoop_protocol::capacity::MANAGER_SNAPSHOT_MIB * MIB
         } else {
             0
         }

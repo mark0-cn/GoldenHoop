@@ -33,9 +33,10 @@ from ._template_clients import TemplateClientMixin
 from . import _batches, _pools
 from ._batches import CreateSandboxBatch
 from ._pools import CreateSandboxPool
+from ._workflow import WorkflowMixin
 
 
-class Client(CodeClientMixin, TemplateClientMixin):
+class Client(CodeClientMixin, TemplateClientMixin, WorkflowMixin):
     def __init__(self, base_url: str, token: str, *, ca_file: str | None = None):
         self._http = httpx.Client(base_url=endpoint(base_url, token),
                                   headers={"authorization": "Bearer " + token},
@@ -99,6 +100,26 @@ class Client(CodeClientMixin, TemplateClientMixin):
         return cls(os.environ["GOLDENHOOP_ENDPOINT"], os.environ["GOLDENHOOP_API_TOKEN"],
                    ca_file=os.environ.get("GOLDENHOOP_CA_FILE"))
 
+    def resource_policy(self) -> dict:
+        """Read administrator policy and measured capacity. Members use sandbox_catalog()."""
+        value = self._request("GET", "v1/resource-policy")
+        identity(value["installation_id"])
+        if type(value.get("revision")) is not int or not isinstance(value.get("policy"), dict):
+            raise ProtocolError("Invalid resource policy receipt")
+        return value
+
+    def update_resource_policy(self, installation_id: str, expected_revision: int, policy: dict) -> dict:
+        """Replace global, users and templates atomically. Read again on conflict."""
+        target = identity(installation_id)
+        if type(expected_revision) is not int or expected_revision < 0 or set(policy) != {"global", "users", "templates"}:
+            raise ValueError("Supply the current revision and complete policy")
+        value = self._request("PUT", "v1/resource-policy", {
+            "installation_id": target, "expected_revision": expected_revision, "policy": policy})
+        if (value.get("installation_id") != target or value.get("revision") != expected_revision + 1
+                or value.get("policy") != policy):
+            raise ProtocolError("Unconfirmed resource policy")
+        return value
+
     def sandbox_catalog(self) -> dict:
         """Read the installation's actual environment, network and display choices."""
         return self._request("GET", "v1/sandboxes/catalog")
@@ -118,8 +139,8 @@ class Client(CodeClientMixin, TemplateClientMixin):
 
     def launch_qemu(self, version_id: str, *, key: str, **options) -> SandboxBinding:
         """Launch an exact published disk version, with explicit display and retention."""
-        if options.get("persistence") == "memory":
-            raise ValueError("Choose a disk retention mode for QEMU")
+        if options.get("persistence") == "memory" and options.get("desktop") is not True:
+            raise ValueError("Hibernation requires a graphical desktop")
         return self.launch_sandbox(_workbench.qemu_environment(version_id), key=key, **options)
 
     def agent_connect(self, logical_id: str, *, wake: bool = False, expected: SandboxBinding | None = None) -> dict:
@@ -282,8 +303,8 @@ class Client(CodeClientMixin, TemplateClientMixin):
 
     def environment_batch(self, name: str, replicas: int, key: str) -> wire.SandboxBatch:
         path = _discovery.environment(name, {}).rsplit("/", 1)[0] + "/sandbox-batches"
-        if type(replicas) is not int or not 1 <= replicas <= 16:
-            raise ValueError("batch size must be in [1, 16]")
+        if type(replicas) is not int or not 1 <= replicas <= 256:
+            raise ValueError("batch size must be in [1, 256]")
         batch = _batches.record(self._request("POST", path, {"replicas": replicas}, key=key))
         if len(batch["members"]) != replicas:
             raise ProtocolError("batch size mismatch")
@@ -291,8 +312,8 @@ class Client(CodeClientMixin, TemplateClientMixin):
 
     def environment_pool(self, name: str, replicas: int, key: str) -> wire.SandboxPool:
         path = _discovery.environment(name, {}).rsplit("/", 1)[0] + "/sandbox-pools"
-        if type(replicas) is not int or not 1 <= replicas <= 8:
-            raise ValueError("pool size must be in [1, 8]")
+        if type(replicas) is not int or not 1 <= replicas <= 128:
+            raise ValueError("pool size must be in [1, 128]")
         pool = _pools.record(self._request("POST", path, {"replicas": replicas}, key=key))
         if pool["spec"]["idle_replicas"] != replicas:
             raise ProtocolError("pool size mismatch")
@@ -537,7 +558,7 @@ class Client(CodeClientMixin, TemplateClientMixin):
 
     def create_batch(self, request: CreateSandboxBatch | Json, key: str) -> Json:
         submitted = _batches.request(request)
-        return _batches.record(self._request("POST", "v1/sandbox-batches", submitted, key=key), submitted=submitted)
+        return _batches.record(self._request("POST", "v1/workbench/sandbox-batches" if submitted["replicas"] > 16 else "v1/sandbox-batches", submitted, key=key), submitted=submitted)
 
     def batch(self, batch_id: str) -> Json:
         bid = identity(batch_id)
@@ -554,7 +575,7 @@ class Client(CodeClientMixin, TemplateClientMixin):
 
     def create_pool(self, request: CreateSandboxPool | Json, key: str) -> Json:
         submitted = _pools.request(request)
-        return _pools.record(self._request("POST", "v1/sandbox-pools", submitted, key=key), submitted=submitted)
+        return _pools.record(self._request("POST", "v1/workbench/sandbox-pools" if submitted["idle_replicas"] > 8 else "v1/sandbox-pools", submitted, key=key), submitted=submitted)
 
     def pool(self, pool_id: str) -> Json:
         pid = identity(pool_id)

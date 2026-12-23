@@ -218,8 +218,9 @@ impl Unified {
                     .into_iter()
                     .find(|(g, _, _)| g.key_id == id)
                     .ok_or_else(missing)?;
-                let _guard = hub.locks[g.logical_id.as_bytes()[0] as usize % hub.locks.len()]
-                    .try_lock()
+                let _guard = hub
+                    .workspace_lock(g.logical_id)?
+                    .try_lock_owned()
                     .map_err(|_| stale())?;
                 let w = hub.read(self.id, g.logical_id).await?;
                 let binding = self.resolve_binding(hub, &w).await?;
@@ -260,8 +261,9 @@ impl Unified {
             .ok_or_else(forbidden)?;
         let store = self.store()?;
         let first = store.agent_grant(key.id).await.map_err(store_fault)?;
-        let _lock = hub.locks[first.logical_id.as_bytes()[0] as usize % hub.locks.len()]
-            .try_lock()
+        let _lock = hub
+            .workspace_lock(first.logical_id)?
+            .try_lock_owned()
             .map_err(|_| Fault::conflict("Sandbox busy. Wait for the pending operation"))?;
         let g = store.agent_grant(key.id).await.map_err(store_fault)?;
         if controller.members.len() != 1

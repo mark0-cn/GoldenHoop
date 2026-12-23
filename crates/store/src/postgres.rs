@@ -25,7 +25,7 @@ const SCHEMA_RELATIONAL: &str = include_str!("postgres/schema-v3.sql");
 const SCHEMA_OUTPUT_ACKS: &str = include_str!("postgres/schema-v4.sql");
 const SCHEMA_DESKTOP: &str = include_str!("postgres/schema-v5.sql");
 const SCHEMA_FORKS: &str = include_str!("postgres/schema-v6.sql");
-const SCHEMA_VERSION: i16 = 8;
+const SCHEMA_VERSION: i16 = 9;
 pub(super) const CONTROL_WRITE_LOCK: i64 = 0x4748_4354_524c_0001;
 pub(super) const SHARED_MODE: &str = "shared-v1";
 const ROOT_CREATE: &str = "sandboxes:create";
@@ -103,6 +103,7 @@ impl PostgresControl {
             (6, SCHEMA_FORKS),
             (7, include_str!("postgres/schema-v7.sql")),
             (8, include_str!("postgres/schema-v8.sql")),
+            (9, include_str!("postgres/schema-v9.sql")),
         ] {
             if version >= target {
                 continue;
@@ -119,7 +120,9 @@ impl PostgresControl {
         }
         sqlx::raw_sql(concat!(
             "SET LOCAL search_path TO goldenhoop_control, pg_catalog, pg_temp;\n",
-            include_str!("scheduler-indexes.sql")
+            include_str!("scheduler-indexes.sql"),
+            "\n",
+            include_str!("postgres/workflow.sql")
         ))
         .execute(&mut *tx)
         .await

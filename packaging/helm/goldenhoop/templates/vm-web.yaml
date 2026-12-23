@@ -1,0 +1,125 @@
+{{- $net := .Values.shared.vmWeb -}}
+{{- if $net.enabled -}}
+{{- if or (not .Values.shared.enabled) (not .Values.shared.registryClaim) }}{{ fail "VM web access requires shared control and its QEMU registry" }}{{ end -}}
+{{- $app := printf "%s-gh" .Release.Name -}}
+{{- $svc := printf "%s-vm-web" $app -}}
+{{- $ns := default .Values.shared.diskCopy.namespace $net.namespace -}}
+{{- $sa := default .Values.shared.diskCopy.providerAccount $net.providerAccount -}}
+{{- range $id := list $ns $sa -}}
+{{- if or (gt (len $id) 63) (not (regexMatch "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$" $id)) (eq $id "default") }}{{ fail "pin the dedicated QEMU namespace and provider account for VM web access" }}{{ end -}}
+{{- end -}}
+{{- if or (hasPrefix "kube-" $ns) (eq $ns .Release.Namespace) (eq $sa "gh-system-copy") }}{{ fail "use a dedicated QEMU namespace and account for VM web access" }}{{ end -}}
+{{- if and .Values.shared.diskCopy.enabled (or (ne $ns .Values.shared.diskCopy.namespace) (ne $sa .Values.shared.diskCopy.providerAccount)) }}{{ fail "VM web access and disk copy must use the same QEMU provider" }}{{ end }}
+# A separate, internal address. No management endpoint or credential is accessible here.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $svc }}
+spec:
+  type: ClusterIP
+  ipFamilies: [IPv4]
+  ipFamilyPolicy: SingleStack
+  selector:
+    app.kubernetes.io/instance: {{ $app }}
+  ports:
+    - {name: dns, protocol: UDP, port: 53, targetPort: 10553}
+    - {name: dns-tcp, protocol: TCP, port: 53, targetPort: 10553}
+    - {name: http, protocol: TCP, port: 80, targetPort: 10080}
+    - {name: https, protocol: TCP, port: 443, targetPort: 10443}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $svc }}-in
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ $app }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $ns | quote }}
+          podSelector:
+            matchLabels:
+              goldenhoop.io/vm-web: {{ $app | quote }}
+      ports:
+        - {protocol: UDP, port: 10553}
+        - {protocol: TCP, port: 10553}
+        - {protocol: TCP, port: 10080}
+        - {protocol: TCP, port: 10443}
+---
+# Guard launcher pods even if a propagated workload label is missing.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $svc }}-deny
+  namespace: {{ $ns }}
+spec:
+  podSelector:
+    matchLabels:
+      kubevirt.io: virt-launcher
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $svc }}-out
+  namespace: {{ $ns }}
+spec:
+  podSelector:
+    matchLabels:
+      goldenhoop.io/vm-web: {{ $app | quote }}
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Release.Namespace }}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/instance: {{ $app }}
+      ports:
+        - {protocol: UDP, port: 10553}
+        - {protocol: TCP, port: 10553}
+        - {protocol: TCP, port: 10080}
+        - {protocol: TCP, port: 10443}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $svc }}
+  namespace: {{ $ns }}
+rules:
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $svc }}
+  namespace: {{ $ns }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $svc }}}
+subjects:
+  - {kind: ServiceAccount, namespace: {{ $ns }}, name: {{ $sa }}}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $svc }}
+rules:
+  - apiGroups: [""]
+    resources: ["services"]
+    resourceNames: [{{ $svc | quote }}]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $svc }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $svc }}}
+subjects:
+  - {kind: ServiceAccount, namespace: {{ $ns }}, name: {{ $sa }}}
+{{- end }}

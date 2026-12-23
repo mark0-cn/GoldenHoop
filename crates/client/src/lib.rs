@@ -91,6 +91,7 @@ mod development;
 mod jobs;
 mod qemu_images;
 mod workbench;
+mod workflow_client;
 pub use agent_access::AgentConnection;
 pub use development::DevSession;
 mod sessions;
@@ -348,6 +349,7 @@ impl Client {
         let url = self.url(path)?;
         for attempt in 0..3 {
             let dev = path.starts_with("v1/dev-workspaces")
+                || path.starts_with("v1/workflow")
                 || path.starts_with("v1/agent/")
                 || path == "v1/sandboxes/launch"
                 || path.ends_with("/lifecycle")

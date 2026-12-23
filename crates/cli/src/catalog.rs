@@ -78,7 +78,7 @@ fn recipe(name: &str) -> CliResult<String> {
     };
     Ok(format!(
         "FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e\n\
-        {vscode}RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3 ca-certificates {packages} && rm -rf /var/lib/apt/lists/* && {check}\n\
+        {vscode}RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3 ca-certificates {packages} && ln -s /usr/bin/python3 /usr/local/bin/python && python --version && rm -rf /var/lib/apt/lists/* && {check}\n\
         WORKDIR /workspace\n"
     ))
 }
@@ -206,4 +206,18 @@ pub(super) fn run(action: Action) -> CliResult<u8> {
     }
     print_json(&serde_json::json!({"name":name,"tag":tag,"image_id":inspect(&tag)?}))?;
     Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn catalog_python_is_the_installed_interpreter() {
+        for (name, _, _) in super::TEMPLATES {
+            let dockerfile = super::recipe(name).unwrap();
+            assert!(
+                dockerfile
+                    .contains("ln -s /usr/bin/python3 /usr/local/bin/python && python --version")
+            );
+        }
+    }
 }

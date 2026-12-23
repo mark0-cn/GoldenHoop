@@ -76,13 +76,40 @@ test("QEMU launch is pinned to the requested version and disk mode", async t=>{
   const server=createServer(async(req,res)=>{
     let raw="";for await(const piece of req)raw+=piece;
     assert.equal(req.url,"/v1/sandboxes/launch");
-    assert.deepEqual(JSON.parse(raw),{environment:row.environment,persistence:"machine",desktop:true});
+    const {persistence}=JSON.parse(raw);
+    assert.ok(["machine","memory","files"].includes(persistence));
+    assert.deepEqual(JSON.parse(raw),{environment:row.environment,persistence,desktop:true});
     res.setHeader("content-type","application/json");
-    res.end(JSON.stringify(row));
+    res.end(JSON.stringify({...row,persistence}));
   });
   await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
   t.after(()=>server.close());
   const c=new Client("http://127.0.0.1:"+server.address().port+"/","workbench-test");
   assert.deepEqual(await c.launchQemu(id,{desktop:true,persistence:"machine"},"same"),row);
+  for(const persistence of ["memory","files"]){
+    assert.deepEqual(await c.launchQemu(id,{desktop:true,persistence},persistence),{...row,persistence});
+  }
   await assert.rejects(c.launchQemu(id,{persistence:"memory"},"same"),ProtocolError);
+});
+
+test("resource policies use the installation and exact revision", async t=>{
+  const installation=randomUUID();
+  const policy={global:{cpu_millis:4250},users:{},templates:{python:{sandboxes:0}}};
+  const server=createServer(async(req,res)=>{
+    assert.equal(req.url,"/tenant/v1/resource-policy");
+    if(req.method==="PUT"){
+      let text="";for await (const part of req)text+=part;
+      const change=JSON.parse(text);
+      assert.deepEqual(change.policy,policy);
+      assert.equal(change.expected_revision,2);
+    }
+    res.setHeader("content-type","application/json");
+    res.end(JSON.stringify({installation_id:installation,revision:req.method==="GET"?2:3,policy}));
+  });
+  await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
+  t.after(()=>server.close());
+  const c=new Client("http://127.0.0.1:"+server.address().port+"/tenant/","test-resource-policy");
+  assert.equal((await c.resourcePolicy()).revision,2);
+  assert.equal((await c.updateResourcePolicy(installation,2,policy)).revision,3);
+  await assert.rejects(c.updateResourcePolicy(randomUUID(),2,policy),ProtocolError);
 });

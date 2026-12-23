@@ -67,7 +67,16 @@ async fn validate_private_review(
     request: &CreateSandbox,
 ) -> Result<(), ApiError> {
     use goldenhoop_protocol::qemu;
-    let Some(logical) = request.metadata.get(qemu::ADMIN_TRIAL) else {
+    let review = request.metadata.get(qemu::ADMIN_TRIAL);
+    let web = request.metadata.get(qemu::WEB_WORKSPACE);
+    let volume = request.metadata.get(qemu::WINDOWS_LAYER);
+    let logical_id = volume
+        .and_then(|id| id.split_once('/'))
+        .map(|v| v.0.to_owned());
+    let Some(logical) = review.or(web).or(logical_id.as_ref()) else {
+        if volume.is_some() {
+            return Err(ApiError::new(ErrorCode::Forbidden, "Missing Windows lease"));
+        }
         return Ok(());
     };
     let denied = || {
@@ -77,7 +86,13 @@ async fn validate_private_review(
         )
     };
     if request.profile != qemu::CONSOLE
-        || request.metadata.len() != 1 + usize::from(request.metadata.contains_key(qemu::DISK))
+        || request.metadata.len()
+            != usize::from(review.is_some())
+                + usize::from(web.is_some())
+                + usize::from(request.metadata.contains_key(qemu::DISK))
+                + usize::from(volume.is_some())
+        || (volume.is_some() && request.metadata.contains_key(qemu::DISK))
+        || web.is_some_and(|owner| owner != logical)
         || logical.parse::<Uuid>().is_err()
         || request.network != NetworkPolicy::default()
     {
@@ -98,19 +113,23 @@ async fn validate_private_review(
     .await
     .map_err(db)?;
     let (data, key, owner, installation) = binding.ok_or_else(denied)?;
-    if owner != installation
-        && crate::disk_access::grant(
+    let record: serde_json::Value = decode(&data)?;
+    let memory = record["settings"]["memory"] == true;
+    let scope = crate::team::scope(&record)?;
+    if review.is_some() && (owner != installation || scope.is_some()) {
+        let grant = crate::team::grant(
             tx,
+            scope,
             qemu::version(env).ok_or_else(denied)?,
             digest,
             owner.parse().map_err(|_| denied())?,
         )
         .await?
-        .is_none()
-    {
-        return Err(denied());
+        .ok_or_else(denied)?;
+        if !grant.can_use || volume.is_some() && memory && !grant.can_snapshot {
+            return Err(denied());
+        }
     }
-    let record: serde_json::Value = decode(&data)?;
     let lease = record["lease"]
         .as_str()
         .and_then(|v| v.parse::<Uuid>().ok())
@@ -118,11 +137,28 @@ async fn validate_private_review(
     if key != format!("dev-{logical}-{lease}")
         || record["id"].as_str() != Some(logical.as_str())
         || record["settings"]["environment"] != env
+        || web.is_some()
+            != (matches!(
+                record["settings"]["network"].as_str(),
+                Some("public" | "allowlist")
+            ) || (volume.is_some()
+                && memory
+                && record["retained_nic"] == true
+                && record["generation"].as_u64().is_some_and(|n| n > 0)))
         || match request.metadata.get(qemu::DISK) {
             Some(attachment) => {
                 record["settings"]["temporary"] != false
                     || record["settings"]["machine"] != true
                     || attachment != &format!("{logical}/{lease}")
+            }
+            None if volume.is_some() => {
+                let project = record["settings"]["project_mib"].as_u64();
+                record["settings"]["temporary"] != false
+                    || record["settings"]["machine"] == true
+                    || volume != Some(&format!("{logical}/{lease}"))
+                    || memory == project.is_some()
+                    || project.is_some_and(|n| !(256..2097152).contains(&n))
+                    || record["settings"]["display"].as_str().is_none()
             }
             None => {
                 record["settings"]["temporary"] != true || record["settings"]["machine"] == true
@@ -130,6 +166,9 @@ async fn validate_private_review(
         }
     {
         return Err(denied());
+    }
+    if review.is_none() {
+        return Ok(());
     }
     sqlx::query("INSERT INTO meta(key,value) VALUES($1,$2)")
         .bind(format!("private-review-v1.{id}"))
@@ -149,6 +188,10 @@ pub(super) async fn insert_sandbox_record(
     charge: &ResourceLimits,
 ) -> Result<SandboxCreated, ApiError> {
     validate_private_review(tx, id, request).await?;
+    if charge.cpu_millis > 0 {
+        let scope = crate::capacity::charged(tx, id).await?;
+        crate::capacity::charge(tx, id, scope.as_ref(), request, charge, false).await?;
+    }
     let created = pending_sandbox(id, request, now, expires_at);
     let SandboxCreated { sandbox, operation } = &created;
     sqlx::query("INSERT INTO sandboxes(id,desired,state,cleanup,payload,request,cpu_millis,memory_bytes,pids,create_operation) VALUES($1,'running','pending','pending',$2,$3,$4,$5,$6,$7)")
@@ -264,7 +307,7 @@ impl Store {
         request: &CreateSandbox,
         key: &str,
     ) -> Result<(SandboxCreated, bool), ApiError> {
-        self.create_root(profile, request, key, false).await
+        self.create_root(profile, request, key, false, None).await
     }
 
     /// Host-owned availability probe. Its marker commits before any external
@@ -276,17 +319,28 @@ impl Store {
         key: &str,
     ) -> Result<SandboxCreated, ApiError> {
         goldenhoop_core::require_capability(profile, Capability::NetworkPolicy)?;
-        self.create_root(profile, request, key, true)
+        self.create_root(profile, request, key, true, None)
             .await
             .map(|(created, _)| created)
     }
 
+    /// Bind workspace identity in the same transaction that reserves capacity.
+    pub async fn admit_scoped(
+        &self,
+        profile: &RuntimeProfile,
+        request: &CreateSandbox,
+        key: &str,
+        scope: Option<&crate::capacity::Scope>,
+    ) -> Result<(SandboxCreated, bool), ApiError> {
+        self.create_root(profile, request, key, false, scope).await
+    }
     async fn create_root(
         &self,
         profile: &RuntimeProfile,
         request: &CreateSandbox,
         key: &str,
         probe: bool,
+        scope: Option<&crate::capacity::Scope>,
     ) -> Result<(SandboxCreated, bool), ApiError> {
         let id = Uuid::new_v4();
         let mut tx = self.begin_write().await?;
@@ -310,6 +364,9 @@ impl Store {
         check_quota(&mut tx, &envelope).await?;
         let now = Utc::now();
         let expiry = now + chrono::Duration::seconds(request.ttl_seconds as i64);
+        if let Some(scope) = scope {
+            crate::capacity::attach(&mut tx, id, scope).await?;
+        }
         let created = if probe {
             insert_sandbox(&mut tx, id, request, now, expiry, &envelope).await?
         } else {

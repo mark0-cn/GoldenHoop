@@ -352,9 +352,9 @@ def console_states(browser, assets, server_url, token):
     page = browser.new_page()
     files = {"": "console.html", "app.js": "console.js", "app.css": "console.css", "xterm.css":"vendor/xterm/xterm.css",
              "ui.js": "console_ui.js", "panels.js": "console_panels.js", "inventory.js": "console_inventory.js", "skill.js": "console_skill.js", "evaluation.js": "console_evaluation.js","jobs.js":"console_jobs.js","projects.js":"console_projects.js",
-             "quota.js": "console_quota.js", "choices.js": "console_choices.js",
+             "quota.js": "console_quota.js", "capacity.js": "console_capacity.js", "choices.js": "console_choices.js",
              "provision.js": "desktop_provision.js"}
-    for module in ("workbench","navigation","launch","explorer","agent","operations","desk","configs","source","disks"):
+    for module in ("workbench","navigation","launch","explorer","agent","operations","desk","reconnect","configs","source","disks","versions"):
         files[module+".js"]="console_"+module+".js"
     unexpected = []
     requests = []
@@ -472,6 +472,10 @@ def console_states(browser, assets, server_url, token):
         expect(page.locator("#dialogTitle")).to_contain_text("沙箱操作")
         page.locator("#close").click()
         expect(page.locator("#panel")).to_be_hidden()
+        # At 320 px the account controls live inside the collapsed menu.
+        expect(page.locator("#logout")).to_be_hidden()
+        page.locator("#navToggle").click()
+        expect(page.locator("#logout")).to_be_visible()
         page.locator("#logout").click()
         panel_navigation(page,server_url,token)
         inventory_flows(page,server_url,token)

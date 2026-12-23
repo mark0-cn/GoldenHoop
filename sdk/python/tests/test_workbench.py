@@ -42,6 +42,18 @@ def dispatch(row, req):
 
 
 class Workbench(TestCase):
+    def test_installation_revision_and_effective_limits(self):
+        target = str(uuid4())
+        policy = {"global": {"sandboxes": 5}, "users": {}, "templates": {"python": {"sandboxes": 0}}}
+        with Client(URL, TOKEN) as c:
+            c._request = lambda *args: dict(installation_id=target, revision=2, policy=policy)
+            self.assertEqual(c.resource_policy()["revision"], 2)
+            self.assertEqual(c.update_resource_policy(target, 1, policy)["policy"], policy)
+            with self.assertRaises(ProtocolError):
+                c.update_resource_policy(target, 2, policy)
+            with self.assertRaises(ProtocolError):
+                c.update_resource_policy(str(uuid4()), 1, policy)
+
     def test_generation_fenced_actions(self):
         row = binding()
         with Client(URL, TOKEN) as c:
@@ -70,6 +82,20 @@ class Workbench(TestCase):
 
 
 class AsyncWorkbench(IsolatedAsyncioTestCase):
+    async def test_async_resource_policy(self):
+        target = str(uuid4())
+        policy = {"global": {}, "users": {}, "templates": {}}
+
+        async def response(*args):
+            return dict(installation_id=target, revision=3, policy=policy)
+
+        async with AsyncClient(URL, TOKEN) as c:
+            c._request = response
+            self.assertEqual((await c.resource_policy())["revision"], 3)
+            self.assertEqual((await c.update_resource_policy(target, 2, policy))["policy"], policy)
+            with self.assertRaises(ProtocolError):
+                await c.update_resource_policy(target, 42, policy)
+
     async def test_async_same_protocol(self):
         row = binding()
         async with AsyncClient(URL, TOKEN) as c:
@@ -175,12 +201,15 @@ class QemuBindings(IsolatedAsyncioTestCase):
         def call(req):
             self.assertEqual(req.url.path, "/tenant/v1/sandboxes/launch")
             self.assertEqual(req.headers["idempotency-key"], "vm")
-            self.assertEqual(json.loads(req.content), dict(environment=row["environment"], desktop=True, persistence="machine"))
-            return httpx.Response(201,json=row)
+            payload = json.loads(req.content)
+            self.assertIn(payload["persistence"], ("memory", "machine", "files"))
+            self.assertEqual(payload,dict(environment=row["environment"],desktop=True,persistence=payload["persistence"]))
+            return httpx.Response(201,json=dict(row,persistence=payload["persistence"]))
         with Client(URL,TOKEN) as client:
             client._http.close()
             client._http=httpx.Client(base_url=URL,transport=httpx.MockTransport(call))
             self.assertEqual(client.launch_qemu(str(version),key="vm",desktop=True,persistence="machine"),row)
+            self.assertEqual(client.launch_qemu(str(version),key="vm",desktop=True,persistence="memory")["persistence"],"memory")
             with self.assertRaises(ValueError):
                 client.launch_qemu(str(version),key="vm",persistence="memory")
         async with AsyncClient(URL,TOKEN) as client:
@@ -188,3 +217,6 @@ class QemuBindings(IsolatedAsyncioTestCase):
             client._http=httpx.AsyncClient(base_url=URL,transport=httpx.MockTransport(call))
             result=await client.launch_qemu(str(version),key="vm",desktop=True,persistence="machine")
             self.assertEqual(result,row)
+            for mode in ("memory", "files"):
+                result=await client.launch_qemu(str(version),key="vm",desktop=True,persistence=mode)
+                self.assertEqual(result["persistence"],mode)

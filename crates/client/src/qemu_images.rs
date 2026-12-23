@@ -8,6 +8,9 @@ use sha2::{Digest, Sha256};
 fn checked_image(v: Image, id: Uuid) -> Result<Image> {
     if id.is_nil()
         || v.id != id
+        || v.image_version
+            .as_deref()
+            .is_some_and(|label| !qemu::valid_image_version(label))
         || v.received > v.spec.bytes
         || (v.received != v.spec.bytes && !v.received.is_multiple_of(PART as u64))
     {
@@ -26,19 +29,55 @@ impl Client {
     }
     /// Begin or reconcile the same import. No disk data is sent.
     pub async fn qemu_begin(&self, id: Uuid, spec: &Import) -> Result<Image> {
+        self.qemu_begin_versioned(id, spec, None).await
+    }
+    /// Begin or resume an upload. Use the identical label and UUID for retries.
+    pub async fn qemu_begin_versioned(
+        &self,
+        id: Uuid,
+        spec: &Import,
+        image_version: Option<&str>,
+    ) -> Result<Image> {
         spec.validate(qemu::MAX_DISK)
             .map_err(|_| Error::Protocol("invalid disk specification"))?;
+        let mut payload = json!(spec);
+        if let Some(label) = image_version {
+            if !qemu::valid_image_version(label) {
+                return Err(Error::Protocol("invalid image version"));
+            }
+            payload["image_version"] = json!(label);
+        }
         let r = self
             .send(
                 Method::PUT,
                 &format!("v1/qemu/images/{id}"),
-                Some(json!(spec)),
+                Some(payload),
                 Some(&id.to_string()),
             )
             .await?;
         let item = checked_image(Self::json(r).await?, id)?;
-        if item.spec != *spec {
+        if item.spec != *spec || item.image_version.as_deref() != image_version {
             return Err(Error::Protocol("import description changed"));
+        }
+        Ok(item)
+    }
+    /// Record a missing release label once, without publishing or changing access.
+    /// A retry must include the same digest and label.
+    pub async fn qemu_label_version(&self, id: Uuid, sha: &str, label: &str) -> Result<Image> {
+        if id.is_nil() || !qemu::digest(sha) || !qemu::valid_image_version(label) {
+            return Err(Error::Protocol("invalid image identity, digest or version"));
+        }
+        let response = self
+            .send(
+                Method::PUT,
+                &format!("v1/qemu/images/{id}/version"),
+                Some(json!({"sha256":sha,"image_version":label})),
+                None,
+            )
+            .await?;
+        let item = checked_image(Self::json(response).await?, id)?;
+        if item.sha256.as_deref() != Some(sha) || item.image_version.as_deref() != Some(label) {
+            return Err(Error::Protocol("image version not confirmed"));
         }
         Ok(item)
     }
@@ -136,7 +175,7 @@ impl Client {
         if version.is_nil()
             || key.is_empty()
             || (!request.environment.is_empty() && request.environment != env)
-            || request.persistence == SandboxPersistence::Memory
+            || request.persistence == SandboxPersistence::Memory && !request.desktop
         {
             return Err(Error::Protocol("invalid QEMU target"));
         }

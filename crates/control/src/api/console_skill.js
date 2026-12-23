@@ -122,12 +122,28 @@ export async function skillView({health,profiles,request,copyButton,environmentN
   add("领取预热实例","查看预热池并领取已就绪的环境。","看看有没有已经启动的实例。",["pool_list","pool_claim"]);
   add("并行任务","批量启动沙箱，逐项检查结果和清理。","分别测试两个版本，比较运行结果。",["batch","sandbox_exec"]);
   add("保存制品","保留运行结果，之后可以独立取回。","把本次构建报告保存为制品。",["artifacts"]);
+  if(health.workflow){
+    add("项目存储","按授权列出项目、文件和构建版本。","查看我的项目空间，找出最近的构建版本。",["storage_list"]);
+    add("文件分发","在沙箱间传送已核对的版本，按目标逐个核实。","把我选定的构建包发送到指定的 Windows 桌面，交付后告诉我实际文件名。",["project_files","storage_distribute"]);
+    add("多环境测试","提交已审核计划，分别检查结果、日志和回收状态。","运行我的兼容性计划，对比上次结果，只重试已确认的失败项。",["test_workflows"]);
+  }
   add("任务中心","在已有沙箱中定时执行，检查结果或取消后续任务。","每隔五分钟检查一次构建结果，共检查三次。",["job_submit","job_list"]);
   add("远程开发","在沙箱中编辑、编译和测试，保存项目与依赖缓存。","用 GoldenHoop 开发这个项目，只在远程运行和安装依赖。先确认同步范围和网络权限，完成后保存版本。",["dev_workspace"]);
   add("交互预览","在独立页面操作应用，支持表单和 WebSocket。","帮我打开沙箱 8000 端口的交互预览。",["interactive_preview"]);
   add("内存副本","管理员确认后，从同一休眠状态创建独立副本。","确认工作负载可安全重复执行后，为我的休眠桌面创建两个副本。",["memory_fork"]);
   if(actions.has("sandbox_launch")){
     add("统一沙箱","选择环境、保存方式和联网范围，以固定 ID 继续上次工作。","打开我的 Python 项目，确认上次保存的版本。",["sandbox_launch"]);
+    if(health.shared_control&&fresh.has("kubernetes-qemu-console")){
+      const catalog=await request("v1/sandboxes/catalog").catch(err=>{
+        if(err.status===401||err.name==="AbortError")throw err;
+        return null;
+      });
+      const disks=catalog?.can_create?catalog.environments?.filter(e=>e.qemu&&e.os==="windows"&&e.ready&&!e.managed)||[]:[];
+      if(disks.some(e=>e.project_disk))add("Windows 项目盘","保留独立数据盘，重开时重置系统盘。Agent 需单独获得目标版本的权限。",
+        "先检查可用的 Windows 版本和项目盘权限，告诉我能保留哪些文件。",["sandbox_launch"]);
+      if(disks.some(e=>e.hibernate))add("Windows 休眠","保存系统盘、内存和设备状态。唤醒后用固定 ID 确认新的运行实例。",
+        "检查这台 Windows 桌面能否休眠，先不要停止它。",["sandbox_launch"]);
+    }
     add("为开发环境开启桌面","在支持的开发环境中开启图形界面，与终端共用文件。","在当前沙箱开启桌面，保留正在运行的程序。",["development_desktop"]);
     add("环境变量","调整普通变量，对新命令生效。","将沙箱的 RUST_LOG 改为 warn，再用新命令验证。",["workspace_variables"]);
     add("工作目录扩容","对支持在线扩容的环境，先确认容量和可选范围。","检查这个项目可用的工作目录容量。",["workspace_resize"]);

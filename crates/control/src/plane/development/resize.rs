@@ -26,7 +26,7 @@ async fn capacity(m: &Member, sid: Uuid, limit: Option<u32>) -> Result<Workspace
         || state.workspace_mib == 0
         || state.workspace_mib > state.requested_mib
         || state.requested_mib > state.maximum_mib
-        || state.maximum_mib > 4096
+        || u64::from(state.maximum_mib) > goldenhoop_protocol::capacity::MAX_MEMORY_MIB
         || limit.is_some_and(|n| n != state.requested_mib)
     {
         return Err(Fault::conflict("Workspace resize receipt mismatch"));
@@ -47,7 +47,7 @@ pub(super) async fn change(
         .ok_or_else(|| Fault::conflict("Workspace session changed"))?;
     if requested
         .workspace_mib
-        .is_some_and(|n| n == 0 || u64::from(n) > w.settings.memory_mib.min(4096))
+        .is_some_and(|n| n == 0 || u64::from(n) > w.settings.memory_mib)
     {
         return Err(invalid());
     }

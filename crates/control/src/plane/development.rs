@@ -10,7 +10,9 @@ mod agents;
 mod catalog;
 mod checkpoint;
 mod connections;
+mod desktop_tools;
 mod disks;
+pub(super) use disks::reconcile_disks;
 mod display;
 mod launch;
 mod network;
@@ -20,7 +22,10 @@ mod resize;
 mod settings;
 mod versions;
 mod vm;
+mod vm_web;
+pub(in crate::plane) use vm_web::start_vm_web;
 mod warm;
+pub(in crate::plane) mod workflow;
 pub(crate) use catalog::Hub;
 use catalog::MAX_ARCHIVE;
 const CONFLICT: StatusCode = StatusCode::CONFLICT;
@@ -48,7 +53,9 @@ impl IntoResponse for Fault {
             StatusCode::CONFLICT => ErrorCode::Conflict,
             StatusCode::FORBIDDEN => ErrorCode::Forbidden,
             StatusCode::NOT_FOUND => ErrorCode::NotFound,
-            StatusCode::PAYLOAD_TOO_LARGE => ErrorCode::QuotaExceeded,
+            StatusCode::PAYLOAD_TOO_LARGE | StatusCode::TOO_MANY_REQUESTS => {
+                ErrorCode::QuotaExceeded
+            }
             s if s.is_server_error() => ErrorCode::BackendUnavailable,
             _ => ErrorCode::InvalidRequest,
         };
@@ -109,6 +116,8 @@ struct Settings {
     memory: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     machine: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    project_mib: Option<u32>,
     #[serde(default)]
     idle_seconds: u32,
     #[serde(default)]
@@ -131,8 +140,8 @@ impl Settings {
             || self.name.chars().any(char::is_control)
             || !envs.contains(&self.environment)
             || !(120..=86400).contains(&self.ttl_seconds)
-            || !(256..=16384).contains(&self.memory_mib)
-            || !(250..=8000).contains(&self.cpu_millis)
+            || !(256..=goldenhoop_protocol::capacity::MAX_MEMORY_MIB).contains(&self.memory_mib)
+            || !(250..=goldenhoop_protocol::capacity::MAX_CPU_MILLIS).contains(&self.cpu_millis)
             || !self.valid_defaults()
         {
             return Err(invalid());
@@ -143,6 +152,8 @@ impl Settings {
 #[derive(Clone, Serialize, Deserialize)]
 struct Workspace {
     id: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    space: Option<Uuid>,
     owner: Uuid,
     settings: Settings,
     version: i64,
@@ -167,6 +178,10 @@ struct Workspace {
     extra_hosts: std::collections::BTreeSet<String>,
     #[serde(default)]
     network_revision: u64,
+    // A suspended VMI must restore its original PCI topology even if the
+    // owner disabled web access on an already attached interface.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    retained_nic: bool,
     sandbox: Option<Uuid>,
     lease: Uuid,
     ready: bool,
@@ -174,15 +189,29 @@ struct Workspace {
     workspace_mib: Option<u64>,
     #[serde(default)]
     retained_workspace_mib: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending_disk: Option<goldenhoop_control::qemu::CopyOrder>,
     #[serde(default)]
     retiring: Option<Uuid>,
     expires_at: Option<String>,
 }
 impl Workspace {
+    fn charge_scope(&self) -> goldenhoop_store::capacity::Scope {
+        goldenhoop_store::capacity::Scope {
+            owner: self.owner,
+            project: self.id,
+            template: goldenhoop_store::capacity::template_scope(
+                &self.settings.environment,
+                self.settings.memory,
+            )
+            .to_string(),
+        }
+    }
     fn new(owner: Uuid, settings: Settings) -> Self {
         Self {
             id: Uuid::new_v4(),
             owner,
+            space: None,
             settings,
             version: 0,
             agent_save: None,
@@ -196,11 +225,13 @@ impl Workspace {
             saved_at: None,
             extra_hosts: Default::default(),
             network_revision: 0,
+            retained_nic: false,
             sandbox: None,
             lease: Uuid::new_v4(),
             ready: false,
             workspace_mib: None,
             retained_workspace_mib: None,
+            pending_disk: None,
             retiring: None,
             expires_at: None,
         }
@@ -231,7 +262,11 @@ impl Unified {
                 || (edit
                     && (!k.permissions.contains(&KeyPermission::Write)
                         || !k.permissions.contains(&KeyPermission::Execute)))
-                || (net != Network::Offline && !k.permissions.contains(&KeyPermission::Network))
+                || if let Some(web) = self.browser_web {
+                    !accounts::permits(web, net)
+                } else {
+                    net != Network::Offline && !k.permissions.contains(&KeyPermission::Network)
+                }
         }) {
             return Err(Fault(
                 FORBIDDEN,
@@ -297,13 +332,23 @@ impl Unified {
                             w.released();
                         }
                     }
+                    let history = if let Some(store) = &hub.registry {
+                        let budget = store.budget().await.map_err(|_| internal())?;
+                        goldenhoop_protocol::capacity::limit(
+                            &budget.effective(owner, ""),
+                            goldenhoop_protocol::capacity::Metric::Versions,
+                            3,
+                        )
+                    } else {
+                        3
+                    };
                     Ok(Json(json!({"items":items,"environments":envs,"can_edit":self.dev_permit(true,Network::Offline).is_ok(),
- "can_network":self.dev_permit(true,Network::Public).is_ok(),"allowlist":defaults.domains,"source_groups":defaults.groups(),
- "max_archive_bytes":MAX_ARCHIVE,"history":3})).into_response())
+ "can_network":self.dev_permit(true,Network::Allowlist).is_ok(),"can_public":self.dev_permit(true,Network::Public).is_ok(),"allowlist":defaults.domains,"source_groups":defaults.groups(),
+ "max_archive_bytes":MAX_ARCHIVE,"history":history,"resource_policy":hub.registry.is_some()})).into_response())
                 }
                 Method::POST => {
                     let settings: Settings = serde_json::from_value(body).map_err(|_| invalid())?;
-                    self.check_environment(hub, &settings).await?;
+                    self.check_environment(hub, &settings, None).await?;
                     if settings.memory {
                         return Err(invalid());
                     }
@@ -320,8 +365,9 @@ impl Unified {
             };
         }
         let id = Uuid::parse_str(rest[0]).map_err(|_| invalid())?;
-        let _lock = hub.locks[id.as_bytes()[0] as usize % hub.locks.len()]
-            .try_lock()
+        let _lock = hub
+            .workspace_lock(id)?
+            .try_lock_owned()
             .map_err(|_| Fault::conflict("Workspace busy. Wait for the pending operation"))?;
         let mut w = hub.read(owner, id).await?;
         if w.settings.vm() && matches!(&rest[1..], ["resize"] | ["expand"] | ["source"]) {
@@ -335,6 +381,7 @@ impl Unified {
                 (method.as_str(), &rest[1..]),
                 ("GET", []) | ("PUT", ["variables"])
             )
+            && !(w.settings.vm() && matches!(&rest[1..], ["allowlist"] | ["desktop-network"]))
         {
             return Err(Fault::conflict(
                 "Use the desktop lifecycle for a memory sandbox",
@@ -342,7 +389,13 @@ impl Unified {
         }
         if rest[1..] == ["allowlist"] {
             self.dev_permit(true, Network::Allowlist)?;
+            if w.settings.vm() {
+                self.workspace_image(hub, &w.settings, w.space).await?;
+            }
             return hub.hosts(&mut w, method, body).await;
+        }
+        if rest[1..] == ["desktop-network"] && method == Method::PUT {
+            return self.change_desktop_network(hub, &mut w, body).await;
         }
         if method == Method::GET && rest.len() == 1 {
             return Ok(
@@ -391,7 +444,7 @@ impl Unified {
                 let next = body["memory_mib"].as_u64().ok_or_else(invalid)?;
                 if body["sandbox_id"] != old.to_string()
                     || body["confirm_restart"] != true
-                    || ![2048, 4096, 8192].contains(&next)
+                    || next > goldenhoop_protocol::capacity::MAX_MEMORY_MIB
                     || next <= w.settings.memory_mib
                     || next / 2 <= w.workspace_mib.unwrap_or(0)
                 {
@@ -408,6 +461,7 @@ impl Unified {
                 let mut replacement = w.clone();
                 replacement.released();
                 replacement.settings.memory_mib = next;
+                replacement.retained_workspace_mib = Some((next / 2) as u32);
                 let boot = self
                     .open_dev(config, limit, hub, &mut replacement, false)
                     .await;
@@ -434,7 +488,7 @@ impl Unified {
             }
             (Method::PUT, []) => {
                 let settings: Settings = serde_json::from_value(body).map_err(|_| invalid())?;
-                self.check_environment(hub, &settings).await?;
+                self.check_environment(hub, &settings, w.space).await?;
                 self.check_display(config, &settings)?;
                 self.dev_permit(true, settings.network)?;
                 hub.check_connections(owner, &settings).await?;
@@ -480,6 +534,7 @@ impl Unified {
                     return Err(missing());
                 }
                 w.version = version;
+                w.agent_save = None;
                 w.saved_at = hub
                     .revisions(id)
                     .await?
@@ -533,12 +588,12 @@ impl Unified {
             ));
         }
         let member = self.dev_member()?;
-        if w.settings.machine && action == "save" {
+        if (w.settings.machine || w.settings.project_mib.is_some()) && action == "save" {
             return Err(Fault::conflict(
                 "A retained system persists on its private disk",
             ));
         }
-        if action != "abandon" && !w.settings.machine {
+        if action != "abandon" && !w.settings.machine && w.settings.project_mib.is_none() {
             if !w.ready {
                 return Err(Fault::conflict("Workspace is still being prepared"));
             }
@@ -569,7 +624,7 @@ impl Unified {
         publish: bool,
     ) -> Result<(), Fault> {
         if w.settings.vm() {
-            self.workspace_image(hub, &w.settings).await?;
+            self.workspace_image(hub, &w.settings, w.space).await?;
         }
         if let Some(sid) = w.sandbox.filter(|_| w.ready) {
             if !w.settings.startup.is_empty() && w.startup_execution.is_none() {
@@ -582,14 +637,13 @@ impl Unified {
         }
         let member = self.dev_member()?;
         self.check_display(config, &w.settings)?;
+        if publish {
+            hub.promote_selected(w).await?;
+        }
         if w.settings.vm() {
             return self.open_vm(hub, w).await;
         }
         hub.check_connections(w.owner, &w.settings).await?;
-        let _permit = timeout(Duration::from_secs(25), hub.copies.acquire())
-            .await
-            .map_err(|_| Fault::conflict("Archive transfer busy"))?
-            .map_err(|_| internal())?;
         if publish && w.sandbox.is_none() && w.settings.prefer_warm {
             self.try_warm(hub, w).await?;
         }
@@ -601,9 +655,12 @@ impl Unified {
  .header("idempotency-key",format!("dev-{}-{}",w.id,w.lease))
  .header(header::CONTENT_TYPE,"application/json")
  .body(Body::from(json!({"ttl_seconds":spec.ttl_seconds,"cpu_millis":spec.cpu_millis,"memory_bytes":spec.memory_mib<<20}).to_string())).map_err(|_|invalid())?;
-            let result = self
+            let mut result = self
                 .environment(&spec.environment, "sandboxes", request)
                 .await?;
+            if member.direct.is_some() {
+                result.extensions_mut().insert(w.charge_scope());
+            }
             let response = self.create(config, result, limit).await?;
             if !response.status().is_success() {
                 return Err(Fault(
@@ -625,12 +682,23 @@ impl Unified {
         };
         checkpoint::running(member, sid).await?;
         w.provision_workspace(member, sid).await?;
+        let _transfer = if w.version > 0 {
+            Some(
+                timeout(Duration::from_secs(25), hub.copies.acquire())
+                    .await
+                    .map_err(|_| Fault::conflict("Archive transfer busy"))?
+                    .map_err(|_| internal())?,
+            )
+        } else {
+            None
+        };
         let archive = if w.version == 0 {
             None
         } else {
             Some(hub.archive(w).await?)
         };
         w.workspace_mib = Some(checkpoint::prepare(member, sid, archive, w.lease).await?);
+        drop(_transfer);
         w.ready = true;
         if w.settings.display.is_some() {
             self.ensure_display(hub, w, sid).await?;

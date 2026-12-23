@@ -6,7 +6,6 @@ use super::*;
 use lifecycle::{check_quota, insert_sandbox};
 
 pub const POOL_CREATE_SCOPE: &str = "sandbox-pools:create";
-const MAX_ACTIVE_POOLS: i64 = 16;
 const READY_WINDOW_MS: i64 = 5_000;
 const REFILL_INTERVAL_MS: i64 = 3_000;
 const MAX_PAGE: u32 = 50;
@@ -41,17 +40,7 @@ impl Store {
             return Ok(result);
         }
         validate_pool(profile, spec)?;
-        let active: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM sandbox_pools WHERE retired_at IS NULL")
-                .fetch_one(&mut *tx)
-                .await
-                .map_err(db)?;
-        if active >= MAX_ACTIVE_POOLS {
-            return Err(ApiError::new(
-                ErrorCode::QuotaExceeded,
-                "active sandbox pool quota exceeded",
-            ));
-        }
+        crate::capacity::pool_ceiling(&mut tx, spec, true).await?;
         sqlx::query("INSERT INTO sandbox_pools(id,profile,spec,created_at) VALUES($1,$2,$3,$4)")
             .bind(id.to_string())
             .bind(&spec.template.profile)
@@ -108,6 +97,15 @@ impl Store {
         id: Uuid,
         key: &str,
     ) -> Result<SandboxPoolClaim, ApiError> {
+        self.claim_scoped_pool(id, key, None).await
+    }
+    /// Transfer a prewarmed allocation without charging the installation twice.
+    pub async fn claim_scoped_pool(
+        &self,
+        id: Uuid,
+        key: &str,
+        account: Option<&crate::capacity::Scope>,
+    ) -> Result<SandboxPoolClaim, ApiError> {
         let mut tx = self.begin_write().await?;
         let pool = read(&mut tx, id).await?;
         let scope = format!("sandbox-pools:{id}:claim");
@@ -157,6 +155,18 @@ impl Store {
                 "sandbox pool has no ready capacity",
             )
         })?;
+        if let Some(account) = account {
+            let sid = slot.parse().map_err(|_| internal())?;
+            crate::capacity::charge(
+                &mut tx,
+                sid,
+                Some(account),
+                &pool.spec.template,
+                &pool.spec.template.resources,
+                true,
+            )
+            .await?;
+        }
         let updated = sqlx::query(
             "UPDATE sandbox_pool_slots SET claimed_at=$1 WHERE sandbox_id=$2 AND claimed_at IS NULL",
         )
@@ -260,7 +270,9 @@ impl Store {
         .fetch_one(&mut *tx)
         .await
         .map_err(db)?;
-        let target = target_inventory(&mut tx, id, &pool.spec, now, live, burst_slots).await?;
+        let target = target_inventory(&mut tx, id, &pool.spec, now, live, burst_slots)
+            .await?
+            .min(crate::capacity::pool_ceiling(&mut tx, &pool.spec, false).await?);
         let mut error = native_validation
             .and_then(|()| {
                 let profile = registered
@@ -534,7 +546,7 @@ fn validate_pool(profile: &RuntimeProfile, spec: &CreateSandboxPool) -> Result<(
         ));
     }
     validate_create(profile, &spec.template)?;
-    if !(1..=MAX_SANDBOX_POOL_IDLE).contains(&spec.idle_replicas)
+    if !(1..=MAX_WORKBENCH_IDLE).contains(&spec.idle_replicas)
         || spec.min_remaining_seconds < 15
         || spec.template.ttl_seconds < u64::from(spec.min_remaining_seconds) + 15
         || spec.template.ttl_seconds > 86_400
@@ -545,7 +557,7 @@ fn validate_pool(profile: &RuntimeProfile, spec: &CreateSandboxPool) -> Result<(
     {
         return Err(ApiError::new(
             ErrorCode::InvalidRequest,
-            "pool needs 1..=8 idle replicas, sufficient remaining TTL, and a plain default-network template",
+            "pool needs a supported idle target, sufficient remaining TTL, and a plain default-network template",
         ));
     }
     Ok(())

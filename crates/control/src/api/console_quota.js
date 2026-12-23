@@ -46,7 +46,10 @@ export function quotaPanel(status, {button, form, openPanel, request, complete, 
       element("small","配额不能低于已分配量。沙箱回收完成后，资源会自动释放。"),save);
   }
   const rows = dimensions.map(([title, name, key, format]) => {
-    const limit = String(limits[name]) + (name === "memory_gib" ? " GiB" : "");
+    const exact=status.exact_limits;
+    const limit=exact?(name==="cpu_cores"&&exact.cpu_millis!=null?String(exact.cpu_millis/1000):
+      name==="memory_gib"&&exact.memory_mib!=null?bytes(exact.memory_mib*1048576):
+      String(exact[key]??limits[name])+(name==="memory_gib"?" GiB":"")):String(limits[name])+(name==="memory_gib"?" GiB":"");
     const reserved = format(used[key]);
     const meter = element("progress");
     meter.max = used[key] + available[key] || 1;

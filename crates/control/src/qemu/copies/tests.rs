@@ -40,6 +40,8 @@ fn setup() -> (tempfile::TempDir, Registry, Job) {
         target_uid: Some(Uuid::new_v4()),
         pod_uid: Some(Uuid::new_v4()),
         view: CopyView {
+            space: None,
+            image_version: None,
             id: Uuid::new_v4(),
             action: CopyAction::Prepare,
             name: "test".into(),
@@ -51,6 +53,13 @@ fn setup() -> (tempfile::TempDir, Registry, Job) {
             phase: Step::Copying,
             created_at: Utc::now(),
             completed_at: None,
+            deleted_at: None,
+            started_at: None,
+            updated_at: None,
+            attempts: 0,
+            retries: 0,
+            node: None,
+            retry_from: None,
             bytes: GIB,
             written: None,
             sha256: None,
@@ -143,6 +152,8 @@ async fn fenced_restore_points_and_immutable_versions() {
     point.target_uid = Some(Uuid::new_v4());
     r.commit_job(&point).unwrap();
     let mut restore = CopyOrder {
+        space: None,
+        image_version: None,
         actor: j.actor,
         action: CopyAction::Restore,
         request: Uuid::new_v4(),
@@ -160,21 +171,192 @@ async fn fenced_restore_points_and_immutable_versions() {
     restore.point = None;
     assert!(r.queue_copy(restore).is_err());
     let mut next = point.clone();
+    let boot = super::super::BootDefaults {
+        cpu_millis: 2000,
+        memory_mib: 2048,
+    };
+    r.set_boot_defaults(version, j.expected.as_deref().unwrap(), None, Some(boot))
+        .unwrap();
     next.view.action = CopyAction::SaveVersion;
+    next.view.image_version = Some("v4.0.1-team.2".into());
     next.view.result_id = Uuid::new_v4();
     next.view.sha256 = Some("c".repeat(64));
     next.target_uid = Some(Uuid::new_v4());
     r.commit_result(&next).unwrap();
     assert!(r.published(&environment(next.view.result_id)).is_err());
     assert_eq!(
+        r.record(next.view.result_id).unwrap().boot_defaults,
+        Some(boot)
+    );
+    r.set_boot_defaults(version, j.expected.as_deref().unwrap(), Some(boot), None)
+        .unwrap();
+    r.commit_result(&next).unwrap();
+    assert_eq!(
+        r.record(next.view.result_id).unwrap().boot_defaults,
+        Some(boot)
+    );
+    assert_eq!(
         r.record(next.view.result_id).unwrap().image.sha256,
         next.view.sha256
     );
+    assert_eq!(
+        r.record(next.view.result_id).unwrap().image.image_version,
+        next.view.image_version
+    );
     assert_eq!(r.record(version).unwrap().image.sha256, j.expected);
+    assert_eq!(r.record(version).unwrap().image.image_version, None);
+    let mut conflict = next.clone();
+    conflict.view.image_version = Some("v4.0.1-team.3".into());
+    assert!(r.commit_result(&conflict).is_err());
     next.target_uid = Some(Uuid::new_v4());
     assert!(r.commit_result(&next).is_err());
     r.reserve_system(project, Uuid::new_v4(), version, &mut request)
         .unwrap();
     Driver::new(r.clone(), false).validate(&request).unwrap();
     assert!(Driver::new(r, false).warm(&request).is_err());
+}
+
+#[test]
+fn closed_disk_history_remains_idempotent_outside_the_live_index() {
+    let (_tmp, r, mut j) = setup();
+    j.view.phase = Step::Ready;
+    j.view.completed_at = Some(Utc::now());
+    j.view.action = CopyAction::Snapshot;
+    r.commit_job(&j).unwrap();
+    assert!(!r.archive_closed(&j).unwrap());
+    let completed = j.view.completed_at;
+    j.view.phase = Step::Deleted;
+    j.view.deleted_at = Some(Utc::now());
+    r.commit_job(&j).unwrap();
+    assert!(r.archive_closed(&j).unwrap());
+    assert!(!r.copy_path(j.view.id).exists());
+    assert!(r.archive_path(j.view.id).exists());
+    assert!(r.jobs().unwrap().is_empty());
+    assert!(r.disk_tasks(j.actor).unwrap().is_empty());
+    assert_eq!(r.job(j.view.id).unwrap().view.completed_at, completed);
+    assert!(r.delete_point(j.actor, j.view.id).is_ok());
+    assert!(r.task(Uuid::new_v4(), j.view.id).is_err());
+    assert!(
+        r.queue_copy(CopyOrder {
+            space: None,
+            image_version: None,
+            action: j.view.action,
+            image: j.view.image,
+            actor: j.actor,
+            request: j.view.id,
+            name: j.view.name,
+            project: j.view.project,
+            generation: j.view.generation,
+            point: None
+        })
+        .is_err()
+    );
+}
+
+#[test]
+fn a_sub_gib_disk_uses_the_same_reservation_before_and_after_cdi_padding() {
+    use goldenhoop_protocol::capacity::{Caps, Metric};
+    let (_folder, r, mut first) = setup();
+    first.view.bytes = 8 * 1024 * 1024;
+    first.view.phase = Step::Queued;
+    r.commit_job(&first).unwrap();
+    let mut plan = Budget::default();
+    plan.document
+        .policy
+        .users
+        .insert(first.actor, Caps::from([(Metric::DiskMib, 1500)]));
+    r.set_copy_budget(plan).unwrap();
+    let image = r.record(first.view.image).unwrap().image;
+    let order = CopyOrder {
+        space: None,
+        image_version: None,
+        action: CopyAction::Prepare,
+        actor: first.actor,
+        request: Uuid::new_v4(),
+        image: first.view.image,
+        project: Uuid::new_v4(),
+        generation: 0,
+        name: "next".into(),
+        point: None,
+    };
+    for phase in [
+        Step::Queued,
+        Step::Allocating,
+        Step::Copying,
+        Step::Verifying,
+    ] {
+        first.view.phase = phase;
+        if phase == Step::Verifying {
+            first.view.bytes = GIB
+        }
+        r.commit_job(&first).unwrap();
+        assert_eq!(r.disk_usage().unwrap()["global"]["disk_mib"], 1024);
+        assert_eq!(
+            r.admit_copy(&order, &image).unwrap_err().code,
+            ErrorCode::QuotaExceeded
+        );
+        assert_eq!(
+            r.copy_capacity(first.actor, &image).unwrap()["working_disks"],
+            0
+        );
+    }
+}
+
+#[tokio::test]
+async fn cancel_before_allocation_is_fenced_and_replayable() {
+    let (_d, r, mut j) = setup();
+    j.view.phase = Step::Queued;
+    j.target_uid = None;
+    j.pod_uid = None;
+    let id = j.view.id;
+    let project = j.view.project;
+    r.commit_job(&j).unwrap();
+    assert!(r.cancel_copy(Uuid::new_v4(), id, project, 0).await.is_err());
+    assert!(r.cancel_copy(j.actor, id, project, 1).await.is_err());
+    assert!(r.cancel_copy(j.actor, id, Uuid::new_v4(), 0).await.is_err());
+    assert_eq!(r.job(id).unwrap().view.phase, Step::Queued);
+    assert_eq!(
+        r.cancel_copy(j.actor, id, project, 0)
+            .await
+            .unwrap()
+            .task_state(),
+        "cancelling"
+    );
+    assert!(r.check_disk_idle(project).is_err());
+    r.reconcile_copy(id).await.unwrap();
+    assert_eq!(
+        r.cancel_copy(j.actor, id, project, 0)
+            .await
+            .unwrap()
+            .task_state(),
+        "cancelled"
+    );
+    assert!(r.check_disk_idle(project).is_ok());
+    assert_eq!(r.copy_reservations().unwrap(), 0);
+    assert_eq!(r.disk_usage().unwrap()["global"]["working_disks"], 0);
+    assert!(r.restart_failed(j.actor, id).is_err());
+    assert!(r.retry_copy(j.actor, id).is_err());
+    assert_eq!(r.record(j.view.image).unwrap().pv_uid, Some(j.source_uid));
+}
+
+#[tokio::test]
+async fn cancelling_copy_never_removes_published_data_or_source() {
+    let (_d, r, mut j) = setup();
+    let v = &mut j.view;
+    v.started_at = Some(Utc::now());
+    let (id, project) = (v.id, v.project);
+    for phase in [Step::Verifying, Step::Ready, Step::Deleting, Step::Cleaning] {
+        j.view.phase = phase;
+        r.commit_job(&j).unwrap();
+        assert!(r.cancel_copy(j.actor, id, project, 0).await.is_err());
+        assert_eq!(r.job(id).unwrap().view.phase, phase);
+    }
+    j.view.phase = Step::Copying;
+    r.commit_job(&j).unwrap();
+    r.cancel_copy(j.actor, id, project, 0).await.unwrap();
+    let mut cancelled = r.job(id).unwrap();
+    assert!(cancelled.view.cancelling());
+    cancelled.target_uid = Some(cancelled.source_uid);
+    assert!(r.finish_cancel(&mut cancelled).await.is_err());
+    assert!(r.check_disk_idle(project).is_err());
 }

@@ -38,7 +38,7 @@ export function panelNavigation(dialog, activity, failed) {
     backButton.hidden = !parent;
     backButton.title = parent ? "返回「"+parent.title+"」" : "";
     closeButton.title = parent ? "关闭全部窗口" : "关闭";
-    body.replaceChildren(...frame.nodes);
+    body.replaceChildren(...frame.nodes.filter(item=>item!=null));
     error.textContent = frame.error || "";
     if (!dialog.open) dialog.showModal();
     dialog.append(activity);

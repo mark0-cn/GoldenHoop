@@ -1,0 +1,42 @@
+[Unit]
+Description=GoldenHoop desktop operation
+
+[Service]
+Type=exec
+ExecStart=/usr/local/libexec/goldenhoop-desktop-node
+EnvironmentFile=/etc/goldenhoop-desktop-tools.conf
+Environment=HOME=/nonexistent
+StandardInput=socket
+StandardOutput=inherit
+# libvirt errors may include guest file or command data.
+StandardError=null
+Restart=no
+RuntimeMaxSec=30min
+TimeoutStopSec=5s
+LimitCORE=0
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+InaccessiblePaths=-/etc/goldenhoop -/etc/rancher -/var/lib/goldenhoop-installer -/var/lib/rancher -/run/k3s -/run/containerd -/run/docker.sock
+MemoryMax=160M
+TasksMax=16

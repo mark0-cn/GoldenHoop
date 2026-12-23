@@ -13,6 +13,7 @@ mod archive;
 mod database;
 mod files;
 mod gateway;
+mod systems;
 
 #[derive(clap::Args)]
 pub(super) struct Options {
@@ -67,6 +68,8 @@ struct Config {
     gateway_owner: Option<PathBuf>,
     postgres: Option<database::Postgres>,
     directories: BTreeMap<String, PathBuf>,
+    #[serde(default)]
+    system_disks: BTreeMap<Uuid, systems::Volume>,
     s3: Option<S3>,
     #[serde(default)]
     witnesses: BTreeMap<String, String>,
@@ -91,6 +94,8 @@ struct Manifest {
     gateway: Option<gateway::Receipt>,
     object_binding: Option<String>,
     entries: files::Inventory,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    system_disks: BTreeMap<Uuid, systems::Receipt>,
 }
 
 impl Config {
@@ -122,6 +127,7 @@ impl Config {
             files::disjoint(source, &self.repository)?;
             files::copy(source, &payload.join("directories").join(name))?;
         }
+        let system_disks = systems::capture(&self.system_disks, &self.repository, &payload)?;
         let gateway = if let Some(owner) = &self.gateway_owner {
             Some(gateway::capture(owner, &payload, self.installation_id).await?)
         } else {
@@ -149,7 +155,8 @@ impl Config {
             return Err("database changed during backup".into());
         }
         let manifest = Manifest {
-            format: 1,
+            format: if system_disks.is_empty() { 1 } else { 2 },
+            system_disks,
             installation_id: self.installation_id,
             created_at: chrono::Utc::now(),
             database: before,
@@ -191,7 +198,14 @@ impl Config {
             return Err("manifest digest mismatch".into());
         }
         let manifest: Manifest = serde_json::from_slice(&raw)?;
-        if manifest.format != 1 || manifest.installation_id != self.installation_id {
+        if manifest.format
+            != (if manifest.system_disks.is_empty() {
+                1
+            } else {
+                2
+            })
+            || manifest.installation_id != self.installation_id
+        {
             return Err("unexpected backup format or installation identity".into());
         }
         Ok(manifest)
@@ -230,6 +244,7 @@ impl Config {
         if files::inventory(root)? != manifest.entries {
             return Err("missing, changed or unexpected backed-up data".into());
         }
+        systems::compare(&self.system_disks, &manifest.system_disks)?;
         if self.gateway_owner.is_some() != manifest.gateway.is_some() {
             return Err("gateway coverage differs from the recovery plan".into());
         }
@@ -293,6 +308,7 @@ impl Config {
             files::copy(&payload, &stage.path().join("payload"))?;
             self.validate(&stage.path().join("payload"), &manifest, drill)
                 .await?;
+            systems::materialize(&manifest.system_disks, stage.path())?;
             files::write(
                 &stage.path().join("manifest.json"),
                 &serde_json::to_vec_pretty(&manifest)?,
@@ -305,7 +321,7 @@ impl Config {
         }
         print_json(
             &serde_json::json!({"id":id,"installation_id":self.installation_id,
-            "verified":true,"isolated_drill":drill,"destination":destination,
+            "verified":true,"isolated_drill":drill,"destination":destination,"system_disks":manifest.system_disks.len(),
             "elapsed_ms":started.elapsed().as_millis(),
             "entries":manifest.entries.len(),"database":manifest.database,"witnesses":self.witnesses.len()}),
         )

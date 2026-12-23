@@ -22,12 +22,48 @@ struct BlobConfig {
 }
 #[derive(Clone)]
 pub struct Registry {
+    pub(super) copies: super::copies::Index,
     pub(super) cluster: Cluster,
     pub(super) blobs: BlobStore,
 }
+/// Administrator-selected defaults for new instances of one disk version.
+/// Runtime and account limits still apply to the actual request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BootDefaults {
+    pub cpu_millis: u32,
+    pub memory_mib: u64,
+}
+impl BootDefaults {
+    /// Require settings that the Windows runtime can represent exactly.
+    pub fn validate(self) -> Result<()> {
+        use goldenhoop_protocol::capacity::{MAX_CPU_MILLIS, MAX_MEMORY_MIB};
+        if !(1000..=MAX_CPU_MILLIS).contains(&self.cpu_millis)
+            || !self.cpu_millis.is_multiple_of(1000)
+            || !(256..=MAX_MEMORY_MIB).contains(&self.memory_mib)
+            || !self.memory_mib.is_multiple_of(256)
+        {
+            return Err(invalid("Use whole CPU cores and 256 MiB memory increments"));
+        }
+        Ok(())
+    }
+}
+
+/// Navigation defaults accompany an image without changing the disk identity.
+/// The network selection is a console suggestion. It is never a network grant.
+pub struct LaunchChoice {
+    pub image: Image,
+    pub boot: Option<BootDefaults>,
+    pub network: goldenhoop_protocol::WorkspaceNetwork,
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 pub(super) struct Record {
     pub(super) image: Image,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) boot_defaults: Option<BootDefaults>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) network_default: Option<goldenhoop_protocol::WorkspaceNetwork>,
     pub(super) cleared: bool,
     pub(super) pending: Option<Uuid>,
     pub(super) pv_uid: Option<Uuid>,
@@ -104,12 +140,28 @@ pub(super) fn try_lock(path: &Path, budget: Duration) -> Result<File> {
     }
 }
 fn storage(config: &Config) -> Result<BlobStore> {
+    assets(config, b"goldenhoop-qemu-imports-v1", "parts")
+}
+fn assets(config: &Config, domain: &[u8], directory: &str) -> Result<BlobStore> {
+    private_assets(
+        config.installation,
+        domain,
+        config.object_storage.as_deref(),
+        Some(config.root.join(directory)),
+    )
+}
+fn private_assets(
+    installation: Uuid,
+    domain: &[u8],
+    object: Option<&Path>,
+    root: Option<PathBuf>,
+) -> Result<BlobStore> {
     let mut seed = Sha256::new();
-    seed.update(b"goldenhoop-qemu-imports-v1");
-    seed.update(config.installation.as_bytes());
+    seed.update(domain);
+    seed.update(installation.as_bytes());
     let namespace =
         Uuid::from_slice(&seed.finalize()[..16]).map_err(|_| invalid("Invalid image namespace"))?;
-    if let Some(path) = &config.object_storage {
+    if let Some(path) = object {
         let spec: BlobConfig = serde_json::from_slice(&private_file(path, true)?)
             .map_err(|_| invalid("Invalid QEMU object storage settings"))?;
         let secret = |p: &Path| {
@@ -129,10 +181,36 @@ fn storage(config: &Config) -> Result<BlobStore> {
             namespace,
         )
     } else {
-        BlobStore::local(&config.root.join("parts"), namespace)
+        BlobStore::local(&root.ok_or_else(missing)?, namespace)
     }
 }
 impl Registry {
+    /// Dedicated shared-control deployments may configure an independent
+    /// object endpoint without enabling QEMU or exposing worker secrets.
+    pub fn workflow_store(
+        installation: Uuid,
+        provider: Option<&Self>,
+    ) -> Result<Option<BlobStore>> {
+        if let Some(path) = std::env::var_os("GOLDENHOOP_WORKFLOW_STORAGE") {
+            return private_assets(
+                installation,
+                b"goldenhoop-workflow-v1",
+                Some(Path::new(&path)),
+                None,
+            )
+            .map(Some);
+        }
+        provider.map(Self::project_storage).transpose()
+    }
+    /// Use a separate object prefix for project files. QEMU image collection
+    /// cannot enumerate, overwrite or reclaim those objects.
+    pub fn project_storage(&self) -> Result<BlobStore> {
+        assets(
+            &self.cluster.config,
+            b"goldenhoop-workflow-v1",
+            "project-files",
+        )
+    }
     /// Returns None unless this installation explicitly enabled the provider.
     /// Invalid configuration fails closed, including a changed namespace UID.
     pub async fn load(installation: Uuid) -> Result<Option<Self>> {
@@ -148,6 +226,8 @@ impl Registry {
         };
         let mut config: Config = serde_json::from_slice(&private_file(Path::new(&path), false)?)
             .map_err(|_| invalid("Invalid QEMU configuration"))?;
+        config.web = web::Provider::configured(&config.namespace)?;
+        config.desktop = desktop::Node::configured()?;
         config.copy_image = std::env::var_os("GOLDENHOOP_QEMU_COPY_IMAGE")
             .map(|v| {
                 v.into_string()
@@ -161,6 +241,7 @@ impl Registry {
         let blobs = Self::initialize(&config)?;
         Ok(Self {
             cluster: Cluster::new(config)?,
+            copies: Default::default(),
             blobs,
         })
     }
@@ -225,7 +306,16 @@ impl Registry {
     }
     pub(super) fn record(&self, id: Uuid) -> Result<Record> {
         let item: Record = read(&self.path(id))?;
-        if item.image.id != id {
+        if let Some(defaults) = item.boot_defaults {
+            defaults.validate()?;
+        }
+        if item.image.id != id
+            || item
+                .image
+                .image_version
+                .as_deref()
+                .is_some_and(|v| !valid_image_version(v))
+        {
             return Err(conflict("QEMU identity mismatch"));
         }
         Ok(item)
@@ -244,17 +334,49 @@ impl Registry {
     }
     /// Maximum size of one transferred file in bytes.
     pub fn max_size(&self) -> u64 {
-        self.cluster.config.upload_limit() * GIB
+        self.cluster
+            .config
+            .upload_limit()
+            .map_or(MAX_DISK, |g| g * GIB)
     }
     /// Maximum expanded guest disk size in bytes.
     pub fn max_disk_size(&self) -> u64 {
-        self.cluster.config.max_disk_gib * GIB
+        self.cluster
+            .config
+            .max_disk_gib
+            .map_or(MAX_DISK, |g| g * GIB)
     }
     /// Combined size allowed for all unfinished uploads in bytes.
     pub fn max_staging_size(&self) -> u64 {
-        self.cluster.config.max_staging_gib * GIB
+        self.cluster
+            .config
+            .max_staging_gib
+            .map_or(MAX_DISK, |g| g * GIB)
+    }
+    /// Configured limits for display, independent of the current free-space sample.
+    pub fn configured_limits(&self) -> Value {
+        let cfg = &self.cluster.config;
+        json!({"upload_gib":cfg.upload_limit(),"disk_gib":cfg.max_disk_gib,
+          "staging_gib":cfg.max_staging_gib,"reserve_gib":cfg.local_free_reserve_gib})
     }
     pub fn list(&self) -> Result<Vec<Image>> {
+        Ok(self
+            .launch_choices()?
+            .into_iter()
+            .map(|item| item.image)
+            .collect())
+    }
+    /// Read image identity and launch settings together from each atomic record.
+    pub fn list_with_boot_defaults(&self) -> Result<Vec<(Image, Option<BootDefaults>)>> {
+        Ok(self
+            .launch_choices()?
+            .into_iter()
+            .map(|item| (item.image, item.boot))
+            .collect())
+    }
+    /// Collect each version, its CPU and memory settings and the suggested
+    /// network menu selection from the same atomic receipt.
+    pub fn launch_choices(&self) -> Result<Vec<LaunchChoice>> {
         let mut items = Vec::new();
         for file in fs::read_dir(self.root()).map_err(io)? {
             let entry = file.map_err(io)?;
@@ -265,13 +387,17 @@ impl Registry {
                 .and_then(|s| s.strip_suffix(".json"))
                 .and_then(|s| s.parse().ok())
             {
-                let item = self.record(id)?.image;
-                if item.phase != Phase::Cancelled {
-                    items.push(item)
+                let item = self.record(id)?;
+                if item.image.phase != Phase::Cancelled {
+                    items.push(LaunchChoice {
+                        image: item.image,
+                        boot: item.boot_defaults,
+                        network: item.network_default.unwrap_or_default(),
+                    })
                 }
             }
         }
-        items.sort_by_key(|im| std::cmp::Reverse(im.created_at));
+        items.sort_by_key(|item| std::cmp::Reverse(item.image.created_at));
         Ok(items)
     }
     pub fn version_info(&self, environment: &str) -> Result<Image> {
@@ -294,6 +420,15 @@ impl Registry {
     /// Restricted versions require an independent access check in the workbench.
     /// Prewarming and ordinary API requests always use published().
     pub fn selected(&self, environment: &str, administrator: bool) -> Result<Image> {
+        self.selected_with_boot_defaults(environment, administrator)
+            .map(|(image, _)| image)
+    }
+    /// Resolve a launchable image and its defaults using the same visibility checks as selection.
+    pub fn selected_with_boot_defaults(
+        &self,
+        environment: &str,
+        administrator: bool,
+    ) -> Result<(Image, Option<BootDefaults>)> {
         let r = self.record(version(environment).ok_or_else(missing)?)?;
         if !administrator && r.image.admin_only {
             return Err(missing());
@@ -304,11 +439,26 @@ impl Registry {
         {
             return Err(conflict("QEMU template has not been published"));
         }
-        Ok(r.image)
+        Ok((r.image, r.boot_defaults))
     }
     /// Reserve staging space exactly once. Reusing the UUID with a different
     /// image description cannot replace, reopen or append to a published disk.
     pub fn begin(&self, id: Uuid, spec: Import) -> Result<Image> {
+        self.begin_versioned(id, spec, None)
+    }
+    /// Start an upload with a display label. Conflicting labels cannot reuse an upload ID.
+    pub fn begin_versioned(
+        &self,
+        id: Uuid,
+        spec: Import,
+        image_version: Option<String>,
+    ) -> Result<Image> {
+        if image_version
+            .as_deref()
+            .is_some_and(|v| !valid_image_version(v))
+        {
+            return Err(invalid("Invalid image version"));
+        }
         if !self.uploads_enabled() {
             return Err(unavailable("The CDI upload proxy is not configured"));
         }
@@ -328,7 +478,7 @@ impl Registry {
         let _lock = lock(&self.root().join("registry.lock"))?;
         if self.path(id).try_exists().map_err(io)? {
             let item = self.record(id)?.image;
-            return if item.spec == spec {
+            return if item.spec == spec && item.image_version == image_version {
                 Ok(item)
             } else {
                 Err(conflict("Request UUID already used"))
@@ -345,6 +495,7 @@ impl Registry {
         let _guard = self.guard(id)?;
         let image = Image {
             id,
+            image_version,
             spec,
             phase: Phase::Uploading,
             admin_only: false,
@@ -357,6 +508,8 @@ impl Registry {
         self.check_free(&image, &existing)?;
         self.write(&Record {
             image: image.clone(),
+            boot_defaults: None,
+            network_default: None,
             cleared: false,
             pending: None,
             pv_uid: None,
@@ -365,6 +518,101 @@ impl Registry {
             submitted: false,
         })?;
         Ok(image)
+    }
+    /// Set or clear defaults on the reviewed bytes only. A retry of the same
+    /// update succeeds. A stale editor cannot overwrite a different selection.
+    ///
+    /// # Errors
+    /// Reject invalid sizes, a stale digest or previous value, and disks in transition.
+    pub fn set_boot_defaults(
+        &self,
+        id: Uuid,
+        sha: &str,
+        previous: Option<BootDefaults>,
+        next: Option<BootDefaults>,
+    ) -> Result<Option<BootDefaults>> {
+        self.set_launch_defaults(id, sha, previous, next, None)
+            .map(|(boot, _)| boot)
+    }
+    /// Commit one guarded change to the resource pair and optional network
+    /// selection. Omitted network edits preserve the saved preference.
+    ///
+    /// # Errors
+    /// Reject stale edits, unsupported guests, invalid resources or unavailable networking.
+    pub fn set_launch_defaults(
+        &self,
+        id: Uuid,
+        sha: &str,
+        previous: Option<BootDefaults>,
+        next: Option<BootDefaults>,
+        network: Option<(
+            goldenhoop_protocol::WorkspaceNetwork,
+            goldenhoop_protocol::WorkspaceNetwork,
+        )>,
+    ) -> Result<(Option<BootDefaults>, goldenhoop_protocol::WorkspaceNetwork)> {
+        use goldenhoop_protocol::WorkspaceNetwork::Offline;
+        if !digest(sha) {
+            return Err(invalid("Invalid image digest"));
+        }
+        if let Some(value) = next {
+            value.validate()?;
+        }
+        let _access = self.distribution_lock(id)?;
+        let _guard = self.guard(id)?;
+        let mut r = self.record(id)?;
+        if !matches!(r.image.phase, Phase::Review | Phase::Published)
+            || r.pv_uid.is_none()
+            || r.trial_uid.is_some()
+            || r.image.sha256.as_deref() != Some(sha)
+        {
+            return Err(conflict("Review the current image and its digest"));
+        }
+        let current = r.network_default.unwrap_or_default();
+        let (before, after) = network.unwrap_or((current, current));
+        if after != Offline
+            && current != after
+            && (!self.web_configured() || r.image.spec.managed || !r.image.selectable(true))
+        {
+            return Err(invalid(
+                "A selectable display-only desktop and gateway are required",
+            ));
+        }
+        if r.boot_defaults == next && current == after {
+            return Ok((next, after));
+        }
+        if r.boot_defaults != previous || before != current {
+            return Err(conflict("Refresh the image boot settings before saving"));
+        }
+        r.boot_defaults = next;
+        r.network_default = (after != Offline).then_some(after);
+        self.write(&r)?;
+        Ok((next, after))
+    }
+    /// Label an existing unversioned disk once. Serialize with publication, and
+    /// bind the write to the exact reviewed bytes. Grants and IDs are unchanged.
+    pub fn label_version(&self, id: Uuid, sha: &str, label: &str) -> Result<Image> {
+        if !digest(sha) || !valid_image_version(label) {
+            return Err(invalid("Invalid image digest or version"));
+        }
+        let _access = self.distribution_lock(id)?;
+        let _guard = self.guard(id)?;
+        let mut r = self.record(id)?;
+        if !matches!(
+            r.image.phase,
+            Phase::Review | Phase::Published | Phase::Retired
+        ) || r.pv_uid.is_none()
+            || r.image.sha256.as_deref() != Some(sha)
+        {
+            return Err(conflict("Review the current image and its digest"));
+        }
+        match r.image.image_version.as_deref() {
+            Some(v) if v == label => return Ok(r.image),
+            Some(_) => return Err(conflict("This image version is already set")),
+            None => {}
+        }
+        r.image.image_version = Some(label.to_owned());
+        self.write(&r)?;
+        Ok(r.image)
     }
     /// Retry a part at the same offset with the same bytes. Never append
     /// past a hole, or acknowledge a chunk before reading back its digest.
@@ -407,6 +655,7 @@ impl Registry {
             self.check_free(&r.image, &self.list()?)?;
             self.write(&r)?;
         } else {
+            self.check_upload_headroom(&r.image)?;
             self.write(&r)?;
         }
         let stored = self.blobs.put(part, bytes).await?;
@@ -459,26 +708,36 @@ impl Registry {
             sha256: sha256.into(),
         })
     }
-    pub(super) fn parts(&self, r: &Record) -> Result<Vec<BlobRef>> {
-        if r.cleared || r.image.received == 0 {
-            return Ok(vec![]);
+    // Read the acknowledged prefix only. A large disk must not require a Vec
+    // of every part in memory for verification, CDI transfer or reclamation.
+    pub(super) fn parts(
+        &self,
+        r: &Record,
+    ) -> Result<impl ExactSizeIterator<Item = Result<BlobRef>> + Send + use<>> {
+        let total = if r.cleared { 0 } else { r.image.received };
+        if total > r.image.spec.bytes || total > MAX_DISK {
+            return Err(conflict("Invalid disk upload length"));
         }
-        let mut f = std::io::BufReader::new(
-            File::open(self.path(r.image.id).with_extension("parts")).map_err(io)?,
-        );
-        let mut left = r.image.received;
-        let mut parts = Vec::new();
-        while left > 0 {
-            let n = left.min(PART as u64);
-            parts.push(Self::decode(&mut f, n)?);
-            left -= n;
-        }
-        Ok(parts)
+        let count = usize::try_from(total.div_ceil(PART as u64)).map_err(|_| missing())?;
+        let mut index = if count == 0 {
+            None
+        } else {
+            let f = File::open(self.path(r.image.id).with_extension("parts")).map_err(io)?;
+            if f.metadata().map_err(io)?.len() < count as u64 * 80 {
+                return Err(conflict("Truncated disk upload index"));
+            }
+            Some(std::io::BufReader::new(f))
+        };
+        Ok((0..count).map(move |i| {
+            let bytes = (total - i as u64 * PART as u64).min(PART as u64);
+            Self::decode(index.as_mut().ok_or_else(missing)?, bytes)
+        }))
     }
     pub(super) async fn verify_parts(&self, r: &Record) -> Result<String> {
         let mut hash = Sha256::new();
         let mut offset = 0;
         for part in self.parts(r)? {
+            let part = part?;
             let data = self.blobs.read(&part).await?;
             if offset == 0
                 && Some(r.image.spec.capacity_with_limits(
@@ -499,17 +758,16 @@ impl Registry {
         Ok(sum)
     }
     pub(super) async fn clear_parts(&self, r: &mut Record) -> Result<()> {
-        use futures_util::{StreamExt, TryStreamExt, stream};
+        use futures_util::{TryStreamExt, stream};
+        // Validate every entry before deleting any blob. The per-image guard
+        // prevents uploads from replacing this index between passes.
+        self.parts(r)?.try_for_each(|part| part.map(|_| ()))?;
         let ids = self
             .parts(r)?
-            .into_iter()
-            .map(|v| v.id)
-            .chain(r.pending)
-            .collect::<Vec<_>>();
+            .map(|part| part.map(|p| p.id))
+            .chain(r.pending.map(Ok));
         stream::iter(ids)
-            .map(|id| self.blobs.delete(id))
-            .buffer_unordered(8)
-            .try_collect::<Vec<_>>()
+            .try_for_each_concurrent(8, |id| self.blobs.delete(id))
             .await?;
         r.pending = None;
         r.cleared = true;

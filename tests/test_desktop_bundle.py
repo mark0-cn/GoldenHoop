@@ -46,6 +46,15 @@ def make_source(folder):
     return files, source, archive
 
 
+NODE=dict(cpu_millis=6000,memory_mib=8192,free_mib=65536)
+def planned(dest, manifest, inputs, commands_only):
+    assert inputs==NODE
+    return dict(capacity=dict(cpu_millis=5000,memory_bytes=6553*1024**2,max_vms=5),
+                checkpoints=dict(max_bytes=24*1024**3,max_checkpoints=9),
+                max_resources=dict(cpu_millis=5000,memory_bytes=5*1024**3,pids=256),
+                max_ttl_seconds=86400)
+
+
 class DesktopBundle(unittest.TestCase):
     def test_package_rejects_an_obsolete_desktop_launcher(self):
         reviewed = (ROOT / "images/microvm/desktop/desktop.py").read_bytes()
@@ -201,12 +210,14 @@ except OSError:
                     builder.check_upstream(pins, files, tgz)
                 files[k].write_bytes(k.encode())
 
-    def test_fixed_endpoint_unit_pins_and_short_socket_path(self):
+    @patch.object(ctl,'native_policy',side_effect=planned)
+    def test_fixed_endpoint_unit_pins_and_short_socket_path(self,planner):
         with tempfile.TemporaryDirectory() as d:
             _, src, _ = make_source(Path(d))
             i = str(uuid.uuid4())
             m = ctl.metadata(src)
-            c = ctl.config(src, m, i)
+            c = ctl.config(src, m, i,inputs=NODE)
+            planner.assert_called_once_with(src,m,NODE,False)
             self.assertEqual(c['image'], 'sha256:'+c['desktop_rootfs_sha256'])
             self.assertGreater(c['checkpoints']['max_bytes'], 10*1024**3)
             self.assertLess(len(str(ctl.NATIVE.as_posix()+'/vm/'+'f'*12+'/j/firecracker/'+i+'/root/vsock.sock')), 108)
@@ -226,7 +237,7 @@ except OSError:
             self.assertIn('--disable-desktop',cli_units[ctl.API])
             for value in ('--desktop-origin','--desktop-assets','GOLDENHOOP_DESKTOP_IMAGE','--agent-image'):
                 self.assertFalse(any(value in unit for unit in cli_units.values()))
-            commands=ctl.config(src,m,i,True)
+            commands=ctl.config(src,m,i,True,NODE)
             self.assertNotIn('desktop_rootfs_sha256',commands)
             self.assertGreaterEqual(commands['max_resources']['memory_bytes'],1024**3)
             self.assertGreaterEqual(commands['max_ttl_seconds'],1800)
@@ -236,8 +247,8 @@ except OSError:
             self.assertIn('checkpoints', commands)
             # Reserve the manager once and the guest plus VMM overhead for every advertised desktop.
             slots = c['capacity']['max_vms']
-            self.assertEqual(slots, 2)
-            required = (768 + 128) * 1024**2 + slots * (c['max_resources']['memory_bytes'] + 256 * 1024**2)
+            self.assertEqual(slots, 5)
+            required = (768 + 128) * 1024**2 + slots * ((512 + 256) * 1024**2)
             self.assertGreaterEqual(c['capacity']['memory_bytes'], required)
             self.assertGreaterEqual(c['capacity']['cpu_millis'], slots * 1000)
             self.assertGreaterEqual(commands['capacity']['memory_bytes'] - reserve, 1024**3)
@@ -487,7 +498,8 @@ class RootSafety(unittest.TestCase):
                     return {'version':version,'worker_ready':True,'installation_id':i}
                 self.assertEqual(path,'/v1/profiles')
                 return [{'id':'local-firecracker','availability':'available','capabilities':['commands','files','memory_snapshot']}]
-            with patch.multiple(ctl,**paths, PORT=0), patch.object(ctl,'requirements'), \
+            with patch.object(ctl,'capacity_inputs',return_value=NODE) as measured, patch.object(ctl,'native_policy',side_effect=planned), \
+                 patch.multiple(ctl,**paths, PORT=0), patch.object(ctl,'requirements'), \
                  patch.object(ctl,'unit_property',side_effect=unit_property),patch.object(ctl,'sc',side_effect=fake_sc), \
                  patch.object(ctl,'namespace_ready',return_value=True),patch.object(ctl,'http',side_effect=fake_http), \
                  patch.object(ctl.shutil,'disk_usage',return_value=SimpleNamespace(free=32*1024**3)):
@@ -501,6 +513,7 @@ class RootSafety(unittest.TestCase):
                 self.assertEqual(ctl.install(src,False,None)['installation_id'],i)
                 self.assertEqual(original,(token.read_bytes(),token.stat().st_ino,disk.stat().st_ino))
                 self.assertEqual(ctl.check_installed(),i)
+                self.assertEqual(measured.call_count,2)  # preview and initial install only
                 changes.clear()
                 with self.assertRaisesRegex(ValueError,'another version, mode'): ctl.install(src,False,'sha256:'+'f'*64)
                 with self.assertRaisesRegex(ValueError,'another version, mode'): ctl.install(src,False,None,True)

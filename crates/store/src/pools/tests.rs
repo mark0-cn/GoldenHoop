@@ -366,6 +366,7 @@ async fn dashboard_hides_standby_and_pool_page_matches_individual_statistics() {
     }
     let dashboard = serde_json::to_value(store.sandbox_overview().await.unwrap()).unwrap();
     assert_eq!(dashboard["active"], 0);
+    assert!(store.current_workbench().await.unwrap().0.is_empty());
     store
         .claim_sandbox_pool(first.id, "claim-one")
         .await
@@ -402,4 +403,8 @@ async fn dashboard_window_is_bounded_after_ten_thousand_archived_rows() {
     let overview = db.sandbox_overview().await.unwrap();
     assert_eq!(overview.active, 11);
     assert_eq!(overview.items.len(), 8);
+    let (current, desktops) = db.current_workbench().await.unwrap();
+    assert_eq!(current.len(), 11);
+    assert!(current.iter().any(|s| s.id == first.sandbox.id));
+    assert!(desktops.is_empty());
 }

@@ -5,7 +5,6 @@ use k8s_openapi::api::core::v1::Volume;
 
 pub(crate) const PREVIOUS: &str = "goldenhoop.io/workspace-from-mib";
 pub(crate) const TARGET: &str = "goldenhoop.io/workspace-to-mib";
-pub(crate) const CEILING: u32 = 4096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Growth {
@@ -28,10 +27,7 @@ pub(crate) fn budget(spec: &AllocationSpec, scope: &Scope) -> Option<u32> {
 
 impl Growth {
     pub(crate) fn new(memory: u32, from: u32, to: u32) -> Result<Self, ReconcileError> {
-        if from < supervisor::initial_workspace_mib(memory)
-            || to <= from
-            || to > memory.min(CEILING)
-        {
+        if from < supervisor::initial_workspace_mib(memory) || to <= from || to > memory {
             return Err(ReconcileError::Intent);
         }
         Ok(Self { from, to })
@@ -163,7 +159,9 @@ mod tests {
         assert!(Growth::new(2048, 1024, 2049).is_err());
         assert!(Growth::new(2048, 1024, 1024).is_err());
         assert!(Growth::new(2048, 512, 1536).is_err());
-        assert!(Growth::new(16384, 4096, 8192).is_err());
+        assert!(Growth::new(16384, 2048, 8192).is_err());
+        assert!(Growth::new(16384, 4096, 12288).is_ok());
+        assert!(Growth::new(16384, 4096, 16385).is_err());
         let (_, expected) = supervisor::project(&mut Container::default(), None, Some(2048));
         let mut live = expected.clone();
         assert!(matches(&expected, &live, Some(g)));

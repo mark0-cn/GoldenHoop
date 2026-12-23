@@ -1,6 +1,7 @@
 //! A single Kubernetes worker can serve managed and display-only QEMU
 //! profiles. VMIs are owned by a durable, per-submission random intent.
 use super::*;
+mod peer;
 mod readiness;
 use super::{
     cluster::{PVC, VMI, uid},
@@ -24,11 +25,15 @@ pub struct Driver {
 #[derive(Clone, Serialize, Deserialize)]
 struct Binding {
     id: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    web_workspace: Option<Uuid>,
     intent: Uuid,
     image: String,
     profile: String,
     vmi: Option<Uuid>,
     disk: Option<(Uuid, Uuid)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    windows: Option<layers::Boot>,
     #[serde(default)]
     provisioned: bool,
     #[serde(default)]
@@ -73,7 +78,7 @@ impl Cluster {
             "apiVersion":"kubevirt.io/v1","kind":"VirtualMachineInstance",
             "metadata":self.meta(name,owner,intent),
             "spec":{
-                "terminationGracePeriodSeconds":60,
+                "terminationGracePeriodSeconds":cluster::GUEST_SHUTDOWN.as_secs(),
                 "nodeSelector":{"kubernetes.io/arch":"amd64","kubevirt.io/schedulable":"true"},
                 "domain":{"cpu":{"cores":hw.cpu},
                     "resources":{"requests":{"cpu":hw.cpu.to_string(),"memory":format!("{}Mi",hw.mib)},
@@ -89,7 +94,11 @@ impl Cluster {
             v["spec"]["domain"]["firmware"] = json!({"bootloader":{"efi":{"secureBoot":false}}})
         }
         if spec.os == Guest::Windows {
-            v["metadata"]["labels"]["kubevirt.io/os"] = json!("windows")
+            v["metadata"]["labels"]["kubevirt.io/os"] = json!("windows");
+            // VNC supplies absolute framebuffer coordinates. A relative PS/2
+            // mouse alone drifts with guest acceleration, scale and clipping.
+            v["spec"]["domain"]["devices"]["inputs"] =
+                json!([{"type":"tablet","bus":"usb","name":"pointer"}]);
         }
         v
     }
@@ -132,6 +141,28 @@ pub(super) fn validate_plan(plan: &Value, actual: &Value) -> Result<()> {
     let volumes = &s["volumes"];
     let devices = &s["domain"]["devices"];
     let before = &expected["volumes"][0];
+    let count = expected["volumes"].as_array().map_or(0, Vec::len);
+    if s["startStrategy"] != expected["startStrategy"]
+        || s["terminationGracePeriodSeconds"] != expected["terminationGracePeriodSeconds"]
+        || !(1..=2).contains(&count)
+        || (expected["startStrategy"] == "Paused"
+            && s["nodeSelector"]["kubernetes.io/hostname"]
+                != expected["nodeSelector"]["kubernetes.io/hostname"])
+        || (expected["domain"]["firmware"]["uuid"].is_string()
+            && s["domain"]["firmware"]["uuid"] != expected["domain"]["firmware"]["uuid"])
+        || count == 2
+            && (volumes[1]["name"] != "project"
+                || !volumes[1]["emptyDisk"].is_object()
+                || devices["disks"][1]["name"] != "project"
+                || devices["disks"][1]["disk"]["bus"] != "sata"
+                || devices["disks"][1]["serial"]
+                    != expected["domain"]["devices"]["disks"][1]["serial"]
+                || !volumes[1]["persistentVolumeClaim"].is_null()
+                || !project_bytes(&volumes[1])
+                    .is_some_and(|n| Some(n) == project_bytes(&expected["volumes"][1])))
+    {
+        return Err(conflict("Admission changed the Windows boot configuration"));
+    }
     let disk = &volumes[0];
     let key = if before["ephemeral"].is_null() {
         "persistentVolumeClaim"
@@ -139,16 +170,17 @@ pub(super) fn validate_plan(plan: &Value, actual: &Value) -> Result<()> {
         "ephemeral"
     };
     if !windows::admitted(plan, actual)
-        || devices["autoattachPodInterface"] != false
-        || (!s["networks"].is_null() && s["networks"] != json!([]))
-        || (!devices["interfaces"].is_null() && devices["interfaces"] != json!([]))
-        || volumes.as_array().is_none_or(|a| a.len() != 1)
+        || (expected["domain"]["devices"]["inputs"].is_array()
+            && devices["inputs"] != expected["domain"]["devices"]["inputs"])
+        || !web::admitted(plan, actual)
+        || volumes.as_array().is_none_or(|a| a.len() != count)
         || disk["name"] != "system"
         || (key == "ephemeral"
             && (!disk["persistentVolumeClaim"].is_null()
                 || disk["ephemeral"]["persistentVolumeClaim"]["readOnly"] == false))
         || (key == "persistentVolumeClaim" && !disk["ephemeral"].is_null())
-        || devices["disks"].as_array().is_none_or(|a| a.len() != 1)
+        || devices["disks"].as_array().is_none_or(|a| a.len() != count)
+        || devices["disks"][0]["name"] != "system"
         || devices["disks"][0]["disk"]["bus"]
             != expected["domain"]["devices"]["disks"][0]["disk"]["bus"]
         || s["domain"]["cpu"]["cores"] != expected["domain"]["cpu"]["cores"]
@@ -164,11 +196,27 @@ pub(super) fn validate_plan(plan: &Value, actual: &Value) -> Result<()> {
     Ok(())
 }
 
+fn project_bytes(v: &Value) -> Option<u64> {
+    let q = v["emptyDisk"]["capacity"].as_str()?;
+    for (suffix, factor) in [("Gi", GIB), ("Mi", 1 << 20), ("Ki", 1024), ("", 1)] {
+        if let Some(n) = q.strip_suffix(suffix) {
+            return n.parse::<u64>().ok()?.checked_mul(factor);
+        }
+    }
+    None
+}
 impl Registry {
     /// Count per-image private overlays from the same durable receipts that
     /// drive recovery. This includes in-progress launches, not allocated bytes.
     /// Unknown ownership fails closed. No second counter survives collection.
     pub fn layer_counts(&self, images: &[Image]) -> Result<HashMap<Uuid, u64>> {
+        self.active_layers(images, false)
+    }
+    pub(super) fn active_layers(
+        &self,
+        images: &[Image],
+        exclude_charged: bool,
+    ) -> Result<HashMap<Uuid, u64>> {
         let mut counts = HashMap::new();
         let sources: HashMap<String, Uuid> = images
             .iter()
@@ -192,7 +240,14 @@ impl Registry {
             }
             // The release bit is set only after KubeVirt confirms collection.
             // Retained disks have their own PVC and do not use an overlay.
-            if !binding.released && binding.disk.is_none() {
+            if !binding.released
+                && binding.disk.is_none()
+                && !(exclude_charged
+                    && binding
+                        .windows
+                        .as_ref()
+                        .is_some_and(layers::Boot::retained_system))
+            {
                 let image = *sources.get(&binding.image).ok_or_else(missing)?;
                 *counts.entry(image).or_default() += 1;
             }
@@ -352,6 +407,29 @@ fn name(id: Uuid) -> String {
     format!("gh-run-{id}")
 }
 impl Driver {
+    async fn boot_windows(&self, h: &RuntimeHandle) -> Result<()> {
+        let r = &self.registry;
+        let path = r.binding_path(h.sandbox_id);
+        let _lock = lock(&path.with_extension("lock"))?;
+        let mut b = self.binding(h)?;
+        if b.released {
+            return Err(missing());
+        }
+        let mut boot = b.windows.clone().ok_or_else(missing)?;
+        if boot.ready {
+            return Ok(());
+        }
+        let t = r.desktop_target(h).await?;
+        boot.initialize(r, t).await?;
+        b.windows = Some(boot.clone());
+        atomic(&path, &b)?;
+        boot.start(r, t).await?;
+        b.windows = Some(boot);
+        atomic(&path, &b)
+    }
+    pub(crate) fn copies(&self) -> Option<&Registry> {
+        (!self.managed && self.registry.copies_enabled()).then_some(&self.registry)
+    }
     pub fn new(registry: Registry, managed: bool) -> Self {
         Self {
             registry,
@@ -395,10 +473,36 @@ impl Driver {
     pub fn validate(&self, r: &CreateSandbox) -> Result<Image> {
         let (env, _) = r.image.split_once('@').ok_or_else(missing)?;
         let review = r.metadata.contains_key(ADMIN_TRIAL);
+        let online = r.metadata.get(WEB_WORKSPACE);
         let image = self.registry.selected(env, review)?;
+        let volume = layers::claim(r)?;
+        if volume.is_some()
+            && (!self.registry.windows_layers() || self.managed || image.spec.os != Guest::Windows)
+        {
+            return Err(invalid("Windows private disks unavailable"));
+        }
+        if let Some(owner) = online {
+            let workspace = owner
+                .parse::<Uuid>()
+                .map_err(|_| invalid("Invalid VM web workspace"))?;
+            if self.managed
+                || !self.registry.web_configured()
+                || workspace.is_nil()
+                || workspace.to_string() != *owner
+                || (review && owner != &r.metadata[ADMIN_TRIAL])
+                || r.metadata
+                    .get(DISK)
+                    .is_some_and(|s| s.split_once('/').is_none_or(|(p, _)| p != owner))
+            {
+                return Err(invalid("Invalid desktop network binding"));
+            }
+        }
         if image.admin_only != review
             || (review
-                && (r.metadata.len() != 1 + usize::from(r.metadata.contains_key(DISK))
+                && (r.metadata.len()
+                    != 1 + usize::from(r.metadata.contains_key(DISK))
+                        + usize::from(online.is_some())
+                        + usize::from(volume.is_some())
                     || r.metadata[ADMIN_TRIAL].parse::<Uuid>().is_err()
                     || r.metadata.get(DISK).is_some_and(|token| {
                         token
@@ -420,9 +524,13 @@ impl Driver {
             || !r.resources.memory_bytes.is_multiple_of(1 << 20)
             || r.resources.memory_bytes < 256 << 20
             || r.resources.pids != 256
-            || r.metadata
-                .keys()
-                .any(|k| k.starts_with("goldenhoop.qemu.") && k != DISK && k != ADMIN_TRIAL)
+            || r.metadata.keys().any(|k| {
+                k.starts_with("goldenhoop.qemu.")
+                    && k != DISK
+                    && k != ADMIN_TRIAL
+                    && k != WEB_WORKSPACE
+                    && k != WINDOWS_LAYER
+            })
         {
             return Err(invalid(
                 "Use a published QEMU version, whole CPU cores and an isolated disk",
@@ -432,7 +540,11 @@ impl Driver {
     }
     pub fn warm(&self, r: &CreateSandbox) -> Result<()> {
         self.validate(r)?;
-        if r.metadata.contains_key(DISK) || r.metadata.contains_key(ADMIN_TRIAL) {
+        if r.metadata.contains_key(DISK)
+            || r.metadata.contains_key(WINDOWS_LAYER)
+            || r.metadata.contains_key(ADMIN_TRIAL)
+            || r.metadata.contains_key(WEB_WORKSPACE)
+        {
             return Err(invalid("Retained or review disks cannot join a warm pool"));
         }
         Ok(())
@@ -515,6 +627,14 @@ impl RuntimeDriver for Driver {
         }
         let id = s.id;
         let store = &self.registry;
+        let web_workspace = r
+            .metadata
+            .get(WEB_WORKSPACE)
+            .map(|v| v.parse::<Uuid>().map_err(|_| missing()))
+            .transpose()?;
+        if s.metadata.get(WEB_WORKSPACE) != r.metadata.get(WEB_WORKSPACE) {
+            return Err(conflict("Desktop network intent changed"));
+        }
         let path = store.binding_path(id);
         let _l = lock(&path.with_extension("lock"))?;
         let disk = if let Some(ticket) = r.metadata.get(DISK) {
@@ -531,6 +651,8 @@ impl RuntimeDriver for Driver {
         } else {
             let b = Binding {
                 id,
+                windows: layers::Boot::plan(store, &image, r)?,
+                web_workspace,
                 intent: Uuid::new_v4(),
                 image: r.image.clone(),
                 profile: r.profile.clone(),
@@ -554,7 +676,13 @@ impl RuntimeDriver for Driver {
                         &registry.root().join("registry.lock"),
                         Duration::from_secs(5),
                     )?;
-                    registry.check_layer(&template)?;
+                    if !reserved
+                        .windows
+                        .as_ref()
+                        .is_some_and(layers::Boot::retained_system)
+                    {
+                        registry.check_layer(&template)?;
+                    }
                     atomic(&destination, &reserved)
                 })
                 .await
@@ -565,10 +693,13 @@ impl RuntimeDriver for Driver {
             b
         };
         if b.id != id
+            || b.windows.as_ref().and_then(|v| v.claim) != layers::claim(r)?
+            || s.metadata.get(WINDOWS_LAYER) != r.metadata.get(WINDOWS_LAYER)
             || b.image != s.image
             || b.profile != s.profile
             || b.released
             || b.disk != disk
+            || b.web_workspace != web_workspace
         {
             return Err(conflict("QEMU dispatch changed after reservation"));
         }
@@ -579,7 +710,7 @@ impl RuntimeDriver for Driver {
         } else {
             source
         };
-        let plan = c.plan(
+        let mut plan = c.plan(
             &name(id),
             id,
             b.intent,
@@ -591,6 +722,24 @@ impl RuntimeDriver for Driver {
                 mib: s.resources.memory_bytes >> 20,
             },
         );
+        if web_workspace.is_some() {
+            let address = store
+                .web_gateway()
+                .await?
+                .ok_or_else(|| unavailable("Missing desktop web gateway"))?;
+            web::attach(
+                &mut plan,
+                c.config.web.as_ref().ok_or_else(missing)?,
+                address,
+            );
+        }
+        if let Some(boot) = &b.windows {
+            let volume = boot
+                .claim
+                .map(|c| store.bind_lease(c, id, &image, r))
+                .transpose()?;
+            boot.configure(store, volume.as_ref(), &mut plan)?;
+        }
         if b.provisioned {
             let v = c
                 .get(VMI, &name(id))
@@ -632,6 +781,9 @@ impl RuntimeDriver for Driver {
                             GuestStatus::Unverified,
                         )?;
                         ObservedState::Starting
+                    } else if b.windows.as_ref().is_some_and(|w| !w.ready) {
+                        self.boot_windows(h).await?;
+                        ObservedState::Starting
                     } else {
                         let acknowledged = self.managed
                             && matches!(tokio::time::timeout(Duration::from_secs(7),self.rpc(h,&AgentRequest::Ping)).await,
@@ -668,12 +820,15 @@ impl RuntimeDriver for Driver {
         let _l = lock(&path.with_extension("lock"))?;
         let mut b = self.binding(h)?;
         if b.released {
-            return Ok(());
+            return store.clear_native(b.id);
         }
         store
             .cluster
             .remove(VMI, &name(b.id), b.id, b.intent, b.vmi)
             .await?;
+        if let Some(boot) = &b.windows {
+            boot.retire(store, b.id)?
+        }
         if let Some((project, lease)) = b.disk {
             let p = store.disk_path(project);
             let _l = lock(&p.with_extension("lock"))?;
@@ -691,7 +846,7 @@ impl RuntimeDriver for Driver {
         b.display_verified = false;
         atomic(&path, &b)?;
         self.locks.lock().await.remove(&b.id);
-        Ok(())
+        store.clear_native(b.id)
     }
     async fn discover(&self) -> Result<Vec<RuntimeHandle>> {
         let mut out = vec![];

@@ -72,6 +72,9 @@ impl DesktopBackend for goldenhoop_firecracker::lifecycle::FirecrackerDriver {
 
 #[async_trait]
 pub(super) trait WorkerDriver: SandboxRuntime {
+    fn copy_provider(&self) -> Option<&crate::qemu::Registry> {
+        None
+    }
     /// Return true only with positive evidence that the guest voluntarily
     /// powered off. This never substitutes for an execution result.
     async fn guest_powered_off(&self, _: &RuntimeHandle) -> Result<bool, ApiError> {
@@ -444,6 +447,9 @@ impl DesktopBackend for crate::qemu::Driver {
 }
 #[async_trait]
 impl WorkerDriver for crate::qemu::Driver {
+    fn copy_provider(&self) -> Option<&crate::qemu::Registry> {
+        self.copies()
+    }
     async fn guest_powered_off(&self, h: &RuntimeHandle) -> Result<bool, ApiError> {
         self.confirmed_shutdown(h).await
     }

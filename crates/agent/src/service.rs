@@ -57,7 +57,9 @@ struct EventBuffer {
     events: VecDeque<(ExecutionEvent, usize)>,
 }
 struct Job {
-    spec: Vec<u8>,
+    // Store a content fingerprint for idempotent retries; do not retain
+    // serialized commands and their environment in an idle guest.
+    spec: [u8; 32],
     record: Mutex<Execution>,
     events: Mutex<EventBuffer>,
     cancel: Mutex<Option<oneshot::Sender<()>>>,
@@ -69,6 +71,7 @@ struct Agent {
     preview: preview::Streams,
     workspace: Workspace,
     jobs: Mutex<HashMap<Uuid, Arc<Job>>>,
+    pending: Arc<Semaphore>,
     // Legacy container commands serialize for UID-scoped collection. The guest
     // explicitly supplies per-task ownership before admitting parallel commands.
     commands: Arc<Semaphore>,
@@ -337,7 +340,9 @@ impl Agent {
             ));
         }
         self.workspace.cwd_handle(&session.command.cwd)?;
-        let spec = serde_json::to_vec(&(interactive, &session)).map_err(internal)?;
+        use sha2::{Digest, Sha256};
+        let spec: [u8; 32] =
+            Sha256::digest(serde_json::to_vec(&(interactive, &session)).map_err(internal)?).into();
         let mut jobs = self.jobs.lock().await;
         if let Some(job) = jobs.get(&id) {
             if job.spec != spec {
@@ -348,12 +353,12 @@ impl Agent {
             }
             return Ok(AgentResponse::Execution(job.record.lock().await.clone()));
         }
-        if jobs.len() >= 256 {
-            return Err(ApiError::new(
-                ErrorCode::QuotaExceeded,
-                "sandbox execution history limit reached",
-            ));
-        }
+        // A terminal receipt is still replayable, but must not permanently
+        // consume a concurrent command slot. Drop also covers task abort.
+        let permit =
+            self.pending.clone().try_acquire_owned().map_err(|_| {
+                ApiError::new(ErrorCode::QuotaExceeded, "guest command queue is full")
+            })?;
         let record = Execution {
             id,
             sandbox_id: Uuid::nil(),
@@ -382,6 +387,7 @@ impl Agent {
         jobs.insert(id, job.clone());
         let agent = self.clone();
         tokio::spawn(async move {
+            let _permit = permit;
             agent
                 .run(job, session.command, session.terminal, receive)
                 .await;
@@ -758,6 +764,7 @@ pub async fn serve_with_limits(
         preview: preview::Streams::default(),
         workspace: Workspace::open(workspace, Some((WORKLOAD_UID, WORKLOAD_UID)))?,
         jobs: Mutex::new(HashMap::new()),
+        pending: Arc::new(Semaphore::new(capacity::EXECUTION_WINDOW)),
         commands: Arc::new(Semaphore::new(command_limit)),
         session_users: if task_groups.is_none() && guest_task_limit.is_none() {
             session_users::SessionUsers::configured()?

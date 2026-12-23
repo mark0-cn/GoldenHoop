@@ -492,13 +492,12 @@ impl Store {
                 ));
             }
         }
-        let count:i64=sqlx::query_scalar("SELECT COUNT(*) FROM snapshots WHERE NOT(state IN('collected','failed') AND json_extract(payload,'$.cleanup')='complete')").fetch_one(&mut *tx).await.map_err(db)?;
-        if count >= 256 {
-            return Err(ApiError::new(
-                ErrorCode::QuotaExceeded,
-                "installation snapshot history limit reached",
-            ));
-        }
+        crate::capacity::check_retained(
+            &mut tx,
+            source,
+            goldenhoop_protocol::capacity::Metric::Checkpoints,
+        )
+        .await?;
         let now = Utc::now();
         let snapshot = Snapshot {
             id,

@@ -85,7 +85,7 @@ impl Client {
             || state.workspace_mib == 0
             || state.workspace_mib > state.requested_mib
             || state.requested_mib > state.maximum_mib
-            || state.maximum_mib > 4096
+            || u64::from(state.maximum_mib) > goldenhoop_protocol::capacity::MAX_MEMORY_MIB
             || target.is_some_and(|wanted| wanted != state.requested_mib)
         {
             return Err(Error::Protocol("workspace capacity receipt mismatch"));

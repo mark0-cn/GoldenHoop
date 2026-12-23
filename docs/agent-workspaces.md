@@ -8,6 +8,73 @@ Choose the CLI and SDK for your server version. The client can run on Windows. B
 
 For a preconfigured QEMU system disk, see [import and retention](#qemu-disks). You can inspect a local file without transferring it.
 
+## Team projects
+
+Select a project in the sidebar or create one. Project home shows your pending tests, environments and recent builds. Star a project in its settings. A copied link to a project, file version or report requires the recipient to have access. Personal grants stay in personal space.
+
+**Platform administrators** can browse all active and archived team projects from the sidebar or project switcher. Search by name or owner. Projects without membership open in the platform view, which shows members, image assignments, instance counts and storage totals. Administrators retain image distribution controls. Project visibility alone grants no file access, sandbox launch or project deletion rights. The recycle bin lists recoverable projects separately. Only the original owner can restore them. Personal spaces stay private.
+
+### Assign image versions
+
+1. As platform administrator, open **Environment library → Platform images**. Review each restricted display-only Windows image and remove personal accounts, keys and automatic sign-in settings. Select projects, versions and the permission ceiling. Linking an image adds a reference to a read-only base disk.
+2. As project owner, open **Environment library → Project images** or **Members and permissions**. Select versions and choose **Batch permissions**. Grants can target roles, groups or individuals. A dash means mixed values. Unchanged fields retain their values. Snapshot access requires use access. Individual restrictions take precedence. Only permanent rights may be delegated.
+3. Invite activated accounts. Each invitation defaults to read-only. Starting a sandbox also requires developer access on the installation. Inspect each member’s effective grants and sources. Owners can configure file sharing, template publishing and test processing by role.
+4. Maintenance access covers the project’s default CPU and memory. Members with use, snapshot and maintenance rights may prepare a new version from a stopped working disk. This copies and verifies the whole disk. Only the administrator can review the new version for distribution. Removing a project reference preserves the base disk.
+5. Members can request use or snapshot access. Native live snapshots remain unavailable for guests with a separate data disk. Review individual variables and startup commands before publishing a template. Sharing a configuration confers no image, credential or file access.
+
+### Submit a build
+
+Select a file version in **Storage → Files and artifacts**. Create a manual or verification test using new environments. Choose a tester. The recipient reviews the inputs, network and outputs before accepting. Acceptance starts the run using their own permissions and quota. Reassigning a verdict for an existing instance keeps control with its original operator. Review each result and retry only confirmed failures.
+
+- Share a running Windows display for a limited time. Recipients need the corresponding image permission. The view is read-only and expires on revocation, expiry, generation change or shutdown. Hide sensitive information first.
+- Open the attached **GH-Projects** data disk in Storage to create folders, drop files, download, save, rename or delete. Only empty folders can be removed. Sharing saves the selected versions first. The disk requires a running guest, QEMU Guest Agent, Windows PowerShell and WMI. The public desktop remains a separate destination.
+- Project settings include quotas, transfer, archival and deletion. Resolve pending tests, uploads, live instances and retained disks before deletion. The project recycle bin retains data for 30 days by default. Review access and invite members again after restoring. Previous shares, integration credentials and revoked grants stay inactive.
+
+### Client access
+
+Use `goldenhoop workflow team <space>` and `goldenhoop workflow catalog <space>` to inspect your role and effective launch choices. Python and Rust support `project_team`, `project_catalog`, `team_change` and `test_submit`. TypeScript uses the equivalent camelCase names. Supply the expected revision and a stable request key with each team edit. Reload before resolving a conflict. Include `storage.space` when launching in a project, even without attachments. The server enforces the scope of service, paired and integration credentials.
+
+<a name="project-storage"></a>
+
+## From development to test environments
+
+Select or create a project in the sidebar. Open the development sandbox file browser and save a file to the project. Specify a version and source revision for a build, or publish a version from an existing file. Every version has an immutable ID and checksum. Personal files are private by default. Saving from a sandbox keeps you on the current page.
+
+Space owners and authorized project members can select one or more versions under **Storage → Files and artifacts** and choose **Share**. Select an active account. The recipient can download the referenced versions under **My files → Shared with me**. Recipients with write access can save independent copies. Revoke access under **Shared by me**. Deleting the original version or reaching its retention deadline also ends access. Previously downloaded and saved copies remain available.
+
+Hover over a failure badge or focus it with the keyboard to read a failure reason. Select the badge to inspect the full report.
+
+1. **Deliver to running machines.** Select files and choose one or more running targets, or start from the sandbox file menu. The controller transfers and verifies files. User-supplied sandboxes are never automatically released by a workflow. Import retained artifacts below the file list.
+2. **Stage files at launch.** Select the project, inputs and output paths under project files and snapshots. Check the delivery run in the task center after startup. Missing outputs block an explicit stop until corrected or unlinked. Expiry does not wait for file collection.
+3. **Test a build.** Choose existing sandboxes or templates. New targets default to offline. Leave concurrency empty for capacity-based scheduling. Server-side work continues after disconnects. Submit a verdict for manual tests. Automatic commands require a managed guest. A display-only Windows desktop supports manual testing or file verification. Delivery alone cannot prove application success.
+4. **Inspect failures.** Check each target's exit code, log and outputs. A retained failure cannot outlive its sandbox. Open the desktop, fix missing outputs, retry collection or submit a new run for confirmed failures. Download the JSON report for comparison.
+5. **Manage snapshots under Storage.** Native points roll the same running VM back in place and disappear on collection. Personal disk snapshots survive termination and restore into a new desktop. Hibernation and system recovery points are also available here. File versions remain under project archives. Compatible managed-volume runtimes also offer independent data disks from the launch page.
+
+### Access and retention
+
+Select several versions to move, download, delete or copy them to another project. A cross-project copy requires edit access on both ends. It has an independent ID, retention policy and chunk storage. The original stays in place. In **Files and storage**, choose the direction and select files. Use **Save before stop** to choose existing files or enter paths for files that a later step will create.
+
+Manual tests on display-only Windows desktops can opt in to a screenshot when the operator submits a verdict. This is off by default. Hide sensitive information first. The project can read the captured image. The controller reports a collection failure if the KubeVirt screenshot API is unavailable. Tests can also declare screenshot and report files in their output lists.
+
+Project managers can invite activated accounts and assign project roles. Only the administrator can share with an API key ID. Project members can see build data, logs and test outputs. Keep secrets out of files, arguments and output. A project invitation alone conveys no desktop control or personal image grant. New operations and queued steps recheck authorization after revocation.
+
+The storage view shows logical and deduplicated sizes. Matching 4 MiB chunks are reused within a project. Resume with the identical request key and file within 24 hours. Retention settings apply to new versions. Running inputs are pinned. Quotas charge logical versions, and background collection removes unreferenced chunks after a grace period. The Windows public desktop is visible to other Windows accounts on the same VM. Linux development sandboxes normally receive files under `/workspace/project`. Large file staging requires a compatible Linux development image and sufficient writable space. Other runtimes retain their agent-specific size limits.
+
+### Clients and CI
+
+Use `GET /v1/workflow` for project discovery, `POST /v1/workflow/{space}` for actions, and the dedicated chunk and download endpoints. Every mutation requires a stable idempotency key. The Rust, synchronous Python and async Python clients expose `storage_list`, `storage_import`, `storage_upload`, `storage_distribute`, `artifact_publish`, `test_plan_create`, `test_run`, `test_results` and `test_retry_failed`. TypeScript uses camelCase. Project tools preserve the restrictions of an existing agent grant.
+
+```bash
+goldenhoop workflow spaces
+goldenhoop workflow list "$GH_PROJECT_ID"
+goldenhoop workflow plan "$GH_PROJECT_ID" plan.json --key "$GH_BUILD_ID-plan"
+goldenhoop workflow run "$GH_PROJECT_ID" "$GH_PLAN_ID" --key "$GH_BUILD_ID-run" --wait-seconds 1800
+```
+
+Save a reviewed, offline, auto-releasing template plan in a team project. The administrator can issue a limited-duration trigger under the test plans in the task center. Keep its one-time secret in a masked CI variable. A trigger can upload inputs, run its fixed plan and inspect its own results. It has no console login or command editing rights. Restricted Windows images permit CI file verification only, with no output paths. Revoke unused triggers.
+
+See the [enterprise CI step](../packaging/ci/goldenhoop-test.sh) and [GitHub Actions template](../packaging/ci/goldenhoop-github-actions.yml). The runner needs a trusted server certificate and network access to the service. In wait mode the CLI returns 0 only when all targets pass, 1 on test failure and 2 on timeout. API errors also return a nonzero code. Retain the run ID for investigation.
+
 <a name="console-accounts"></a>
 
 ## Sign in to the shared workbench
@@ -15,30 +82,52 @@ For a preconfigured QEMU system disk, see [import and retention](#qemu-disks). Y
 Use the shared HTTPS endpoint. Sign in with the installation administrator token and open **System administration → Accounts**. Members can then use their email and password. Standalone instances and older gateways retain their existing token sign-in.
 
 1. **Create account** generates a temporary password shown once and valid for 24 hours. Deliver it privately. Resetting the temporary password invalidates that account's previous sessions.
-2. On first sign-in, choose a password of 15 to 128 characters. Select the email at the bottom of the sidebar to change it later. Sessions last up to eight hours and are held only in the open page. Reloading or closing the page requires another sign-in.
-3. Accounts start with read-only access to their own projects. Choose **Grant developer access** to allow sandbox creation, code execution and desktop access. Sign in again after changing roles. Project ownership follows a stable account ID. Changing permissions or passwords and disabling an account invalidate existing sessions. Signing out leaves running sandboxes intact.
+2. On first sign-in, choose a password of 15 to 128 characters. Select the email at the bottom of the sidebar to change it later. Email sign-in survives a reload in the same tab when site cookies and tab storage are available. Reloading keeps the original eight-hour expiry. Sign out on shared computers. A token login requires the token again after a reload.
+3. Accounts start with read-only access to their own projects. Choose **Grant developer access** to allow sandbox creation, code execution and desktop access. Sign in again after changing roles. New environments start offline by default. Developers may select an allowlist or the controlled public web gateway. Administrators can limit the available modes per account. Project ownership follows a stable account ID. Changing permissions or passwords and disabling an account invalidate existing sessions. Signing out leaves running sandboxes intact.
 4. Email accounts do not confer system administration, key issuance or network policy privileges. Existing API keys, the administrator token and paired Codex projects keep their scopes. Never use an email password as a CLI or MCP token.
 
 ### Optional email delivery
 
 Administrators can create accounts without SMTP. Under **Registration and email**, configure the exact company email domain, SMTP host, sender and application password. Use TLS on 465 or STARTTLS on 587. The service requires the installation vault key to protect the credential. Enter a new credential when changing the host or sender.
 
-Save the configuration and test SMTP authentication. This test does not send mail. Enable self-registration only after confirming that recipients can reach the shared HTTPS address. A subdomain needs an exact match. New users confirm activation from their email. The sign-in screen offers password recovery when mail is configured. Each link is single-use and defaults to 15 minutes. Check the account event log for delivery failures. Existing activated accounts can sign in during a mail outage.
+In **System administration → Accounts**, verify delivery before enabling registration.
+
+1. Save the settings. **Test SMTP connection** checks authentication without sending mail.
+2. **Preview templates** shows activation and password reset messages. Real links are single-use and default to 15 minutes.
+3. Choose **Send test email**, enter an address in the configured domain and review the sample before sending it. The recipient needs no account. Tests never create accounts, change passwords or issue usable links. Without a domain, only the sender address is eligible.
+4. Open **Mail delivery history**. Submitted means the SMTP server accepted the message. Check the inbox to confirm delivery. Skipped messages show why no mail was sent, for example a missing or inactive account. Failures include troubleshooting guidance. Only administrators can see these records, filtered from the last 100 account events. Connection checks appear in the sign-in and account history.
+
+Enable self-registration only after confirming that recipients can reach the shared HTTPS address. A subdomain needs an exact match. New users confirm activation from their email. The sign-in screen offers password recovery when mail is configured. Existing activated accounts can sign in during a mail outage.
 
 <a name="project-work"></a>
+
+## Resource policy
+
+Select **System administration → Instance settings → Manage resource policy** in the shared console. The same editor opens from **Overview → Manage quota**. Only the installation administrator can change ceilings.
+
+1. Check the last sample and the number of eligible nodes. The automatic budget leaves one sixth of CPU and one fifth of memory for other services. The scheduler also checks the fit on a single node. A desk or a prewarmed sandbox consumes the same shared budget as other work.
+2. Choose **Global**, **User** or **Template**. An empty field inherits the automatic or global ceiling. Zero blocks new allocations for that dimension. Each scope has its own usage counter. The smallest remaining amount wins. For example, if five global slots, two user slots and one Python slot remain, this user can request one more Python instance, subject to CPU, memory, storage and placement.
+3. Save and wait for confirmation. A concurrent policy change requires a new read. Lowering a limit does not terminate work. History is trimmed on a successful save, after subtracting only the versions removed by that transaction. Limits on new connections do not evict active viewers.
+4. To reclaim a disabled account's data, choose that user, inspect the resource IDs, then explicitly confirm one stopped project or snapshot. Re-enabling a user does not restore earlier image grants.
+
+Use `GET /v1/sandboxes/catalog` for the caller's effective capacities. The control API rechecks each request under the installation writer lock. A sample older than three minutes pauses new allocations. When troubleshooting, inspect node readiness, pressure, routing and storage before raising a ceiling.
+
+For automation, read `GET /v1/resource-policy`, update its complete `policy` object, then send `PUT` with `installation_id`, `expected_revision` and `policy`. Use integer millicores, MiB and seconds. The Python and Rust methods are `resource_policy` and `update_resource_policy`. TypeScript exposes `resourcePolicy` and `updateResourcePolicy`. Clients choose the shared workbench endpoints for larger batches or pools. A single atomic batch can include up to 256 targets and a single pool can request up to 128 idle members. These are request envelopes. The original endpoints still accept 16 and 8 respectively.
 
 ## Move builds and dependency installation off your computer
 
 Use a matching CLI or SDK with the unified HTTPS endpoint. Run `goldenhoop capabilities`. When the service advertises `sandbox_launch`, use **Sandboxes** for commands, graphical sessions and saved projects. One PostgreSQL control store tracks identities, history, quota and grants. Kubernetes schedules workloads. The gateway serves HTTPS and interactive previews.
 
-1. Choose **Sandboxes → New sandbox**. Start with development, project import, a graphical desktop or a temporary task. Review the files before uploading a folder. The console detects Cargo, Node.js, Python and declarative development container hints. Common secrets, dependencies and build directories are skipped. Git import uses an HTTPS URL without credentials and requires AI coding or VS Code. It does not run repository setup hooks.
+Open **Sandboxes** and choose a project next to the page title. Use **Terminal**, **Desktop**, **Files** or **Resume** directly from an existing row. Select **Reclaimed** to find past runs. On small screens, use the status menu above the list.
+
+1. If no sandbox is active, choose a **Quick start** action or a template. You can also choose **New sandbox** for development, project import, an available desktop or a temporary task. Review the files before uploading a folder. The console detects Cargo, Node.js, Python and declarative development container hints. Common secrets, dependencies and build directories are skipped. Git import uses an HTTPS URL without credentials and requires AI coding or VS Code. It does not run repository setup hooks.
 2. Choose what to keep. Temporary runs are disposable. Saving files preserves the project and dependency caches after releasing compute. Hibernation requires an approved offline base desktop and also restores programs and windows. A development image can offer a desktop with file retention. Compatible running sandboxes can enable a desktop without replacing the run.
 3. Choose offline, default allowlist or public access. The proxy supports HTTPS on public IPv4 port 443. Public access also supports HTTP GET and HEAD on port 80. Private addresses, host and metadata destinations remain blocked. Review blocked domains under **Network management**. Add or remove exact hostnames with permission.
    On shared installations, administrators can review the default software sources under **System management → Network policy**. Changes affect existing allowlist connections and new requests. Removing a default does not remove a separate project exception. The service checks the revision before applying and recording a change.
 4. Supply ordinary variables individually or import reviewed .env values. Task variables override sandbox variables, which override template defaults. Existing processes and submitted jobs keep their values. Online projects can reference protected HTTPS services. The platform injects a Bearer credential only for matching targets, methods and paths. Workloads receive a `NAME_URL` proxy address. Trust both the service and the people allowed to run commands.
 5. Edit in `/workspace/project`. Dependency caches use `/workspace/.dev-cache`. Open terminals, the editor, the display and discovered web services in the same workbench. Find artifacts and project versions under **Storage**. **Sync and export** checks conflicts or exports changed files, a deletion list and text patches where available. A change archive is limited to 16 MiB.
-6. Use **Save version** or **Save and stop** before expiry. Stop active writers before archiving. The service keeps the latest three versions, each up to 256 MiB compressed, within an 8 GiB installation budget. Use history to download, restore or copy a version. A clone starts offline with no compute allocation, service references or startup command. Archives and caches can contain private files.
-7. Use **Expand** on eligible Kubernetes 1.37 nodes. The RAM-backed directory starts at half of sandbox memory, capped at 4 GiB. Live growth cannot exceed the smaller of 4 GiB and the sandbox memory limit. Files consume the same RAM as programs. **Save and reopen** explicitly obtains a larger memory budget. It needs an extra slot and stops old processes. The logical ID stays fixed. The physical run ID changes.
+6. Use **Save version** or **Save and stop** before expiry. Stop active writers before archiving. Check **Project archives** for space and **History** for retention. A compressed revision can be at most 256 MiB. A lower project, account or installation ceiling may apply. Opening an older revision saves a new head so the next save can continue normally. Use history to download, restore or copy a version. A clone starts offline with no compute allocation, service references or startup command. Archives and caches can contain private files.
+7. Use **Expand** on eligible Kubernetes 1.37 nodes. The RAM-backed directory starts at half of sandbox memory, capped at 4 GiB. Live growth can exceed 4 GiB when the sandbox has enough memory and the administrator permits it. Check the measured maximum first. Files consume the same RAM as programs. **Save and reopen** explicitly obtains a larger memory budget. It needs an extra slot and stops old processes. The logical ID stays fixed. The physical run ID changes.
 8. Choose **Connect Agent**. [Pair a device](#pair-agent) for project save permissions or use a short-lived run-only key. A run-only key needs fresh authorization after a restart. Use `GOLDENHOOP_CA_FILE` for a private trust root.
 
 ```bash
@@ -91,11 +180,13 @@ These commands require a development build with the jobs API. Choose **Storage �
 3. Under **More → Invite a member**, choose a role and lifetime. An execution grant can modify files through a program. The key is scoped to this sandbox and ends with the lease.
 4. Use **Storage → Files and artifacts** for retained artifacts and verified copies between running workspaces. Wait for file verification before stopping compute. Only one sandbox may hold the disk at a time.
 
-Open a sandbox's settings and choose **Save as template**. Personal and team configuration templates keep the last ten versions. They contain settings and ordinary variables only. Review commands and variables before team publication. For shared file contents, use project archives or verified artifacts. A team or agent label is for attribution. For tenant isolation give each organization a separate namespace, installation identity, database and object prefix. See `goldenhoop workspace tenant-plan --help` to render a gVisor namespace, quota and read-only observer group. Review the generated objects before applying them. Estimate project reservation costs with `goldenhoop workspace usage --core-hour 0.15 --gib-hour 0.02` using your own rates. The estimate excludes storage and ordinary sandbox charges.
+Open a sandbox's settings and choose **Save as template**. Retention for personal and team configuration templates follows resource policy. They contain settings and ordinary variables only. Review commands and variables before team publication. For shared file contents, use project archives or verified artifacts. A team or agent label is for attribution. For tenant isolation give each organization a separate namespace, installation identity, database and object prefix. See `goldenhoop workspace tenant-plan --help` to render a gVisor namespace, quota and read-only observer group. Review the generated objects before applying them. Estimate project reservation costs with `goldenhoop workspace usage --core-hour 0.15 --gib-hour 0.02` using your own rates. The estimate excludes storage and ordinary sandbox charges.
 
 ## Schedule work and hand over control
 
-**Run batch** submits separate jobs to up to 16 selected running instances. Each job retains its own review decision, execution ID and result. The shared batch ID is for filtering. Inspect failed items in background operations. Retrying an item uses its original key. You can export status and attempts for the filtered page.
+The shared task center reads `GET /v1/workbench/tasks?limit=50` for both commands and system disks. Use the returned `next_cursor` verbatim as `after` until the cursor is null. Search and filter within a page. Each item includes `kind`, `id`, `state`, timestamps and either the public job or the disk receipt. A scoped key cannot list personal disk tasks. To resume a failed or interrupted disk job after checking the cause, use `POST /v1/disk-tasks/<id>/retry` with the same authorized account. A conflicting source or generation requires a new review.
+
+**Run batch** submits a separate job to each selected running instance. Each job retains its own review decision, execution ID and result. The shared batch ID is for filtering. Inspect failed items in background operations. Retrying an item uses its original key. You can export status and attempts for the filtered page.
 
 Choose **Task center → New task**. Select a sandbox, enter a command, then set the start time, repetition count, priority and approval requirements. Console commands use the sandbox's `/bin/sh`. Keep passwords and tokens out of arguments. Administrators review exact arguments before approving a task. High priority only affects task center scheduling. A job must opt into interruption before another job from the same principal on the same sandbox may request its cancellation. The next job waits for a confirmed terminal state.
 
@@ -151,7 +242,9 @@ For common creation, command, file and cleanup calls, use `from goldenhoop.compa
 
 ## Use a QEMU disk as a sandbox
 
-GoldenHoop includes no operating system disk. Administrators import versions under **System management → Images**. Users launch the approved versions under **Templates** or **Sandboxes → New sandbox**.
+Select **New sandbox → Windows desktop** to choose an environment and check its image version. When multiple system groups are available, filter by **Windows system** first. You can also search the **Environment library** by system, software, version or ID. **Use template** opens the configuration form. Resources are allocated only after confirmation.
+
+GoldenHoop includes no operating system disk. Administrators import versions under **Environment library → Platform images**. Users launch the approved versions under **Environment library** or **Sandboxes → New sandbox**.
 
 ### Inspect locally
 
@@ -163,9 +256,35 @@ goldenhoop qemu inspect ./system.qcow2
 
 Inspection reads the local file and reports the format, length, virtual capacity and SHA-256 digest. It sends no network requests. A separate boot test is required. Match the original firmware and disk controller. Use VirtIO only if the guest already contains the corresponding driver.
 
+### Choose connectivity for a display-only desktop
+
+Choose a network mode when launching an eligible template, starting a trial desktop or preparing a configuration draft. Offline remains the default. The selection applies to this workspace and leaves the base image and other users' workspaces unchanged.
+
+Administrators can preselect a mode for an image version under **Images → Boot defaults → Default network mode**. This preference affects the console form only. It never grants network permission. Newly saved image versions start offline, as do API requests that omit `network`. If the private check page works but HTTPS shows a certificate error, check the guest clock, browser and trusted roots. Keep certificate verification enabled.
+
+| Network mode | Desktop access |
+| --- | --- |
+| Offline | A new VM has no network interface. The web console can still display and control it. |
+| Default allowlist | HTTPS to approved public domains. Add exact names on creation or review blocked domains and edit the list under **Network settings**. |
+| Public web | HTTPS to public domains plus single HTTP GET and HEAD requests. Check the image for sensitive data and automatic sign-ins first. |
+
+Use **Network settings** to change a connected desktop's mode. Switching to offline closes gateway streams but retains the interface. A desktop launched offline has no NIC. Start a new temporary desktop, or stop a retained working disk and set its next boot mode.
+
+Leave IPv4 and DNS on automatic. No browser proxy setup is required. Open `http://network.goldenhoop.test/` to check the private gateway without contacting an external site, then visit an approved site. The guest DNS server returns the internal gateway address. The gateway checks TLS SNI or the HTTP Host header. Direct IP connections, private destinations, other ports, external DNS and QUIC are unsupported. Use an SNI-capable browser.
+
+Requires [desktop web access](helm.md#vm-web), enforced isolation and the network permission. Import checks and disk copies remain offline. Managed guest commands continue to use the existing proxy.
+
+### Set boot defaults for an image version
+
+Administrators can set default CPU and memory in **Images → Boot defaults**. Start a trial desktop and verify that the operating system actually loads. The display can connect while Windows is in recovery. For example, some 32-bit Windows images fail to start with 4 GiB. Try two cores and 2 GiB first.
+
+Trials, template launches and new working disks use the version's defaults. Explicit resource values override the corresponding fields for one request. Quotas still apply. Saving a new version copies the source defaults, which can then be edited independently. Changing defaults leaves existing instances, disk contents and access grants intact.
+
+Administrators can send the current `sha256`, `previous` and `boot_defaults` to `PUT /v1/qemu/images/{id}/boot-defaults`. Use `{"cpu_millis":2000,"memory_mib":2048}` for a resource pair and `null` for an unset previous value. Set `boot_defaults` explicitly to `null` to restore system defaults. On HTTP 409, refresh the version and previous settings before retrying.
+
 ### Configure a Windows desktop and share a version
 
-In **System management → Images**, choose **Administrator review** for a verified, display-only Windows disk. Check the digest. The base volume stays in place and the staging files are released. No other account is entitled to use the disk yet.
+In **Environment library → Platform images**, choose **Administrator review** for a verified, display-only Windows disk. Check the digest. The base volume stays in place and the staging files are released. No other account is entitled to use the disk yet.
 
 | Goal | Action | What survives shutdown |
 | --- | --- | --- |
@@ -177,15 +296,46 @@ In **System management → Images**, choose **Administrator review** for a verif
 2. Configure the desktop, save your files and shut down from Windows. Wait for the disk to be released. To stop from the console, save first and select **More → Stop and retain disk**.
 3. Select **Save as new version** next to the stopped draft. Use a descriptive version name. Verify the new entry with a temporary review desktop. Saving leaves the source and draft intact.
 4. Check automatic sign-in, personal files, browser sessions, certificates, credentials and licensing before sharing. Deleted data may still be recoverable. If in doubt, use a sanitized master. A private layer does not hide existing base content.
-5. Select **Assign users** on that exact version. Search by email, choose the rights and review the recipients before saving. Only active developer accounts are eligible. Promote a read-only account in **Accounts** first.
+5. Select **Personal access** on that exact version. Search by email, choose the rights and review the recipients before saving. Only active developer accounts are eligible. Promote a read-only account in **Accounts** first.
 
 | Use | Snapshots | Member access |
 | --- | --- | --- |
 | Off | Off | Cannot launch the template or connect |
-| On | Off | Temporary offline desktops and existing personal working disks. Cannot create working disks or take or restore snapshots |
-| On | On | Can also prepare a private working disk and take or restore personal snapshots after shutdown |
+| On | Off | Temporary desktops, private project disks and existing personal working disks. Network access follows the account policy. Cannot create working disks or take or restore snapshots |
+| On | On | Can also hibernate a desktop, take native snapshots of temporary desktops or keep a working disk and take personal disk snapshots after shutdown |
 
 Revoking use also revokes snapshots. Access changes affect the selected version only. The viewer disconnects on the next authorization check. Existing disks and snapshots remain. Personal snapshots cannot be distributed directly to other accounts. API keys, agents and warm pools cannot use restricted versions on behalf of an account.
+
+### Choose what to retain when Windows stops
+
+Choose the Windows template, then select the stop behavior. The available choices depend on the node and your permission on that image version.
+
+| Goal | Choice | Result |
+| --- | --- | --- |
+| Run a one-time installation test | Temporary data | Stopping or expiring the desktop removes this run and its native snapshots |
+| Keep code, dependencies and test data | Project disk | Save the files on **GH-Projects**. Opening the sandbox again attaches the same data disk and starts with a fresh Windows system disk |
+| Continue using open programs | Hibernate | Select **Hibernate** before expiry. Wait for the hibernated state, then wake it from Sandboxes or Storage → Snapshots |
+| Keep installed applications | Working disk or configuration draft | Shut down normally and restart with the retained system disk |
+
+A working disk or a configuration draft requires a full system disk copy and verification. This can take tens of minutes, including queue time. Choose **Cancel copy** in **Sandboxes** or **Task center** while waiting, allocating or copying. Wait for cancellation to finish. Cleanup removes only the incomplete target. Cancellation is unavailable once final verification begins. For native live snapshots, use a temporary desktop without a separate project disk.
+
+The countdown above a running QEMU desktop shows time left. Choose **Extend** to review and confirm the new deadline. Per-run limits apply across the installation, user, image and runtime, with a 24-hour ceiling. Under **All projects** the installation administrator can filter by owner to view member sandbox status and resources. Keep the original console signed in for automatic reconnection to the same desktop run. A standalone one-time SDK link requires a new ticket from its issuer.
+
+The private NTFS data disk defaults to 16 GiB and uses sparse allocation. Windows assigns the drive letter. Deleting the sandbox also deletes its data disk. Copy important files to project storage first. Desktop transfers use the public desktop on the system disk. Use the dedicated data-disk browser for files on GH-Projects.
+
+Hibernation requires snapshot access. It saves RAM, disk and device state before releasing compute. Shutting down inside Windows or letting the instance expire does not request hibernation. Waking needs the same image version, a compatible node and sufficient compute quota. Network connections may need to reconnect.
+
+### Send files to Windows
+
+When an administrator [enables desktop tools](helm.md#desktop-tools), take control of your Windows desktop. Drop one or more files onto the screen or choose **Upload files**. Compress folders first. Keep the original console signed in if you use a separate viewer window. Offline guests are supported.
+
+Files appear on the Windows public desktop at `C:\Users\Public\Desktop`. Other Windows accounts in that VM can see them. Files retain their original names. GoldenHoop verifies the staged bytes before delivery and refuses to overwrite an existing name. If the file service is unavailable, wait for Windows to boot and check that QEMU Guest Agent file and process operations are enabled. The console offers only fixed file operations.
+
+### Roll back a running desktop in place
+
+On a running temporary desktop, open **Native snapshots**, optionally enter a name and choose **Create snapshot**. Each point includes disk contents, RAM and device state. Wait for confirmation. Use **Restore** or **Delete** on a specific point and confirm the action. After a connection problem, reopen the same desktop and refresh the list before retrying.
+
+**Restoring discards changes since that point.** The display may pause briefly and network connections may need to reconnect. Permissions, network policy, expiry and external systems do not roll back. Collection on expiry or termination removes these snapshots. For longer retention, select a working disk when creating the sandbox.
 
 ### Take and restore a personal snapshot
 
@@ -193,7 +343,7 @@ In **Templates → Use template**, keep temporary mode for short sessions. To re
 
 After shutdown select **Take snapshot**. Administrators can use **More → Create personal snapshot**. Open **Sandboxes → My Windows snapshots** or **Project archives** and select **Restore to new desktop**. Choose a new name. The original desktop remains available. Only data saved to disk survives. Running programs and unsaved memory do not.
 
-Each working disk, version and snapshot requires additional storage. Each account can have four working disks, eight personal snapshots and one active copy at a time. Deleting a working disk leaves personal snapshots intact. To permanently remove a retired version, revoke grants, retire it and remove dependent working disks and restore points first. If working disks are unavailable, check the account permissions and [offline copy configuration](helm.md#offline-system-disks).
+Each working disk, version and snapshot requires additional storage. The creation panel shows how many copies fit after accounting for reserved space, the owner's budget and the version's budget. Copies wait in the worker queue if concurrency is exhausted. In **Tasks**, review the worker, node, last check and result. Resume the original task after correcting the cause. No retry may replace a changed source. Deleting a working disk leaves personal snapshots intact. To permanently remove a retired version, revoke grants, retire it and remove dependent working disks and restore points first. If working disks are unavailable, check the account permissions and [offline copy configuration](helm.md#offline-system-disks).
 
 ### Sharing a disk across users
 
@@ -207,7 +357,7 @@ The image page shows virtual capacity and the number of private layers. Launchin
 2. Only **Upload and verify** transmits the data. Uploads use 8 MiB chunks. To continue, select the same file in the pending import. The browser checks each committed chunk. After upload, the server verifies the complete digest, imports the volume with CDI and starts a trial guest.
 3. A display handshake confirms display transport only. Managed mode additionally requires the guest protocol handshake. Both modes require a verified KVM device and confirmed removal of the trial. Inspect failed imports, retry verification or cancel an unpublished import.
 4. For named recipients, follow the review workflow above. Select **Publish to all members** only when every member with creation rights should be able to launch the image. Each import has a new version ID. Retiring a version blocks new allocations and keeps the source disk available for republication.
-5. Choose whole CPU cores, memory and a lifetime. A display-only guest offers screen and input. A managed Windows guest also offers PowerShell, files, tasks and artifacts with or without a visible desktop.
+5. Choose whole CPU cores, memory and a lifetime. A display-only guest offers screen and input, with optional file uploads and native snapshots. A managed Windows guest also offers PowerShell, files, tasks and artifacts with or without a visible desktop.
 
 | Mode | What survives release |
 | --- | --- |
@@ -253,18 +403,18 @@ The command prints a namespace, service account and RBAC plan without applying i
   "upload_proxy": "https://<CDI upload service hostname>",
   "upload_ca": "/etc/goldenhoop/qemu/upload-ca.pem",
   "windows_optimizations": "auto",
-  "max_upload_gib": 24,
-  "max_disk_gib": 64,
-  "max_staging_gib": 128,
+  "local_free_reserve_gib": 16,
   "clone_storage": false
 }
 ```
 
 Use mode 0600 for the configuration and token files. For controllers outside the cluster, optional `upload_address` pins the reachable CDI IP while retaining hostname verification. Staging defaults to the private directory. Optional `object_storage` points to a private JSON file with endpoint, bucket, region, access_key_file and secret_key_file. Use credential file paths only. Temporary blocks use a separate prefix from artifacts. Existing runtimes can operate without configuring this provider.
 
-The example permits a 24 GiB transfer and a 64 GiB expanded disk. The console checks the first 512 bytes locally before uploading. The controller enforces both limits and reserves the full file length against `max_staging_gib`, including paused transfers. With no explicit `max_upload_gib`, the lower of the other two limits applies to transfers. The image-list API exposes the transfer limit as `max_bytes` and the expanded limit as `max_disk_bytes`.
+This example uses a shared local filesystem. Leave `max_upload_gib`, `max_disk_gib` and `max_staging_gib` out for automatic sizing. Remove these keys from older configurations on **both the API and the worker** to opt in. Explicit administrator limits still apply. When both disk and staging limits are set, the upload limit defaults to the smaller one. If storage is independent, omit the local reserve and specify both disk and staging budgets. The server cannot measure another storage system from the registry volume.
 
-Set `local_free_reserve_gib` only when staged files, scratch volumes and imported disks share the registry filesystem. For example, with a 16 GiB reserve, importing a 10 GiB file with a 40 GiB virtual disk needs at least 76 GiB free before other outstanding reservations. Allow extra space for filesystem overhead and guest writes. On independent storage, use storage-class limits and quotas instead.
+The console reads the first 512 bytes and estimates space for the upload, a temporary copy and the expanded disk rounded up to whole GiB. For example, a 14 GiB file with an 80 GiB virtual disk needs 108 GiB after reservations. The server checks again and accounts for paused transfers, other operations and writable layers. Storage classes and volume quotas still apply. The image list exposes administrator settings in `configured_limits`, measured shared headroom in `local_budget_bytes` and protocol ceilings in `max_bytes` and `max_disk_bytes`.
+
+**Image versions.** When importing a file such as `desktop_v4.0.1.qcow2`, check the suggested release label before submitting. The CLI accepts `--image-version v4.0.1` on `goldenhoop qemu import`. Repeat the same label on resume. To fill an old, blank label once, check the full SHA-256 in image management or use `goldenhoop qemu label-version <UUID> --sha256 <digest> --image-version v4.0.1`. This operation cannot change the disk or its permissions. Saving a configured desktop creates an independent version with its own label. Use the immutable `version_id` for selection. The optional `image_version` is a display label.
 
 Image management reports the current profile. The API returns `windows_profile` as `optimized`, `standard` or `unavailable` after a successful check. The default `auto` policy applies [Windows virtual clock and interrupt optimizations](https://kubevirt.io/user-guide/user_workloads/guest_operating_system_information/) when one ready KVM node advertises all required features. Node selectors keep the guest on compatible hardware. Use `required` to reject Windows starts on an incompatible cluster or `off` to use the ordinary virtual hardware. Linux guests are unchanged. These options affect newly created VMs.
 
@@ -325,7 +475,7 @@ goldenhoop agent sync ./project --apply
 goldenhoop agent sync ./project --pull
 ```
 
-Select a default with `agent use <name>`. Sync previews changes unless you add `--apply`. It writes changed files, stops on conflicts and never propagates deletion. Review the selected directory even though common credential, dependency and build paths are skipped. The limits are 4096 entries, 16 MiB per file and 64 MiB overall.
+Select a default with `agent use <name>`. Sync previews changes unless you add `--apply`. It writes changed files, stops on conflicts and never propagates deletion. Review the selected directory even though common credential, dependency and build paths are skipped. Folder import and Agent sync accept up to 4,096 files, 16 MiB per file and 256 MiB in total. Agent sync also bounds traversal to 16,384 entries including directories. These checks do not guarantee that a compressed revision with dependencies will fit.
 
 Use `goldenhoop agent launch codex -- "Run project tests remotely"` for a separate read-only session with built-in shell execution disabled and a paired MCP configuration. You can also choose `claude-code`. Use `--dry-run` to inspect the arguments. Ordinary client settings stay unchanged. External orchestrators can use `goldenhoop agent remote-only` with one JSON request per line, such as `{"tool":"sandbox_connect","arguments":{}}`. It accepts only permitted remote tools. Bound any extra plugins or hooks separately in the host client.
 

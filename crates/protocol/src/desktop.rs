@@ -24,10 +24,10 @@ pub fn validate_desktop_policy(spec: &crate::CreateSandbox) -> Result<(), crate:
         let available = spec.ttl_seconds.saturating_sub(
             DESKTOP_TTL_SECONDS - DESKTOP_SERVICE_SECONDS + DESKTOP_SNAPSHOT_RESERVE_SECONDS,
         );
-        if !value.parse::<u32>().is_ok_and(|idle| {
-            (DESKTOP_MIN_IDLE_SECONDS..=DESKTOP_MAX_IDLE_SECONDS).contains(&idle)
-                && u64::from(idle) <= available
-        }) {
+        if !value
+            .parse::<u32>()
+            .is_ok_and(|idle| idle >= DESKTOP_MIN_IDLE_SECONDS && u64::from(idle) <= available)
+        {
             return Err(crate::ApiError::new(
                 crate::ErrorCode::InvalidRequest,
                 "desktop idle time must leave time for startup and snapshot admission",

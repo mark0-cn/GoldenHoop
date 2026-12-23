@@ -14,8 +14,16 @@ pub(super) async fn create(
     axum::Extension(principal): axum::Extension<crate::security::Principal>,
     headers: HeaderMap,
     catalog: Option<axum::Extension<crate::qemu::Registry>>,
+    expanded: Option<axum::Extension<WorkbenchAdmission>>,
     ApiJson(request): ApiJson<CreateSandboxBatch>,
 ) -> Result<(StatusCode, Json<SandboxBatch>), HttpError> {
+    if expanded.is_none() && request.replicas > MAX_SANDBOX_BATCH_REPLICAS {
+        return Err(ApiError::new(
+            ErrorCode::InvalidRequest,
+            "Use the workbench for a larger batch",
+        )
+        .into());
+    }
     check_public_disk(catalog.as_deref(), &request.template)?;
     if request.template.network != NetworkPolicy::default() {
         principal.require(KeyPermission::Network)?;

@@ -134,6 +134,7 @@ struct Maintenance {
     template_offset: usize,
     job_slots: Arc<Semaphore>,
     volume_slots: Arc<Semaphore>,
+    disk_slot: Arc<Semaphore>,
     pool_slots: Arc<Semaphore>,
     volume_cursor: Option<Uuid>,
 }
@@ -147,6 +148,7 @@ impl Maintenance {
             template_offset: 0,
             job_slots: Arc::new(Semaphore::new(1)),
             volume_slots: Arc::new(Semaphore::new(1)),
+            disk_slot: Arc::new(Semaphore::new(1)),
             pool_slots: Arc::new(Semaphore::new(1)),
             volume_cursor: None,
         }
@@ -165,6 +167,24 @@ impl Maintenance {
                     let _permit = permit;
                     if let Err(error) = worker.store.advance_jobs(pressure).await {
                         report("job_reconciliation_failed", &error);
+                    }
+                });
+            }
+            if let Some(provider) = worker
+                .drivers
+                .get(goldenhoop_protocol::qemu::CONSOLE)
+                .and_then(|d| d.copy_provider())
+                .cloned()
+                && let Ok(permit) = self.disk_slot.clone().try_acquire_owned()
+            {
+                let worker = worker.clone();
+                tasks.spawn(async move {
+                    let _permit = permit;
+                    if let Err(e) = provider
+                        .poll_disks(&worker.store, worker.registration.id, pressure)
+                        .await
+                    {
+                        report("disk_reconciliation_failed", &e);
                     }
                 });
             }

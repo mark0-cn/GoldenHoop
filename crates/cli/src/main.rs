@@ -14,6 +14,7 @@ mod agent;
 mod backup;
 mod code;
 mod dev;
+mod flow;
 mod qemu_images;
 mod windows;
 mod workbench;
@@ -111,6 +112,11 @@ impl ScopeArgs {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Project storage, build distribution and multi-environment test runs.
+    Workflow {
+        #[command(subcommand)]
+        command: flow::Action,
+    },
     /// Pair a project, manage the official MCP server or run remote tools.
     Agent(agent::Options),
     /// Operate a KubeVirt Windows guest with a prepared disk and independent Kubernetes credentials.
@@ -350,6 +356,7 @@ async fn run(args: Args) -> CliResult<u8> {
         | Command::Backup(_) => unreachable!(),
         Command::Qemu { command } => return qemu_images::run(&client, command).await,
         Command::Workbench { command } => return workbench::run(&client, command).await,
+        Command::Workflow { command } => return flow::run(&client, command).await,
         Command::Dev { command } => return dev::run(&client, command).await,
         Command::Workspace { command } => return workspace::run(&client, command).await,
         Command::Profiles => print_json(&client.profiles().await?)?,

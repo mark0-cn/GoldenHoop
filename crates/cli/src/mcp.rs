@@ -11,6 +11,71 @@ const VERSION: &str = "2025-11-25";
 
 pub(super) fn tools() -> Vec<Value> {
     let specs = [
+        (
+            "project_spaces",
+            "List permitted project spaces, current limits and links. Never select a different project without approval.",
+            "",
+        ),
+        (
+            "project_team",
+            "Read this team's current role, policy and permitted version references. Never infer membership from a name.",
+            "space_id",
+        ),
+        (
+            "project_catalog",
+            "List effective launch choices for this exact space. Use the same storage.space on launch.",
+            "space_id",
+        ),
+        (
+            "storage_list",
+            "List files, build versions, reports, plans and runs in space_id. Set spec.after to the next UUID for pagination.",
+            "space_id spec",
+        ),
+        (
+            "storage_import",
+            "Save a sandbox file into a project. spec: path, save_as, optional version and commit. Supply the same key on retry.",
+            "space_id sandbox_id spec key",
+        ),
+        (
+            "storage_distribute",
+            "Send project files using spec.inputs and spec.targets. Each target is an owned sandbox or a permitted template. No local download.",
+            "space_id spec key",
+        ),
+        (
+            "build_publish",
+            "Publish one project file as an immutable build. spec: file, path, version and optional commit.",
+            "space_id spec key",
+        ),
+        (
+            "test_plan_create",
+            "Save a reviewed plan with name, targets, inputs, mode, argv, outputs and retention. Does not start work.",
+            "space_id spec key",
+        ),
+        (
+            "test_run",
+            "Run one reviewed plan. spec.plan_id and optional replacement spec.inputs. Return the run id before polling.",
+            "space_id spec key",
+        ),
+        (
+            "test_submit",
+            "After explicit approval, offer a reviewed manual or verification plan. spec.plan_id, spec.assignee and optional spec.inputs. The assignee must accept before launch.",
+            "space_id spec key",
+        ),
+        (
+            "test_retry_failed",
+            "Retry only confirmed failed test targets. spec.run is the original run UUID.",
+            "space_id spec key",
+        ),
+        (
+            "test_results",
+            "Read status, verified outputs and exit codes. spec.run and optional compare UUID. Check terminal before claiming success.",
+            "space_id spec",
+        ),
+        (
+            "test_decide",
+            "After explicit user approval only: request cancellation, release, restore or record a human verdict. spec: run, step, decision, note.",
+            "space_id spec key",
+        ),
         ("profiles", "Inspect installed runtime profiles", ""),
         (
             "environment_list",
@@ -19,7 +84,7 @@ pub(super) fn tools() -> Vec<Value> {
         ),
         (
             "sandbox_allocate",
-            "Allocate a catalog environment with spec.environment and explicit policies. QEMU needs desktop=true for console-only guests. Reuse key on lost responses.",
+            "Allocate a catalog environment with spec.environment and explicit policies. QEMU console guests need desktop=true. Optional storage: space UUID, inputs, collect and snapshot. Reuse the key after interruption.",
             "spec key",
         ),
         (
@@ -496,8 +561,8 @@ pub(super) fn tools() -> Vec<Value> {
             let mut properties = json!({});
             for &arg in &required {
                 properties[arg] = match arg {
-                    "workspace_mib"=>json!({"type":"integer","minimum":1,"maximum":4096}),
-                    "replicas"=>json!({"type":"integer","minimum":1,"maximum":if name=="environment_pool"{8}else{16}}),
+                    "workspace_mib"=>json!({"type":"integer","minimum":1,"maximum":goldenhoop_client::capacity::MAX_MEMORY_MIB}),
+                    "replicas"=>json!({"type":"integer","minimum":1,"maximum":if name=="environment_pool"{goldenhoop_client::MAX_WORKBENCH_IDLE}else{goldenhoop_client::MAX_WORKBENCH_BATCH}}),
                     "port"=>json!({"type":"integer","minimum":1024,"maximum":65535}),
                     "sequence" | "generation" => json!({"type":"integer","minimum":1}),
                     "after" => json!({"type":"integer","minimum":0}),

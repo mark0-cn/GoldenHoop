@@ -20,6 +20,7 @@ export type EnvironmentOptions = {cpu_millis?:number; memory_bytes?:number; ttl_
 /** A high-level request. Only the server chooses a verified runtime and image. */
 export interface LaunchSandbox {
   environment:string;
+  storage?:{space:Id;inputs?:Id[];snapshot?:boolean;collect?:string[]};
   name?:string;
   desktop?:boolean;
   persistence?:"files"|"temporary"|"memory"|"machine";
@@ -79,10 +80,27 @@ export interface SandboxBinding {
 }
 export type SandboxAction = "restart"|"open"|"display"|"save"|"close"|"hibernate"|"resume"|"abandon"|"terminate"|"delete"|"discard";
 export type SandboxPreset = {id:Id;name:string;version:number;team:boolean;definition:LaunchSandbox};
-export type SandboxCatalog = {environments:{name:string;ready:boolean;desktop:boolean;hibernate:boolean;online_resize:boolean;qemu?:boolean;title?:string;os?:"linux"|"windows";managed?:boolean;machine?:boolean;profile?:string;image?:string}[];
-  can_create:boolean;can_network:boolean;service_connections:boolean;allowlist:string[];max_archive_bytes:number;history:number};
+export type CapacityMetric = "sandboxes"|"cpu_millis"|"memory_mib"|"pids"|"workspaces"|"archive_mib"|"versions"|
+  "working_disks"|"snapshots"|"disk_mib"|"copies"|"workspace_mib"|"ttl_seconds"|"executions"|"presets"|
+  "connections"|"batch"|"warm_pools"|"warm_idle"|"viewers"|"jobs"|"artifacts"|"checkpoints"|"contexts"|
+  "code_runs"|"recipients"|"transfers"|"previews"|"native_templates"|"native_versions"|"revision_mib";
+export type CapacityLimits=Partial<Record<CapacityMetric,number>>;
+export type ResourcePolicy={global:CapacityLimits;users:Record<string,CapacityLimits>;templates:Record<string,CapacityLimits>};
+export type CapacityOffer={limits:CapacityLimits;remaining:CapacityLimits;fresh:boolean;revision:number;
+  defaults:{cpu_millis:number;memory_mib:number;pids:number;ttl_seconds:number};eligible_nodes:number|null;default_slots:number|null};
+export type ResourcePolicyReport={installation_id:Id;revision:number;policy:ResourcePolicy;automatic:CapacityLimits;
+  fresh:boolean;observation:Json|null;users:{id:Id;email:string;enabled:boolean}[];templates:{id:string;name:string}[]};
+export type ProjectTeam = {id:Id; revision:number; state:"active"|"archived"|"trashed"; role:string; name:string; images?:Json[]; templates?:Json[]; abilities?:Record<string,boolean>};
+export type SandboxCatalog = {space?:Id; desktop_capacity?:CapacityOffer;environments:{name:string;ready:boolean;capacity?:CapacityOffer;disk_capacity?:{working_disks:number;snapshots:number;unit_mib:number;available_mib:number;copies:number}|null;desktop:boolean;hibernate:boolean;online_resize:boolean;qemu?:boolean;title?:string;os?:"linux"|"windows";managed?:boolean;machine?:boolean;
+    project_disk?:boolean;desktop_web?:boolean;network_default?:"offline"|"allowlist"|"public";
+    admin_only?:boolean;assigned?:boolean;disk_tasks?:boolean;can_snapshot?:boolean;
+    profile?:string;image?:string;image_version?:string|null;version_id?:string}[];
+  can_create:boolean;can_network:boolean;can_public?:boolean;service_connections:boolean;allowlist:string[];max_archive_bytes:number;history:number};
 export type SandboxItem = {binding:SandboxBinding;settings:Json;settings_revision:number;version:number;
-  expires_at:string|null;workspace_mib:number|null;ready:boolean};
+  vm?:{title:string;version_id:string;image_version?:string|null;os:"linux"|"windows";managed:boolean;restricted:boolean;can_use:boolean;can_snapshot:boolean;
+    desktop_web?:boolean;desktop_tools?:boolean;windows_memory?:boolean;project_mib?:number|null;
+    native_count?:number;native_reserved_mib?:number}|null;
+  expires_at:string|null;workspace_mib:number|null;retained_workspace_mib?:number|null;ready:boolean};
 function checkBinding(row:SandboxBinding, expected?:Id):SandboxBinding {
   check(!!row && (!expected||row.id===id(expected)) && Number.isSafeInteger(row.generation)&&row.generation>=0 &&
     typeof row.environment==="string" && !!row.environment && typeof row.name==="string" && typeof row.state==="string" &&
@@ -201,6 +219,24 @@ async function* executionEvents(response: Response, executionId: Id, after: numb
   }
 }
 
+export type WorkflowTarget =
+ | {kind:"sandbox";sandbox_id:Id}
+ | {kind:"template";environment:string;network?:"offline"|"allowlist"|"public";allow_hosts?:string[];desktop?:boolean;cpu_millis?:number;memory_mib?:number};
+export interface WorkflowPlan {
+  name:string;targets:WorkflowTarget[];inputs?:Id[];outputs?:string[];destination?:string;
+  mode?:"deliver"|"manual"|"verify"|"command"|"handoff";argv?:string[];timeout_seconds?:number;
+  snapshot?:boolean;ttl_seconds?:number;release_success?:boolean;parallelism?:number;hold_failure_seconds?:number;
+}
+export interface ProjectFile {
+  id:Id;space:Id;path:string;size:number;sha256:string;version:string;commit:string;
+  kind:"file"|"build"|"folder"|"result";created_at:number;expires_at:number|null;
+}
+export interface WorkflowReport{
+  run:Id;name:string;terminal:boolean;total:number;passed:number;failed:number;cancelled:number;
+  steps:{id:Id;state:string;sandbox_id:Id|null;workspace:Id|null;reason:string;outputs:Id[];exit_code:number|null}[];
+  inputs:ProjectFile[];diff:Json[];
+}
+const PROJECT_CHUNK=4*1024*1024;
 export class Client {
   readonly #base: URL;
   readonly #token: string;
@@ -235,7 +271,7 @@ export class Client {
     }
     const events = path.includes("/events?");
     if (events) headers.set("Accept", "text/event-stream");
-    const longOperation=path==="v1/sandboxes/launch"||path.endsWith("/lifecycle")||path.endsWith("/clone")||path.startsWith("v1/dev-workspaces/");
+    const longOperation=path==="v1/sandboxes/launch"||path.endsWith("/lifecycle")||path.endsWith("/clone")||path.startsWith("v1/dev-workspaces/")||path.startsWith("v1/workflow/");
     const timeout = AbortSignal.timeout(longOperation ? 430000 : path.includes("/files/content?") ? 120000 : events ? 60000 : 30000);
     const signal = deadline ? AbortSignal.any([timeout, deadline]) : timeout;
     const options: RequestInit & {duplex?: "half"} = {
@@ -262,7 +298,108 @@ export class Client {
     }
   }
   /** Environment and network choices reflect the authenticated installation. */
+  async resourcePolicy(){
+    const value=await this.request<ResourcePolicyReport>("v1/resource-policy");
+    id(value.installation_id);
+    check(Number.isSafeInteger(value.revision)&&value.revision>=0&&!!value.policy,"Invalid policy response");
+    return value;
+  }
+  async updateResourcePolicy(installation:Id,expected:number,policy:ResourcePolicy){
+    check(Number.isSafeInteger(expected)&&expected>=0&&Number.isSafeInteger(expected+1),"Invalid policy revision");
+    const value=await this.request<ResourcePolicyReport>("v1/resource-policy","PUT",{installation_id:id(installation),expected_revision:expected,policy});
+    check(value.installation_id===installation&&value.revision===expected+1&&!!value.policy,"Unconfirmed resource policy");
+    return value;
+  }
   sandboxCatalog(){return this.request<SandboxCatalog>("v1/sandboxes/catalog");}
+  async projectSpaces(){
+    const home=await this.request<{personal:Id;spaces:{id:Id;name:string;role:string}[];chunk_bytes:number;max_file_bytes:number}>("v1/workflow");
+    check(Array.isArray(home.spaces)&&home.chunk_bytes===PROJECT_CHUNK,"Invalid project service");
+    return home;
+  }
+  async projectTeam(space:Id){
+    const v=await this.request<ProjectTeam>("v1/workflow/"+id(space)+"/team");
+    check(v.id===space&&Number.isSafeInteger(v.revision)&&v.revision>=0,"Invalid team identity");
+    return v;
+  }
+  async projectCatalog(space:Id){
+    const v=await this.request<SandboxCatalog>("v1/sandboxes/catalog?space="+id(space));
+    check(v.space===space&&Array.isArray(v.environments),"Invalid project catalog");
+    return v;
+  }
+  async teamChange(space:Id,revision:number,change:Json,key:string){
+    check(!!key&&Number.isSafeInteger(revision)&&revision>=0&&typeof change.action==="string","Invalid team change");
+    const v=await this.request<Json & {space:Id;revision:number}>("v1/workflow/"+id(space)+"/team","POST",{revision,change},key);
+    check(v.space===space&&v.revision===revision+1,"Invalid project revision");
+    return v;
+  }
+  async testSubmit(space:Id,planId:Id,assignee:Id,key:string,inputs?:Id[]){
+    const v=await this.workflow<{run:Id;awaiting:boolean;assignee:Id}>(space,"test_submit",
+      {plan_id:id(planId),assignee:id(assignee),inputs:inputs?.map(v=>id(v))},key);
+    id(v.run);
+    check(v.assignee===assignee&&v.awaiting===true,"Invalid test assignment");
+    return v;
+  }
+  /** One reviewed action. Reuse the same key after interrupted submissions. */
+  workflow<T=Json>(space:Id,action:string,options:Json={},key?:string){
+    check(!!key||["storage_list","test_results","history"].includes(action),"Workflow writes require a request key");
+    return this.request<T>("v1/workflow/"+id(space),"POST",{...options,action},key);
+  }
+  async storageList(space:Id,after?:Id){
+    const result=await this.workflow<{space:Id;items:ProjectFile[];next:Id|null;plans:Json[];runs:Json[]}>(space,"storage_list",{after});
+    check(result.space===space&&Array.isArray(result.items),"Invalid storage page");
+    return result;
+  }
+  async storageUpload(space:Id,path:string,data:Uint8Array,key:string,version="",commit=""){
+    check(key.length>0&&key.length<=118,"Invalid project upload key");
+    const sum=(v:Uint8Array)=>createHash("sha256").update(v).digest("hex");
+    const sha256=sum(data),chunks:string[]=[];
+    for(let i=0;i<data.length;i+=PROJECT_CHUNK)chunks.push(sum(data.subarray(i,i+PROJECT_CHUNK)));
+    const {upload,missing}=await this.workflow<{upload:Id;missing:number[]}>(space,"upload_start",{spec:{path,size:data.length,sha256,chunks,version,commit}},key);
+    id(upload);check(Array.isArray(missing),"Missing upload manifest");
+    let previous=-1;
+    for(const i of missing){
+      check(Number.isSafeInteger(i)&&i>previous&&i<chunks.length,"Invalid upload chunk");
+      previous=i;
+      const part=data.slice(i*PROJECT_CHUNK,(i+1)*PROJECT_CHUNK);
+      const stream=new ReadableStream<Uint8Array>({start(c){c.enqueue(part);c.close()}});
+      const r=await this.#fetch("v1/workflow/"+id(space)+"/uploads/"+id(upload)+"/"+i,"PUT",undefined,undefined,undefined,{upload:stream});
+      check(r.status===204,"Upload was not acknowledged");
+    }
+    const f=await this.workflow<ProjectFile>(space,"upload_finish",{upload},key+"-commit");
+    check(f.id===upload&&f.space===space&&f.size===data.length&&f.sha256===sha256,"Upload verification failed");
+    return f;
+  }
+  async storageDownload(file:ProjectFile,max=256*1024*1024){
+    check(Number.isSafeInteger(file.size)&&file.size>=0&&file.size<=max,"Project file exceeds download budget");
+    const r=await this.#fetch("v1/workflow/"+id(file.space)+"/files/"+id(file.id),"GET");
+    const body=r.body?.getReader();check(!!body,"Missing project body");
+    const data=new Uint8Array(file.size);
+    let n=0;
+    try{
+      for(;;){
+        const value=await body.read();if(value.done)break;
+        check(n+value.value.length<=file.size,"Extra project data");
+        data.set(value.value,n);n+=value.value.length;
+      }
+    }finally{await body.cancel().catch(()=>{})}
+    check(n===file.size&&createHash("sha256").update(data).digest("hex")===file.sha256,"Project download verification failed");
+    return data;
+  }
+  storageImport(space:Id,sandbox:Id,path:string,saveAs:string,key:string){
+    return this.workflow<ProjectFile>(space,"storage_import",{sandbox_id:id(sandbox),path,save_as:saveAs},key);
+  }
+  storageDistribute(space:Id,plan:WorkflowPlan,key:string){return this.workflow<{run:Id}>(space,"storage_distribute",{plan},key)}
+  artifactPublish(space:Id,file:Id,path:string,version:string,key:string,commit=""){
+    return this.workflow<ProjectFile>(space,"artifact_publish",{file:id(file),path,version,commit},key);
+  }
+  testPlanCreate(space:Id,plan:WorkflowPlan,key:string){return this.workflow<{plan_id:Id}>(space,"test_plan_create",{plan},key)}
+  testRun(space:Id,planId:Id,key:string,inputs?:Id[]){return this.workflow<{run:Id}>(space,"test_run",{plan_id:id(planId),inputs},key)}
+  testRetryFailed(space:Id,run:Id,key:string){return this.workflow<{run:Id}>(space,"test_retry_failed",{run:id(run)},key)}
+  async testResults(space:Id,run:Id,compare?:Id){
+    const report=await this.workflow<WorkflowReport>(space,"test_results",{run:id(run),compare});
+    check(report.run===run&&typeof report.terminal==="boolean"&&Array.isArray(report.steps),"Invalid test report");
+    return report;
+  }
   async sandboxInventory(){
     const data=await this.request<{items:SandboxItem[]}>("v1/sandbox-inventory");
     check(Array.isArray(data?.items),"Missing sandbox inventory");
@@ -284,7 +421,7 @@ export class Client {
   }
   /** Pin one published image version. The server checks current capabilities. */
   async launchQemu(versionId:Id,options:Omit<LaunchSandbox,"environment">,key:string){
-    check(!!key&&options.persistence!=="memory","QEMU needs a key and a disk policy");
+    check(!!key&&(options.persistence!=="memory"||options.desktop===true),"QEMU needs a key and hibernation requires a desktop");
     return this.launchSandbox({...options,environment:"qemu-"+id(versionId).replaceAll("-","").toLowerCase()},key);
   }
   /** An explicit wake can follow a new run only under a project grant. */
@@ -314,7 +451,8 @@ export class Client {
     check(!destructive||discardUnsaved===true,"Explicit discard confirmation required");
     const result=await this.request<SandboxBinding|undefined>("v1/sandboxes/"+b.id+"/lifecycle","POST",
       {action,generation:b.generation,sandbox_id:b.sandbox_id,discard_unsaved:discardUnsaved});
-    if(result===undefined&&destructive&&action!=="discard")return undefined;
+    if(result===undefined&&destructive&&(action!=="discard"||
+       (b.state==="hibernated"&&b.sandbox_id===null&&b.environment.startsWith("qemu-"))))return undefined;
     check(result!==undefined,"Missing sandbox transition");
     checkBinding(result,b.id);
     check(result.generation>b.generation||(result.generation===b.generation &&
@@ -393,11 +531,11 @@ export class Client {
   }
   /** Observe the current tmpfs or request growth in MiB. Poll without a target until the node confirms it. */
   async developmentCapacity(workspace:Id,sandbox:Id,workspaceMiB?:number) {
-    if(workspaceMiB!==undefined)check(Number.isInteger(workspaceMiB)&&workspaceMiB>=1&&workspaceMiB<=4096,"Invalid workspace capacity");
+    if(workspaceMiB!==undefined)check(Number.isInteger(workspaceMiB)&&workspaceMiB>=1&&workspaceMiB<=262144,"Invalid workspace capacity");
     const state=await this.request<Wire.WorkspaceCapacity>("v1/dev-workspaces/"+id(workspace)+"/resize","POST",
       {sandbox_id:id(sandbox),workspace_mib:workspaceMiB});
     check(state.sandbox_id===sandbox && state.workspace_mib>0 && state.workspace_mib<=state.requested_mib &&
-      state.requested_mib<=state.maximum_mib && state.maximum_mib<=4096 &&
+      state.requested_mib<=state.maximum_mib && state.maximum_mib<=262144 &&
       (workspaceMiB===undefined||workspaceMiB===state.requested_mib),"Workspace measurement mismatch");
     return state;
   }
@@ -483,26 +621,26 @@ export class Client {
   quota() {return this.request<Wire.InstallationQuotaStatus|{aggregate:true;limits:Json;available:Json;used:Json}>("v1/quota");}
   activity(before?:string) {return this.request<{items:Wire.AuditRecord[];next_before:string|null}>("v1/activity"+(before?"?before="+encodeURIComponent(before):""));}
   async environmentBatch(name:string,replicas:number,key:string) {
-    check(/^[a-z0-9-]{1,64}$/.test(name) && Number.isInteger(replicas) && replicas>=1 && replicas<=16, "Invalid environment or replicas");
+    check(/^[a-z0-9-]{1,64}$/.test(name) && Number.isInteger(replicas) && replicas>=1 && replicas<=256, "Invalid environment or replicas");
     const batch=await this.#submit<Wire.SandboxBatch>("v1/environments/"+name+"/sandbox-batches","POST",{replicas},key);
     check(batch.members.length===replicas && batch.members.every(m=>m.sandbox.id===m.create_operation.resource_id),"Batch identity mismatch");
     return batch;
   }
   async environmentPool(name:string,replicas:number,key:string) {
-    check(/^[a-z0-9-]{1,64}$/.test(name) && Number.isInteger(replicas) && replicas>=1 && replicas<=8,"Invalid environment or replicas");
+    check(/^[a-z0-9-]{1,64}$/.test(name) && Number.isInteger(replicas) && replicas>=1 && replicas<=128,"Invalid environment or replicas");
     const pool=await this.#submit<Wire.SandboxPool>("v1/environments/"+name+"/sandbox-pools","POST",{replicas},key);
     check(pool.spec.idle_replicas===replicas,"Pool size mismatch");
     return pool;
   }
   createBatch(request:Wire.CreateSandboxBatch,key:string) {
-    return this.#submit<Wire.SandboxBatch>("v1/sandbox-batches","POST",request,key);
+    return this.#submit<Wire.SandboxBatch>(request.replicas>16?"v1/workbench/sandbox-batches":"v1/sandbox-batches","POST",request,key);
   }
   batches(after?:Id) {return this.request<Wire.SandboxBatchPage>(page("sandbox-batches",after));}
   batch(batch:Id) {return this.request<Wire.SandboxBatch>("v1/sandbox-batches/"+id(batch));}
   terminateBatch(batch:Id,key:string) {return this.#submit<Wire.SandboxBatch>("v1/sandbox-batches/"+id(batch),"DELETE",undefined,key);}
   pools(after?:Id) {return this.request<Wire.SandboxPoolPage>(page("sandbox-pools",after));}
   pool(pool:Id) {return this.request<Wire.SandboxPool>("v1/sandbox-pools/"+id(pool));}
-  createPool(request:Wire.CreateSandboxPool,key:string) {return this.#submit<Wire.SandboxPool>("v1/sandbox-pools","POST",request,key);}
+  createPool(request:Wire.CreateSandboxPool,key:string) {return this.#submit<Wire.SandboxPool>(request.idle_replicas>8?"v1/workbench/sandbox-pools":"v1/sandbox-pools","POST",request,key);}
   claimPool(pool:Id,key:string) {return this.#submit<Wire.SandboxPoolClaim>("v1/sandbox-pools/"+id(pool)+"/claims","POST",undefined,key);}
   retirePool(pool:Id,key:string) {return this.#submit<Wire.SandboxPool>("v1/sandbox-pools/"+id(pool),"DELETE",undefined,key);}
 

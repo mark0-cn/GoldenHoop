@@ -1,7 +1,8 @@
 # Sandbox batches
 
-`POST /v1/sandbox-batches` admits 1–16 independent sandboxes with one
-template and an `Idempotency-Key`:
+Check the [resource policy](agent-workspaces.md) and current capacity for the selected shape. Updated clients send batches larger than 16 to `POST /v1/workbench/sandbox-batches` on a shared deployment. Admission checks available resources and the selected template before allocating any of the requested members. The extended request envelope allows up to 256 members.
+
+The original `POST /v1/sandbox-batches` accepts 1–16 independent sandboxes with one template and one `Idempotency-Key`.
 
 ```json
 {
