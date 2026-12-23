@@ -6,7 +6,7 @@ const options=[["use_image","使用",1],["snapshot","快照",2],["maintain","维
 const rights=mask=>options.filter(([, ,bit])=>mask&bit).map(([,label])=>label).join("、")||"无";
 const key=image=>({id:image.id,sha256:image.sha256});
 const ref=i=>i.title+" · "+(i.version||"版本未标注");
-export function teamAccess({ctx,api,btn,load,change,role,caption,actions,row,hint,head,all}){
+export function teamAccess({ctx,api,btn,load,change,role,caption,actions,row,hint,head,all,ownerLabel}){
   const {request,panels,openPanel,check,confirmAction,teamCheck}=ctx;
   function subjects(info){
     return [["role:editor","开发组"],["role:tester","测试组"],["role:maintainer","维护者"],
@@ -25,7 +25,8 @@ export function teamAccess({ctx,api,btn,load,change,role,caption,actions,row,hin
     if(!still())return;
     const teams=index.items.filter(s=>s.state==="active"&&(!space||s.id===space));
     if(!teams.length){openPanel("分配镜像",hint("当前没有可分配的团队项目。请先新建项目。"));return}
-    const projects=teams.map(s=>[s,teamCheck(s.name,s.id===space||teams.length===1)]);
+    const projectName=s=>ownerLabel(s)?s.name+" · "+ownerLabel(s):s.name;
+    const projects=teams.map(s=>[s,teamCheck(projectName(s),s.id===space||teams.length===1)]);
     const picker=group("flow-items",...projects.map(([,m])=>m.label));
     const source=registry.items.filter(i=>i.admin_only&&i.phase==="review"&&i.spec.os==="windows"&&!i.spec.managed&&i.sha256);
     const selected=source.map(i=>[i,teamCheck(i.spec.name+" · "+(i.image_version||"版本未标注"),i.id===initial)]);
@@ -51,13 +52,13 @@ export function teamAccess({ctx,api,btn,load,change,role,caption,actions,row,hin
       check(to.length&&images.length,"请选择项目和镜像版本。");
       check(cleared.input.checked,"请先核对所选版本的发布条件。");
       const ceiling=flags.reduce((v,f,i)=>v+(f.input.checked?options[i][2]:0),0);
-      if(!await confirmAction(to.map(s=>s.name).join("、")+" 将可使用 "+images.length+" 个版本（"+selected.filter(([,f])=>f.input.checked).map(([i])=>i.spec.name+" "+(i.image_version||short(i.id))).join("、")+"）。权限上限为 "+rights(ceiling)+"。旧版镜像的权限不会自动继承。","分配镜像"))return;
+      if(!await confirmAction(to.map(projectName).join("、")+" 将可使用 "+images.length+" 个版本（"+selected.filter(([,f])=>f.input.checked).map(([i])=>i.spec.name+" "+(i.image_version||short(i.id))).join("、")+"）。权限上限为 "+rights(ceiling)+"。旧版镜像的权限不会自动继承。","分配镜像"))return;
       const done=[];
       try{
         for(const team of to){
           const receipt=await change(team,{action:"link_images",images,ceiling,confirmed_clean_sha256:[...new Set(images.map(v=>v.sha256))]},{quiet:true});
           check(receipt.linked?.length===images.length,"镜像绑定结果未确认。");
-          done.push(team.name);
+          done.push(projectName(team));
         }
       }catch(e){throw new Error((done.length?"已分配给 "+done.join("、")+"。":"")+"请刷新核对项目状态。"+ctx.userMessage(e))}
       await panels.close();await ctx.refresh();ctx.notice("已分配 "+images.length+" 个镜像版本。请按组设置使用权限。");
@@ -213,7 +214,7 @@ export function teamAccess({ctx,api,btn,load,change,role,caption,actions,row,hin
         },"wb-link"):null);
       list.append(row(group("team-image-name",choose,line),buttons));
     }
-    if(!info.images.length)list.append(el("small",info.platform?"先添加已审核的镜像，再选择分组授权。":"尚未关联受限镜像。平台管理员可以在环境库中分配版本。"));
+    if(!info.images.length)list.append(el("small",info.state==="archived"?"项目已归档，没有关联镜像。":info.platform?"先添加已审核的镜像，再选择分组授权。":"尚未关联受限镜像。平台管理员可以在环境库中分配版本。"));
     return group("wb-stack",toolbar,list);
   }
   async function member(info,peer){

@@ -50,7 +50,7 @@ fn retention(value: Option<String>) -> i64 {
 }
 
 impl Context<'_> {
-    fn platform(&self) -> bool {
+    pub(super) fn platform(&self) -> bool {
         self.user.caller.is_none() && self.actor == self.root.id
     }
     fn human(&self) -> bool {
@@ -129,23 +129,7 @@ impl Context<'_> {
         if self.bound() {
             return Err(denied());
         }
-        let rows=sqlx::query("SELECT s.id,s.title,s.owner,s.lifecycle,s.revision,s.removed_at,coalesce(m.team_role,m.role) AS role
-             FROM flow_spaces s LEFT JOIN flow_members m ON m.space=s.id AND m.subject=$1
-             WHERE s.id<>s.owner AND s.lifecycle IN ('active','archived','trashed')
-             AND (s.owner=$1 OR (s.lifecycle<>'trashed' AND (m.subject IS NOT NULL OR $2=1))) ORDER BY s.title,s.id")
-            .bind(self.actor.to_string()).bind(i32::from(self.platform())).fetch_all(self.db()).await?;
-        let mut spaces = Vec::new();
-        for row in rows {
-            let owner = uuid(row.try_get("owner")?)?;
-            let role = if owner == self.actor {
-                "owner".to_owned()
-            } else {
-                row.try_get::<Option<String>, _>("role")?
-                    .unwrap_or("platform".into())
-            };
-            spaces.push(json!({"id":row.try_get::<String,_>("id")?,"name":row.try_get::<String,_>("title")?,
-                "state":row.try_get::<String,_>("lifecycle")?,"role":role,"revision":row.try_get::<i64,_>("revision")?,"removed_at":row.try_get::<Option<i64>,_>("removed_at")?}));
-        }
+        let spaces = self.visible_spaces(false).await?;
         let days = retention(
             sqlx::query_scalar("SELECT value FROM meta WHERE key='team-retention-days.v1'")
                 .fetch_optional(self.db())
@@ -267,7 +251,20 @@ impl Context<'_> {
             view["roles"] = json!({});
         }
         view["images"] = self.team_images(&mut tx, &a).await?;
-        if a.member() {
+        // Platform-only viewers see counts, never the contents of the
+        // project, raw workspaces, template variables or pending requests.
+        if !a.member() {
+            let raw:String=sqlx::query_scalar("SELECT json_build_object(
+                'active',(SELECT count(*) FROM sandboxes b JOIN meta p ON p.key='project-run.v1.'||b.id AND p.value=$1 WHERE b.cleanup<>'complete'),
+                'templates',(SELECT count(DISTINCT id) FROM flow_project_presets WHERE space=$1 AND state='published'),
+                'files',(SELECT count(*) FROM flow_files WHERE space=$1),
+                'bytes',(SELECT coalesce(sum(size_bytes),0) FROM flow_files WHERE space=$1),
+                'runs',(SELECT count(*) FROM flow_runs WHERE space=$1)
+            )::text").bind(&sid).fetch_one(&mut *tx).await?;
+            view["usage"] = decode(&raw)?;
+            view["templates"] = json!([]);
+            view["requests"] = json!([]);
+        } else {
             view["templates"] = self.project_templates(&mut tx, &a).await?;
             view["usage"] = self.impact(&mut tx).await?;
             let requests:Vec<String>=sqlx::query_scalar("SELECT json_build_object('id',id,'actor',actor,'purpose',purpose,'object',object,'phase',phase,'created',created)::text FROM flow_team_requests WHERE space=$1 AND (actor=$2 OR $3=1) ORDER BY (phase='pending') DESC,created DESC")

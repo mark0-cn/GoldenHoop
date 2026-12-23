@@ -60,7 +60,8 @@ export function projectFlow(ctx){
   const space=()=>selected||home.personal;
   const title=id=>get(id)?.personal?"我的文件":get(id)?.name||"未关联";
   const linkFor=r=>home?.links.find(l=>l.workspace===r.id);
-  const allowed=id=>!!home.write&&!!get(id)&&get(id).lifecycle!=="archived"&&get(id).role!=="reader";
+  const platformOnly=id=>get(id)?.team_role==="platform";
+  const allowed=id=>!!home.write&&["owner","editor"].includes(get(id)?.role)&&get(id).lifecycle!=="archived"&&!platformOnly(id);
   const name=r=>r.work?.vm&&r.name.startsWith("qemu-")?r.work.vm.title+" · "+short(r.box?.id||r.id):r.name;
   const route=()=>ctx.access?.personal?"jobs":"test-runs";
   const writable=()=>home.spaces.filter(p=>allowed(p.id)).map(p=>[p.id,title(p.id)]);
@@ -71,7 +72,9 @@ export function projectFlow(ctx){
     check(!id||get(id),"项目已变化，请重新检查成员权限。");
     if(panels.current())await panels.close();
     const route=location.hash.slice(1).split("/")[0];
-    const next=page||(["team-home","sandboxes","templates","files","jobs","test-runs","team","archives","snapshots"].includes(route)?route:"sandboxes");
+    const scoped=["team-home","sandboxes","templates","files","jobs","test-runs","team","archives","snapshots"];
+    let next=page||(scoped.includes(route)?route:"sandboxes");
+    if(!page&&(platformOnly(id)||platformOnly(selected)))next=id&&id!==home.personal?"team-home":"sandboxes";
     if(route==="sandbox"&&!await ctx.approveNavigation(next))return;
     selected=id;lastPage="";rememberScope(id);
     const toggle=document.getElementById("navToggle");
@@ -475,7 +478,7 @@ export function projectFlow(ctx){
     const guard=panels.guard(),{openDrive}=await import("./drive.js");if(guard())return openDrive(ctx,api,r);
   }
   const api={drive,sync,space,title,name,linkFor,filter,route,allowed,writable,call,list,finish,saveFrom,filesFor,choose,storage,tests,launchFiles,upload,download,viewState,
-    catalog,teamId,switchSpace,teamPage,get teams(){return teams},get selected(){return selected},
+    catalog,teamId,switchSpace,teamPage,get inspecting(){return !!teams&&platformOnly(selected)},get teams(){return teams},get selected(){return selected},
      get home(){return home},get filtered(){return !!selected},get project(){return get(space())},get folder(){return lastPage},set folder(path){lastPage=path}};
   return api;
 }

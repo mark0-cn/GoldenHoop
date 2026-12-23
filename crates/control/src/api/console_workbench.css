@@ -718,6 +718,18 @@ button.team-share:hover{background:#d2ede2;border-color:#5b9b86}
 .qemu-image:has(.platform-image-meta) strong{overflow-wrap:anywhere}
 .qemu-image:has(.platform-image-meta) .image-meta strong{color:#895809}
 #projectNav .space-list .project-item{font-size:14px}
+#projectNav .project-label{display:grid;min-width:0;gap:2px;flex:1 1 auto}
+#projectNav .project-label small{padding:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px}
+#projectNav .quick-find{min-width:0;max-width:100%;width:100%}
+#projectNav .quick-find input{width:100%;min-width:0}
+.team-inspect .actions button{display:inline-flex;align-items:center;justify-content:center;gap:7px;white-space:normal}
+.team-inspect .wb-title{overflow-wrap:anywhere}
+.team-inspect .admin-totals{grid-template-columns:repeat(auto-fit,minmax(min(125px,100%),1fr))}
+@media(max-width:620px){
+ .team-inspect .admin-totals{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+ .team-inspect .actions{justify-content:flex-start}
+ .team-inspect .actions button{min-height:44px}
+}
 #panel .drive-table tr .actions{gap:6px;flex-wrap:wrap}
 @media(max-width:680px){
  #panel .drive-table table,#panel .drive-table tbody{display:block;width:100%;min-width:0}

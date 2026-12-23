@@ -43,29 +43,68 @@ impl Context<'_> {
         }
         Ok(())
     }
-    pub(super) async fn home(&self) -> R<Value> {
-        let rows = sqlx::query(
-            "SELECT s.id,s.title,s.owner,s.quota,s.retention,m.role,m.team_role,s.lifecycle,s.revision,s.run_quota FROM flow_spaces s
-            LEFT JOIN flow_members m ON s.id=m.space AND m.subject=$1
-            WHERE (s.owner=$1 OR m.subject=$1) AND s.lifecycle IN ('active','archived') ORDER BY s.created,s.id",
-        )
-        .bind(self.actor.to_string())
-        .fetch_all(self.db())
-        .await?;
-        let mut spaces = Vec::new();
+    // Membership controls content access. The platform directory extends
+    // discovery only, and never includes another user's personal space.
+    // Navigation omits trash. The switcher includes recoverable tombstones.
+    pub(super) async fn visible_spaces(&self, navigation: bool) -> R<Vec<Value>> {
+        let platform = self.platform() && !self.bound();
+        let rows=sqlx::query(
+          "SELECT s.id,s.title,s.owner,s.lifecycle,s.created,s.revision,s.removed_at,
+            s.quota,s.retention,s.run_quota,m.role,m.team_role,
+            a.value::jsonb->>'email' AS owner_label
+           FROM flow_spaces s
+           LEFT JOIN flow_members m ON m.space=s.id AND m.subject=$1
+           LEFT JOIN meta a ON $2=1 AND s.id<>s.owner AND a.key='browser-user-v1.'||s.owner
+           WHERE (s.id=s.owner AND s.owner=$1 AND $3=1 AND s.lifecycle='active')
+              OR (s.id<>s.owner AND (
+                 (s.lifecycle IN ('active','archived') AND (s.owner=$1 OR m.subject IS NOT NULL OR $2=1))
+                  OR (s.lifecycle='trashed' AND $3=0 AND (s.owner=$1 OR $2=1))))
+           ORDER BY CASE WHEN $3=1 THEN s.created END,s.title,s.id")
+          .bind(self.actor.to_string()).bind(i32::from(platform)).bind(i32::from(navigation))
+          .fetch_all(self.db()).await?;
+        let mut spaces = Vec::with_capacity(rows.len());
         for row in rows {
-            let id: String = row.try_get("id")?;
-            let mine = row.try_get::<String, _>("owner")? == self.actor.to_string();
-            let role = if mine {
-                "owner".to_owned()
+            let id = uuid(row.try_get("id")?)?;
+            let owner = uuid(row.try_get("owner")?)?;
+            let basic = row.try_get::<Option<String>, _>("role")?;
+            let state: String = row.try_get("lifecycle")?;
+            let (role, team_role) = if owner == self.actor {
+                ("owner", "owner".to_owned())
+            } else if let Some(role) = basic.as_deref().filter(|_| state != "trashed") {
+                (
+                    role,
+                    row.try_get::<Option<String>, _>("team_role")?
+                        .unwrap_or_else(|| role.to_owned()),
+                )
+            } else if platform {
+                ("platform", "platform".to_owned())
             } else {
-                row.try_get("role")?
+                return Err(gone());
             };
-            spaces.push(json!({"id":id,"name":row.try_get::<String,_>("title")?,"personal":id==self.actor.to_string(),
-                "role":role,"lifecycle":row.try_get::<String,_>("lifecycle")?,"revision":row.try_get::<i64,_>("revision")?,
-                 "team_role":if mine {"owner".to_owned()} else {row.try_get::<Option<String>,_>("team_role")?.unwrap_or_else(||role.clone())},
-                 "run_quota":row.try_get::<Option<i64>,_>("run_quota")?,"quota_mib":row.try_get::<Option<i64>,_>("quota")?,"retention_days":row.try_get::<Option<i64>,_>("retention")?}));
+            let mut item = json!({"id":id,"name":row.try_get::<String,_>("title")?,
+                "role":if navigation{role}else{team_role.as_str()},"revision":row.try_get::<i64,_>("revision")?});
+            if navigation {
+                item["personal"] = json!(id == owner);
+                item["lifecycle"] = json!(state);
+                item["team_role"] = json!(team_role);
+                item["run_quota"] = json!(row.try_get::<Option<i64>, _>("run_quota")?);
+                item["quota_mib"] = json!(row.try_get::<Option<i64>, _>("quota")?);
+                item["retention_days"] = json!(row.try_get::<Option<i64>, _>("retention")?);
+            } else {
+                item["state"] = json!(state);
+                item["removed_at"] = json!(row.try_get::<Option<i64>, _>("removed_at")?);
+            }
+            if platform && id != owner {
+                item["owner"] = json!(owner);
+                item["owner_label"] = json!(row.try_get::<Option<String>, _>("owner_label")?);
+            }
+            spaces.push(item);
         }
+        Ok(spaces)
+    }
+
+    pub(super) async fn home(&self) -> R<Value> {
+        let spaces = self.visible_spaces(true).await?;
         let linked:Vec<(String,String,String)>=sqlx::query_as("SELECT l.workspace,l.space,l.collect FROM flow_mounts l JOIN workspaces w ON w.id=l.workspace AND w.owner=l.actor WHERE l.actor=$1")
             .bind(self.actor.to_string()).fetch_all(self.db()).await?;
         let mut links = vec![];

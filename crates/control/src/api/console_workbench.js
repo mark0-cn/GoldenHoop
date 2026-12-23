@@ -30,7 +30,7 @@ export function workspaceUI(source){
   const can=(permission)=>ctx.access?.administrator || ctx.access?.permissions?.includes(permission);
   const admin=()=>ctx.access?.administrator===true;
   const grant=()=>ctx.access?.personal||ctx.access?.global_access!==false;
-  const eligible=()=>grant()&&can("write")&&can("execute");
+  const eligible=()=>grant()&&can("write")&&can("execute")&&!ctx.flow?.inspecting;
   const hasViewer=r=>r.desktop?.phase==="active"&&r.state==="running";
   const launch=(preset,initial)=>ctx.launchForm(ctx,preset,initial);
   const go=(id,tab="terminal")=>{
@@ -500,6 +500,9 @@ export function workspaceUI(source){
             const wait=element("progress");wait.setAttribute("aria-label","正在加载模板");
             result.append(group("catalog-loading",wait,element("small","正在加载可用模板…")));
           }else result.append(links("浏览模板库","templates"));
+        }else if(first&&ctx.flow?.inspecting){
+          result=group("box wb-empty",icon("box"),element("h2","这个项目暂无运行中的沙箱"),
+            button("查看项目概览",()=>ctx.flow.switchSpace(ctx.flow.teamId(),"team-home"),"wb-link"));
         }else if(first&&ctx.access?.personal){
           result=group("box wb-empty",icon("box"),element("h2","当前账号为只读"),
             element("p","这里只显示属于你的项目。需要创建沙箱或运行代码，请联系管理员授予开发权限。"));
@@ -534,7 +537,7 @@ export function workspaceUI(source){
       }
       out.push(group("sandbox-board",controls,render));
     }else out.push(render);
-    if(quota)out.push(usage(quota));
+    if(quota&&!ctx.flow?.inspecting)out.push(usage(quota));
     if(showStarter&&pending)pending.then(latest=>{
       if(login.aborted||!isHome()||filter!=="current"||query)return;
       const area=render.querySelector(".start-area");

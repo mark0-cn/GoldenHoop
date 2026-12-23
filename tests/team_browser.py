@@ -24,6 +24,12 @@ class Team:
         self.files = [dict(name="中文 报告(1).txt",directory=False,bytes=6,stamp="1-2-6")]
         self.sent = []
         self.checks = 0
+        self.external = dict(id=str(uuid4()),name="其他团队项目",owner=self.who,
+                             owner_label="team-owner@example.test",personal=False,role="platform",
+                             team_role="platform",lifecycle="active",revision=4)
+        self.archived = dict(self.external,id=str(uuid4()),name="归档的团队项目",lifecycle="archived")
+        self.trash = dict(self.external,id=str(uuid4()),name="待清理项目",state="trashed",removed_at=1797500000000)
+        self.inspections = 0
 
     def answer(self, route, path, responses):
         responses["/healthz"]["teams"] = 1
@@ -55,6 +61,18 @@ class Team:
             route.fulfill(json=dict(revision=2,space=self.owner,share=str(uuid4()),kind="desktop"))
             return True
         home["spaces"][-1] = self.scope
+        home["spaces"].extend([self.external,self.archived])
+        for other in (self.external,self.archived):
+            root="/v1/workflow/"+other["id"]
+            if path.startswith(root):
+                assert req.method=="GET" and path==root+"/team", "platform view reached a member endpoint"
+                self.inspections+=1
+                route.fulfill(json=dict(other,state=other["lifecycle"],platform=True,manage=False,
+                  members=[dict(id=self.who,label=other["owner_label"],role="owner")],templates=[],groups=[],
+                  roles={},requests=[],images=[],abilities={},usage=dict(active=1,files=3,bytes=1024,runs=2,templates=1)))
+                return True
+        if path=="/v1/sandboxes/catalog":
+            assert self.external["id"] not in req.url and self.archived["id"] not in req.url
         rev = self.scope["revision"]
         team = dict(id=self.space, name=self.scope["name"], state="active", role="owner", revision=rev,
                     manage=True, owner=self.owner, platform=True, abilities=self.rights, external_sharing=False,
@@ -63,7 +81,8 @@ class Team:
                     requests=[], images=self.images, usage=dict(runs=0, files=0,bytes=0,active=0))
         base = "/v1/workflow/"+self.space+"/team"
         if path == "/v1/workflow/teams":
-            route.fulfill(json=dict(platform=True,days=30,items=[team]))
+            route.fulfill(json=dict(platform=True,days=30,items=[team,
+              dict(self.external,state="active"),dict(self.archived,state="archived"),self.trash]))
         elif path == base+"/directory":
             route.fulfill(json=dict(items=[dict(id=self.who,label="test@example.test",developer=True)]))
         elif path == base+"/impact":
@@ -98,6 +117,62 @@ class Team:
         page.set_viewport_size(dict(width=1366,height=925))
         page.locator("#refresh").click()
         expect(button(side,"新建项目")).to_be_visible()
+        person=side.get_by_label("查找团队项目")
+        person.fill("team-owner@")
+        expect(button(side,self.scope["name"])).to_be_hidden()
+        expect(button(side,self.external["name"])).to_be_visible()
+        button(side,self.external["name"]).click()
+        expect(bar).to_contain_text("平台查看")
+        expect(body).to_contain_text("负责人 · team-owner@example.test")
+        expect(body).to_contain_text("在用实例")
+        expect(button(bar,"邀请成员")).to_have_count(0)
+        expect(button(bar,"项目设置")).to_have_count(0)
+        expect(page.locator("#create")).to_be_hidden()
+        shot("admin-project")
+        fits()
+        page.set_viewport_size(dict(width=390,height=820))
+        shot("admin-mobile")
+        page.locator("#navToggle").click()
+        expect(button(side,self.external["name"])).to_have_attribute("aria-current","true")
+        page.locator("#navToggle").click()
+        page.set_viewport_size(dict(width=1366,height=925))
+        button(body,"查看成员与权限").click()
+        expect(body).to_contain_text("team-owner@example.test")
+        expect(button(body,"调整成员")).to_have_count(0)
+        page.locator('#navigation a[href="#templates"]').click()
+        expect(body).to_contain_text("项目镜像")
+        expect(page.locator("#create")).to_be_hidden()
+        page.locator('#navigation a[href="#files"]').click()
+        expect(body).to_contain_text("存储概览")
+        expect(button(body,"上传文件")).to_have_count(0)
+        page.locator("#refresh").click()
+        expect(bar).to_contain_text(self.external["name"])
+        button(bar,"全部项目").click()
+        expect(panel).to_contain_text(self.archived["name"])
+        expect(panel).not_to_contain_text("待清理项目")
+        shot("admin-all")
+        button(panel,"回收站").click()
+        expect(panel).to_contain_text("待清理项目")
+        expect(button(panel,"恢复项目")).to_have_count(0)
+        page.locator("#close").click()
+        button(bar,"全部项目").click()
+        archived=panel.locator(".team-row").filter(has_text=self.archived["name"])
+        button(archived,"打开项目").click()
+        expect(bar).to_contain_text("已归档")
+        expect(button(bar,"分配镜像")).to_have_count(0)
+        page.evaluate("space=>location.hash='team-home/'+space",self.external["id"])
+        expect(bar).to_contain_text(self.external["name"])
+        expect(button(bar,"分配镜像")).to_be_visible()
+        button(bar,"分配镜像").click()
+        expect(panel.get_by_label(self.external["name"]+" · "+self.external["owner_label"],exact=True)).to_be_checked()
+        expect(panel.get_by_label(self.archived["name"],exact=False)).to_have_count(0)
+        page.locator("#close").click()
+        button(body,"查看沙箱").click()
+        expect(body).to_contain_text("这个项目暂无运行中的沙箱")
+        expect(page.locator("#create")).to_be_hidden()
+        button(bar,"项目概览").click()
+        expect(body).to_contain_text("在用实例")
+        assert self.inspections>=5 and not self.edits
         button(side,self.scope["name"]).click()
         expect(bar).to_contain_text("负责人")
         expect(body).to_contain_text("我的待办")

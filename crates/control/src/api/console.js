@@ -2285,7 +2285,12 @@ async function refresh(quiet=false) {
       await ctx.flow.sync(name);
     }else byId("projectScope").hidden=true;
     if(view!==activeView)return;
-    const nodes = await views[name]();
+    const flow=workbench?.context?.flow;
+    // A platform project is visible to the administrator before joining.
+    // Never fetch member-only records or default a write to personal space.
+    if(flow?.inspecting)create.hidden=true;
+    const nodes = flow?.inspecting&&["team-home","templates","files","jobs","test-runs","snapshots","archives"].includes(name)
+      ? await flow.teams.inspect(name) : await views[name]();
     if (view === activeView && !(quiet && skipUpdate())) {
       const open=quiet?[...content.querySelectorAll("details")].map(d=>d.open):[];
       content.replaceChildren(...nodes);

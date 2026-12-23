@@ -12,6 +12,8 @@ For a preconfigured QEMU system disk, see [import and retention](#qemu-disks). Y
 
 Select a project in the sidebar or create one. Project home shows your pending tests, environments and recent builds. Star a project in its settings. A copied link to a project, file version or report requires the recipient to have access. Personal grants stay in personal space.
 
+**Platform administrators** can browse all active and archived team projects from the sidebar or project switcher. Search by name or owner. Projects without membership open in the platform view, which shows members, image assignments, instance counts and storage totals. Administrators retain image distribution controls. Project visibility alone grants no file access, sandbox launch or project deletion rights. The recycle bin lists recoverable projects separately. Only the original owner can restore them. Personal spaces stay private.
+
 ### Assign image versions
 
 1. As platform administrator, open **Environment library → Platform images**. Review each restricted display-only Windows image and remove personal accounts, keys and automatic sign-in settings. Select projects, versions and the permission ceiling. Linking an image adds a reference to a read-only base disk.

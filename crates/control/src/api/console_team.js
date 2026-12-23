@@ -5,7 +5,7 @@ import {icon} from "./navigation.js";
 import {finder} from "./choices.js";
 import {teamAccess} from "./team_access.js";
 import {teamAssets} from "./team_assets.js";
-const names={maintainer:"维护者",owner:"负责人",editor:"开发组",tester:"测试组",reader:"只读组",platform:"平台管理员"};
+const names={maintainer:"维护者",owner:"负责人",editor:"开发组",tester:"测试组",reader:"只读组",platform:"平台查看"};
 const role=r=>names[r]||r;
 const caption=(title,hint)=>group("wb-title",el("strong",title),el("small",hint));
 const actions=(...buttons)=>group("actions",...buttons);
@@ -16,6 +16,7 @@ const roles=[["reader","只读组 · 查看项目内容"],["editor","开发组 �
 export function teamUI(ctx,api){
   const {request,check,button,form,panels,openPanel,confirmAction,notice,refresh,uuid,login}=ctx;
   const side=document.getElementById("projectNav"),bar=document.getElementById("spaceActions"),tab=document.getElementById("teamNav");
+  const ownerLabel=p=>p.owner_label||(p.owner===api.home.actor?"我":p.owner?"账号 "+short(p.owner):"");
   const route=id=>"v1/workflow/"+uuid(id)+"/team";
   const load=(id=api.teamId())=>request(route(id));
   const all=()=>request("v1/workflow/teams");
@@ -43,7 +44,7 @@ export function teamUI(ctx,api){
     const input=el("input");input.type="checkbox";input.checked=checked;
     const label=el("label",null,"flow-check");label.append(input,el("span",text));return {label,input};
   };
-  const kit={ctx,api,btn,load,change,role,caption,actions,row,hint,head,route,all};
+  const kit={ctx,api,btn,load,change,role,caption,actions,row,hint,head,route,all,ownerLabel};
   const images=teamAccess(kit),assets=teamAssets(kit,images);
   let signature="";
   const linkTo=(page,id,object)=>location.origin+location.pathname+"#"+page+"/"+uuid(id)+(object?"/"+uuid(object):"");
@@ -88,16 +89,27 @@ export function teamUI(ctx,api){
     const top=group("space-switch",link(api.home.personal,"个人空间","folder"));
     if(ctx.admin()||areas.length>1)top.append(btn("全部沙箱",()=>api.switchSpace("","sandboxes"),"project-all","box"));
     if(allMode)top.lastElementChild.setAttribute("aria-current","true");
-    const label=group("project-caption",el("span","团队项目"),eligible()?btn("新建项目",newProject,"new-space","plus"):null);
+    const label=group("project-caption",el("span",ctx.admin()?"全部团队项目":"团队项目"),eligible()?btn("新建项目",newProject,"new-space","plus"):null);
     const list=group("space-list");
     const rank=new Map([...new Set([...settingsOrder.stars,...settingsOrder.recent])].map((v,i)=>[v,i]));
     const entries=areas.filter(s=>!s.personal).sort((a,b)=>(rank.get(a.id)??Infinity)-(rank.get(b.id)??Infinity));
-    if(entries.length>6){
-      const search=finder("查找团队项目","搜索项目");
+    if(entries.length>6||ctx.admin()&&entries.length>1){
+      const search=finder("查找团队项目",ctx.admin()?"项目或负责人":"搜索项目");
       search.input.oninput=()=>{for(const b of list.children)b.hidden=!b.textContent.toLowerCase().includes(search.input.value.trim().toLowerCase())};
       side.append(top,label,search.label);
     }else side.append(top,label);
-    for(const s of entries)list.append(link(s.id,s.name+(s.lifecycle==="archived"?" · 归档":""),settingsOrder.stars.includes(s.id)?"star":"layers"));
+    for(const s of entries){
+      const title=s.name+(s.lifecycle==="archived"?" · 归档":"");
+      const b=link(s.id,title,settingsOrder.stars.includes(s.id)?"star":"layers");
+      if(ctx.admin()&&ownerLabel(s)){
+        const owner=ownerLabel(s);
+        const lines=group("project-label",el("span",title),el("small",owner));
+        b.lastChild.replaceWith(lines);
+        b.setAttribute("aria-label",title);b.setAttribute("aria-description","负责人 · "+owner);
+        b.title=title+" · "+owner;
+      }
+      list.append(b);
+    }
     const homeLink=document.getElementById("teamHome");
     homeLink.hidden=!current;
     if(current)homeLink.href="#team-home/"+current.id;
@@ -112,7 +124,10 @@ export function teamUI(ctx,api){
     if(current){
       if(eligible()&&["owner","maintainer"].includes(current.team_role)&&current.lifecycle==="active")
         tools.append(btn("邀请成员",()=>invite(current.id),"team-share","people"));
-      tools.append(btn("项目设置",()=>settings(current.id),"","settings"));
+      if(api.inspecting){
+        if(current.lifecycle==="active"&&!["templates","team"].includes(page))tools.append(btn("分配镜像",()=>images.link(current.id),"team-share","layers"));
+        if(page!=="team-home")tools.append(btn("项目概览",()=>api.switchSpace(current.id,"team-home"),"","home"));
+      }else tools.append(btn("项目设置",()=>settings(current.id),"","settings"));
     }
     tools.append(btn("全部项目",()=>pick(),"wb-link"));
     bar.append(group("space-indicator",choose,marker),tools);
@@ -122,17 +137,19 @@ export function teamUI(ctx,api){
   async function pick(){
     const guard=panels.guard(),index=await all();if(!guard())return;
     const items=group("wb-stack team-switcher");
-    const search=finder("搜索全部项目","搜索项目名称");
+    const search=finder("搜索全部项目",index.platform?"项目名称或负责人":"搜索项目名称");
     items.append(row(caption("个人空间","个人沙箱和收到的共享"),btn("进入个人空间",()=>api.switchSpace(api.home.personal))));
     for(const p of index.items.filter(v=>v.state!=="trashed")){
-      items.append(row(caption(p.name,role(p.role)+(p.state==="archived"?" · 只读归档":"")),
-        actions(p.role!=="platform"?btn("打开项目",()=>api.switchSpace(p.id,"team-home"),"team-share"):null,
+      const identity=index.platform&&ownerLabel(p)?(p.role==="owner"?"我负责":"负责人 "+ownerLabel(p)):"";
+      const description=[identity,identity&&p.role==="owner"?"":role(p.role),p.state==="archived"?"已归档":""].filter(Boolean).join(" · ");
+      items.append(row(caption(p.name,description),
+        actions(btn("打开项目",()=>api.switchSpace(p.id,"team-home"),"team-share"),
           p.role!=="platform"?btn("项目设置",()=>settings(p.id)):null,
           index.platform&&p.state==="active"?btn("分配镜像",()=>images.link(p.id),"","layers"):null)));
     }
     search.input.oninput=()=>{for(const item of items.children)item.hidden=!item.textContent.toLowerCase().includes(search.input.value.trim().toLowerCase())};
     openPanel("全部项目",actions(eligible()?btn("新建项目",newProject,"primary","plus"):null,
-      btn("回收站",()=>trash(index)),ctx.admin()?btn("保留期限",()=>days(index)):null),index.items.length>5?search.label:null,items);
+      btn("回收站",()=>trash(index)),ctx.admin()?btn("保留期限",()=>days(index)):null),index.platform||index.items.length>5?search.label:null,items);
   }
   async function days(index){
     const first=index.items.find(p=>p.state==="active");
@@ -145,12 +162,12 @@ export function teamUI(ctx,api){
     }));
   }
   function trash(index){
-    const rows=index.items.filter(p=>p.state==="trashed").map(p=>[p.name,date(p.removed_at),date(p.removed_at+index.days*86400000),
-      btn("恢复项目",async()=>{
+    const rows=index.items.filter(p=>p.state==="trashed").map(p=>[index.platform?caption(p.name,"负责人 "+ownerLabel(p)):p.name,date(p.removed_at),date(p.removed_at+index.days*86400000),
+      p.role!=="owner"?hint("由负责人恢复"):btn("恢复项目",async()=>{
         if(await confirmAction("恢复「"+p.name+"」及保留的数据。需要重新邀请成员并检查访问权限，旧授权和流水线密钥不会恢复。","恢复项目"))
           await change(p,{action:"restore"},{message:"已恢复 "+p.name+"，请核对成员和授权。"});
       })]);
-    openPanel("项目回收站",hint("仅列出你负责的项目。保留 "+index.days+" 天，到期后后台清理独占数据。"),
+    openPanel("项目回收站",hint((index.platform?"显示全站回收站，只有项目负责人可以恢复。":"仅列出你负责的项目。")+"保留 "+index.days+" 天，到期后后台清理独占数据。"),
       table(["项目","移入时间","保留至","操作"],rows,"没有待恢复的项目。"));
   }
   async function review(info,action){
@@ -258,6 +275,26 @@ export function teamUI(ctx,api){
       return controls;
     })):null;
   }
+  async function inspect(section){
+    const project=api.project;
+    const info=await load(project.id);
+    check(info.role==="platform"&&info.platform&&info.id===project.id,"项目权限有变化，请刷新后重试。");
+    const usage=info.usage,go=page=>api.switchSpace(info.id,page);
+    const intro=group("wb-title",el("strong","负责人 · "+ownerLabel(project)),
+      hint("你正在以超级管理员身份查看项目。读取文件、启动环境和处理任务需要项目成员权限。"));
+    if(section==="templates")return [intro,images.section(info)];
+    const heading={"team-home":"项目概览",jobs:"任务概览","test-runs":"任务概览",files:"存储概览",snapshots:"存储概览",archives:"存储概览"}[section];
+    const stats=group("team-counts admin-totals",
+      ...[[info.members.length,"成员"],[info.images.length,"项目镜像"],[usage.templates,"已发布模板"],[usage.active,"在用实例"],[usage.runs,"测试任务"],[usage.files,"文件版本"]]
+        .map(([count,label])=>caption(String(count),label)));
+    const links=actions(btn("查看成员与权限",()=>go("team"),"terminal-action","people"),
+      btn("项目镜像",()=>go("templates"),"","layers"),btn("查看沙箱",()=>go("sandboxes"),"","box"));
+    const state=info.state==="archived"?"已归档":"使用中";
+    const infoLine=hint(state+" · 文件总大小 "+(usage.bytes<1024?usage.bytes+" B":usage.bytes<1048576?(usage.bytes/1024).toFixed(1)+" KiB":bytes(usage.bytes))+
+        (info.run_quota==null?" · 按可用资源分配":" · 同时运行上限 "+info.run_quota));
+    return [group("box wb-stack team-inspect",head(heading,ctx.copyButton("复制项目链接",linkTo("team-home",info.id))),
+      intro,stats,infoLine,links)];
+  }
   async function overview(){
     const id=api.teamId();
     const [info,d]=await Promise.all([load(id),api.list(id)]);
@@ -287,10 +324,10 @@ export function teamUI(ctx,api){
   }
   async function page(){
     if(!api.teamId())return [row(caption("团队项目","选择项目后可管理镜像、模板和协作权限。"),actions(btn("全部项目",pick),eligible()?btn("新建项目",newProject,"primary","plus"):null)),
-      ...api.home.spaces.filter(s=>!s.personal).map(s=>group("box",row(caption(s.name,role(s.team_role)),actions(btn("成员与权限",()=>api.switchSpace(s.id,"team")),btn("项目设置",()=>settings(s.id))))))];
+      ...api.home.spaces.filter(s=>!s.personal).map(s=>group("box",row(caption(s.name,role(s.team_role)),actions(btn("成员与权限",()=>api.switchSpace(s.id,"team")),s.team_role==="platform"?btn("项目概览",()=>api.switchSpace(s.id,"team-home")):btn("项目设置",()=>settings(s.id))))))];
     const info=await load();
     const members=table(["成员","角色","分组","操作"],info.members.map(m=>[m.label,role(m.role),info.groups.filter(g=>g.members.includes(m.id)).map(g=>g.name).join("、")||"—",
-      actions(info.state==="active"&&(info.manage||m.id===api.home.actor)&&info.images.length?btn("查看权限",()=>images.member(info,m),"team-share"):null,
+      actions(info.state==="active"&&(info.manage||info.platform||m.id===api.home.actor)&&info.images.length?btn("查看权限",()=>images.member(info,m),"team-share"):null,
         info.manage&&m.role!=="owner"&&m.id!==api.home.actor&&(info.role==="owner"||m.role!=="maintainer")?btn("调整成员",()=>invite(info.id,m)):null)]));
     const list=group("wb-stack team-members",head("项目成员",info.manage?btn("新建成员组",()=>editGroup(info)):null),members);
     for(const g of info.groups)list.append(row(caption(g.name,g.members.length+" 名成员"),info.manage?btn("编辑成员组",()=>editGroup(info,g)):null));
@@ -301,5 +338,5 @@ export function teamUI(ctx,api){
         {action:"resolve_request",request:r.id,approve:ok},{message:ok?"已批准":"已拒绝"}),ok?"team-share":""))):hint("待审核")))):null;
     return [list,approvals,images.section(info),policies(info),assets.pending(info)].filter(Boolean);
   }
-  return {navigation,page,overview,settings,invite,load,change,pick,role,images,linkTo,...assets};
+  return {navigation,page,overview,inspect,settings,invite,load,change,pick,role,images,linkTo,...assets};
 }

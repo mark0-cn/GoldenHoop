@@ -75,6 +75,146 @@ async fn team_checks(
         let rev = get(api, user, path).await["revision"].clone();
         post(api, user, path, json!({"revision":rev,"change":v})).await
     }
+    // Visibility must not add a membership, change the owner, or expose
+    // anyone's private files. Use a different creator than the root token.
+    let personal = format!("/v1/workflow/{dev_id}");
+    let outside = post(
+        api,
+        dev,
+        &personal,
+        json!({"action":"project_create","name":"Team lifecycle"}),
+    )
+    .await;
+    let outside_id = outside["space"].as_str().unwrap();
+    let project_path = format!("/v1/workflow/{outside_id}");
+    let details_path = format!("{project_path}/team");
+    let preview_path = format!("{details_path}/impact");
+    let directory = |value: &Value, key: &str| {
+        value[key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == outside_id)
+            .cloned()
+    };
+    post(
+        api,
+        dev,
+        &project_path,
+        json!({"action":"folder_create","path":"Private folder"}),
+    )
+    .await;
+    let home = get(api, admin, "/v1/workflow").await;
+    let summary = directory(&home, "spaces").unwrap();
+    assert_eq!(summary["role"], "platform");
+    assert_eq!(summary["team_role"], "platform");
+    assert_eq!(summary["owner"], dev_id.to_string());
+    assert!(summary["owner_label"].as_str().unwrap().contains('@'));
+    assert_eq!(summary["lifecycle"], "active");
+    assert!(
+        home["spaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["id"] != dev_id.to_string())
+    );
+    assert_eq!(
+        directory(&get(api, admin, "/v1/workflow/teams").await, "items").unwrap()["role"],
+        "platform"
+    );
+    assert!(directory(&get(api, reader, "/v1/workflow").await, "spaces").is_none());
+    assert!(directory(&get(api, reader, "/v1/workflow/teams").await, "items").is_none());
+    assert_eq!(
+        call(api, reader, Method::GET, &details_path, Value::Null)
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    let info = get(api, admin, &details_path).await;
+    assert_eq!(info["role"], "platform");
+    assert_eq!(info["manage"], false);
+    assert_eq!(info["usage"]["files"], 1);
+    assert_eq!(info["members"].as_array().unwrap().len(), 1);
+    assert!(info["usage"].get("workspaces").is_none());
+    assert!(!info.to_string().contains("Private folder"));
+    for action in [
+        json!({"action":"storage_list"}),
+        json!({"action":"folder_create","path":"not-allowed"}),
+    ] {
+        assert_eq!(
+            call(api, admin, Method::POST, &project_path, action)
+                .await
+                .0,
+            StatusCode::NOT_FOUND
+        );
+    }
+    assert_eq!(
+        call(
+            api,
+            admin,
+            Method::POST,
+            &details_path,
+            json!({"revision":info["revision"],"change":{"action":"rename","name":"forbidden"}})
+        )
+        .await
+        .0,
+        FORBIDDEN
+    );
+    let preview = get(api, dev, &preview_path).await;
+    change(
+        api,
+        dev,
+        &details_path,
+        json!({"action":"archive","impact":preview["impact"]}),
+    )
+    .await;
+    assert_eq!(
+        directory(&get(api, admin, "/v1/workflow").await, "spaces").unwrap()["lifecycle"],
+        "archived"
+    );
+    let preview = get(api, dev, &preview_path).await;
+    change(
+        api,
+        dev,
+        &details_path,
+        json!({"action":"trash","impact":preview["impact"]}),
+    )
+    .await;
+    assert!(directory(&get(api, admin, "/v1/workflow").await, "spaces").is_none());
+    let deleted = directory(&get(api, admin, "/v1/workflow/teams").await, "items").unwrap();
+    assert_eq!(deleted["state"], "trashed");
+    assert_eq!(deleted["role"], "platform");
+    assert_eq!(
+        call(
+            api,
+            admin,
+            Method::POST,
+            &details_path,
+            json!({"revision":deleted["revision"],"change":{"action":"restore"}})
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    assert!(directory(&get(api, reader, "/v1/workflow/teams").await, "items").is_none());
+    change(api, dev, &details_path, json!({"action":"restore"})).await;
+    assert_eq!(
+        directory(&get(api, admin, "/v1/workflow").await, "spaces").unwrap()["team_role"],
+        "platform"
+    );
+    assert_eq!(
+        directory(&get(api, dev, "/v1/workflow").await, "spaces").unwrap()["team_role"],
+        "owner"
+    );
+    let preview = get(api, dev, &preview_path).await;
+    change(
+        api,
+        dev,
+        &details_path,
+        json!({"action":"trash","impact":preview["impact"]}),
+    )
+    .await;
+
     let self_url = format!("/v1/workflow/{}", store.installation_id());
     let team = post(
         api,
