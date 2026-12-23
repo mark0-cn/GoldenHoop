@@ -102,6 +102,15 @@ class Contract(GuardedContract):
                     if not current_ready_owner(records,policy,registration,desired_revision,previous_owner):
                         self.report.setdefault('historical_readiness_refused',[]).append({'state':state,'policy_phase':policy['phase'],'policy_owner':policy['owner'],'registered_worker_id':registration['id'] if registration else None})
                         time.sleep(0.25);continue
+                    # The worker persists Running and the create receipt in
+                    # separate transactions. A live lease alone is insufficient.
+                    creates = [row['state'] for row in records['operations'] if row['kind']=='create']
+                    if any(status in ('failed','cancelled') for status in creates):
+                        raise AssertionError(('create did not complete', creates))
+                    if 'succeeded' not in creates:
+                        self.report['awaiting_create_receipt'] = creates
+                        time.sleep(0.25)
+                        continue
                     diagnostics=self.live_diagnostics(registration)
                     if diagnostics is None:
                         time.sleep(0.25);continue

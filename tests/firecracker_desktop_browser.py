@@ -122,7 +122,7 @@ def drive():
         channel = os.environ.get('GH_DESKTOP_BROWSER_CHANNEL', 'msedge' if os.name == 'nt' else 'chrome')
         assert channel in ('chrome', 'msedge', 'chromium')
         assert os.name == 'nt' or os.geteuid() != 0, 'run the browser as a non-root account'
-        browser = pw.chromium.launch(channel=channel)
+        browser = pw.chromium.launch(channel=channel, timeout=90000)
         try:
             ctx = browser.new_context(viewport={'width': 1150, 'height': 900}, device_scale_factor=1)
             ctx.add_init_script("""document.addEventListener('securitypolicyviolation', e => {
